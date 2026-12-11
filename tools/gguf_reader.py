@@ -84,6 +84,20 @@ class GGUFFile:
             self._parse(fh)
         self.data_start = self._data_start
 
+    @classmethod
+    def from_fileobj(cls, fh, name: str) -> "GGUFFile":
+        """The header from any binary object with read(n): an HTTP range reader, a BytesIO.  Only the header's
+        bytes are read; `name` is what error messages call the file."""
+        self = cls.__new__(cls)
+        self.path = pathlib.Path(name)
+        self.metadata = {}
+        self.tensors = []
+        self.version = 0
+        self.alignment = 32
+        self._parse(fh)
+        self.data_start = self._data_start
+        return self
+
     # ------------------------------------------------------------------ internals
     def _parse(self, fh) -> None:
         magic = struct.unpack("<I", fh.read(4))[0]
