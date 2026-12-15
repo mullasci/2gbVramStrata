@@ -1,6 +1,8 @@
 // src/fourgbvram/attend_test.cu - attend()'s blocks of rows for LFM2's heads (64 values, groups of 4) against the score,
 // softmax and value kernels it takes without the room for them, and against itself: a token alone, with the
-// tokens of a call beside it, and with the position on the card.  The last three must be the same bits.
+// tokens of a call beside it, and with the position on the card.  The last three must be the same bits.  Then a
+// prompt batch through attend_batch() against attend(), for those heads and for heads of 256; each such line names
+// the implementation attend_batch() took on this card (attend_batch_path()): a flash kernel, or the blas products.
 //
 // usage: fourgbvram_attend_test   (exit 0: within 1e-5 of the other kernels and the same bits)
 #include "strata/fourgbvram/kernels.hpp"
@@ -22,18 +24,15 @@ using namespace strata::fourgbvram;
 
 constexpr int kDim = 64, kHeads = 32, kKvHeads = 8, kChunk = 8, kMaxRows = 32768, kBatch = 1024;
 
-// attend_batch()'s cuBLAS handle and workspace.  A card without the flash kernels (below sm_80 for heads of 256,
-// without tensor cores for 64) reads a prompt batch's attention through cuBLAS, as the engine does with its own
-// handle and workspace (Qwen35's awork_): a null handle fails there with status 1 (not initialized), a null
-// workspace with 13 (the grouped queries are written through it).
+// attend_batch()'s blas handle and workspace, as kernels.hpp asks for them: only the flash kernels (heads of 64 from
+// Turing on, of 128, 256 and 512 from Ampere on) use neither, and any other card takes the blas products, as the
+// engine does with its own handle and workspace.
 void* g_blas = nullptr;
 
-// What that path keeps in the workspace for rows tokens: the queries by group as halves, the results by group, and
-// three floats a token and head (kernels.cu, attend_batch(): qg, og, top, sum, shrink).
+// The workspace kernels.hpp gives attend_batch(): "work: rows * n_head * (dim + dim / 2 + 3) + 1 floats".
 float* attend_work(int rows, int n_head, int dim) {
-    const size_t heads = size_t(rows) * n_head;
     float* w = nullptr;
-    cudaMalloc(&w, (heads * dim + 1) / 2 * sizeof(float) + heads * dim * sizeof(float) + 3 * heads * sizeof(float));
+    cudaMalloc(&w, (size_t(rows) * n_head * (dim + dim / 2 + 3) + 1) * sizeof(float));
     return w;
 }
 
@@ -103,6 +102,7 @@ int check_batch(const Buffers& b, long long pos, int rows) {
     float* work = attend_work(rows, kHeads, kDim);
     attend_batch(g_blas, b.q, b.k, b.v, pos, rows, b.score, b.score_n, work, b.out, kDim, kHeads, kKvHeads, scale,
                  nullptr);
+    const char* path = attend_batch_path();
     const std::vector<float> batch = download(b.out, n);
     cudaFree(work);
     float most = 0.f, big = 0.f;
@@ -111,13 +111,14 @@ int check_batch(const Buffers& b, long long pos, int rows) {
         big = std::max(big, std::fabs(ref[i]));
     }
     const bool ok = most <= 4e-3f;
-    std::printf("%s batch pos %5lld rows %4d: %.2e from attend() (results up to %.2f)\n", ok ? "ok  " : "FAIL", pos,
-                rows, most, big);
+    std::printf("%s batch pos %5lld rows %4d [%s]: %.2e from attend() (results up to %.2f)\n", ok ? "ok  " : "FAIL",
+                pos, rows, path, most, big);
     return ok ? 0 : 1;
 }
 
-// check_batch() for heads of 256 values, kv_heads of them and n_head queries (attn_flash256_kernel's groups of 8 and
-// 16), over a cache of its own
+// check_batch() for heads of 256 values, kv_heads of them and n_head queries, over a cache of its own: groups of 8
+// and 16 are attn_flash256_kernel's from Ampere on; an older card checks the blas products in its place
+// (attend_batch_path() says which ran)
 int check_batch256(int n_head, int kv_heads, long long pos, int rows) {
     constexpr int dim = 256, chunk = 8;
     std::mt19937 rng(7);
@@ -143,6 +144,7 @@ int check_batch256(int n_head, int kv_heads, long long pos, int rows) {
     }
     float* work = attend_work(rows, n_head, dim);
     attend_batch(g_blas, dq, dk, dv, pos, rows, score, score_n, work, out, dim, n_head, kv_heads, scale, nullptr);
+    const char* path = attend_batch_path();
     const std::vector<float> batch = download(out, q.size());
     cudaFree(work);
     float most = 0.f, big = 0.f;
@@ -152,8 +154,8 @@ int check_batch256(int n_head, int kv_heads, long long pos, int rows) {
     }
     cudaFree(dq), cudaFree(dk), cudaFree(dv), cudaFree(score), cudaFree(out);
     const bool ok = most <= 4e-3f;
-    std::printf("%s batch dim 256, %d/%d heads, pos %5lld rows %4d: %.2e from attend() (results up to %.2f)\n",
-                ok ? "ok  " : "FAIL", n_head, kv_heads, pos, rows, most, big);
+    std::printf("%s batch dim 256, %d/%d heads, pos %5lld rows %4d [%s]: %.2e from attend() (results up to %.2f)\n",
+                ok ? "ok  " : "FAIL", n_head, kv_heads, pos, rows, path, most, big);
     return ok ? 0 : 1;
 }
 

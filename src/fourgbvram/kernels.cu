@@ -5427,6 +5427,13 @@ void probe_mma_speed(double* mma_ms, double* dp4a_ms) {
     cudaFree(dC);
 }
 
+namespace {
+// The implementation the calling thread's last attend_batch() took (attend_batch_path()).
+thread_local const char* g_attend_batch_path = "";
+}  // namespace
+
+const char* attend_batch_path() { return g_attend_batch_path; }
+
 void attend_batch(void* blas, const float* q, const uint16_t* kcache, const uint16_t* vcache, int64_t pos, int rows,
                   float* score, size_t score_floats, float* work, float* out, int dim, int n_head, int kv_heads,
                   float scale, void* stream, int window, int ring, bool whole, Kvq8 kq8, Kvq8 vq8, uint16_t* kwork,
@@ -5444,6 +5451,7 @@ void attend_batch(void* blas, const float* q, const uint16_t* kcache, const uint
     if (dim == 64 && per == 4 && window == 0 && ring == 0 && !whole && !sinks && !ml_out && kq8.codes == nullptr &&
         vq8.codes == nullptr && v_q5 == nullptr && !bias && !host_kv &&
         tensor_cores()) {
+        g_attend_batch_path = "flash64";
         attn_flash64_kernel<<<dim3(grid(rows, FLASH_TOKENS), kv_heads), FLASH_TOKENS / 4 * WARP, 0, cs(stream)>>>(
             q, (const half*) kcache, (const half*) vcache, out, rows, n_head, kv_heads, (long long) pos,
             scale * 1.44269504f);
@@ -5452,6 +5460,7 @@ void attend_batch(void* blas, const float* q, const uint16_t* kcache, const uint
     if (dim == 128 && per == 8 && !whole && !ml_out && kq8.codes == nullptr && vq8.codes == nullptr && v_q5 == nullptr &&
         !bias && !host_kv &&
         kernels_ptx() >= 80) {
+        g_attend_batch_path = "flash128";
         // the device's own setting: asked on whichever card the call is for
         const cudaError_t e =
             cudaFuncSetAttribute(attn_flash128_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, FLASH128_SMEM);
@@ -5465,6 +5474,7 @@ void attend_batch(void* blas, const float* q, const uint16_t* kcache, const uint
     if (dim == 256 && (per == 2 || per == 8 || per == 16) && !whole && !sinks && !ml_out &&
         kq8.codes == nullptr && vq8.codes == nullptr && v_q5 == nullptr && !bias && !host_kv && kernels_ptx() >= 80 &&
         flash_attn_enabled()) {
+        g_attend_batch_path = "flash256";
         const auto k = per == 2 ? attn_flash256_kernel<2>
                      : per == 8 ? attn_flash256_kernel<8>
                                 : attn_flash256_kernel<16>;
@@ -5482,6 +5492,7 @@ void attend_batch(void* blas, const float* q, const uint16_t* kcache, const uint
     if (dim == 512 && per == 8 && !whole && !sinks && !ml_out && kq8.codes == nullptr && vq8.codes == nullptr &&
         v_q5 == nullptr && !bias && !host_kv && kernels_ptx() >= 80 && flash_attn_enabled() &&
         (pos + rows <= 3072 || (rows < 128 && pos < 2048) || (window > 0 && window <= 2048))) {
+        g_attend_batch_path = "flash512";
         const cudaError_t e =
             cudaFuncSetAttribute(attn_flash512_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, FLASH512_SMEM);
         if (e != cudaSuccess)
@@ -5527,6 +5538,7 @@ void attend_batch(void* blas, const float* q, const uint16_t* kcache, const uint
     const bool f32 = false;
     const int work_rows_f = 0;
 #endif
+    g_attend_batch_path = own ? "own-q8" : f32 ? "blas-fp32" : "blas";
     const bool stage_host_fp16 = !f32 && !own && !kq && !vq &&
                                  (host_k_from < INT64_MAX || host_v_from < INT64_MAX);
     size_t stage_floats = 0;

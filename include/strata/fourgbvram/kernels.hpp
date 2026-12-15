@@ -457,7 +457,9 @@ size_t attend_split_floats(int chunk, int n_head, int max_rows, int dim);
 /// Heads of 64 values in groups of 4 over the whole conversation take one kernel instead, which keeps the scores in
 /// registers, on NVIDIA cards from Turing on; it uses neither blas, score nor work.  So do heads of 128 values in
 /// groups of 8, with a window, a ring and sinks too, from Ampere on; a token's keys go in blocks of 64 counted from
-/// the cache's first row, so its result is the same whatever tokens the call has beside it.
+/// the cache's first row, so its result is the same whatever tokens the call has beside it.  So do heads of 256
+/// values in groups of 2, 8 or 16, and of 512 in groups of 8 (up to 3,072 positions, or a window of 2,048), from
+/// Ampere on unless STRATA_FLASH_ATTN=0.  On any other card or shape the call needs blas and work.
 /// With `kq8` or `vq8` (codes not null) that cache is read as Q8_0 like attend(): before each block of `m` keys
 /// the product reads, its rows are dequantized into the fp16 workspace `kwork` / `vwork`, and the products then
 /// read that exactly as they read an fp16 cache, so the results match attend()'s q8 read.  Each workspace holds
@@ -482,6 +484,11 @@ void attend_batch(void* blas, const float* q, const uint16_t* kcache, const uint
                   Kvq8 vq8 = {}, uint16_t* kwork = nullptr, uint16_t* vwork = nullptr, size_t work_halves = 0,
                   const float* sinks = nullptr, float* ml_out = nullptr, const AttnBias* bias = nullptr,
                   const void* v_q5 = nullptr, int64_t host_k_from = INT64_MAX, int64_t host_v_from = INT64_MAX);
+/// The implementation the calling thread's last attend_batch() took, for tests and logs: "flash64", "flash128",
+/// "flash256" or "flash512" (the kernels above, which use neither blas, score nor work); "blas" (the products of
+/// halves into floats through blas); on HIP "blas-fp32" or "own-q8" (STRATA_HIP_PREFILL_FP32=1 or 2).  "" before the
+/// thread's first call.  CUDA and HIP builds only.
+const char* attend_batch_path();
 /// attend() over int8 caches (store_int8): the same attention, the same order of products and sums.  `q8` is scratch
 /// in the same form for this call's queries (rows * n_head * dim / kQ8_0Values blocks of codes, and as many
 /// deltas).  A score is a dp4a of a lane's own run of codes - the query's against the key's, both 4-aligned - and

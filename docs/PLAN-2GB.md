@@ -178,7 +178,11 @@ The tests:
     - On a card without the flash kernels (`kernels_ptx() >= 80` for heads of 256), `attend_batch()` reads a prompt
       batch's attention through cuBLAS.
     - The test passed a null handle and a null workspace, which only the flash kernels never touch. It now
-      creates both, as the engine does.
+      creates both, as `kernels.hpp` asks of every caller: the workspace has the size documented there, and the
+      header now lists all four flash kernels.
+    - Each batch line names the implementation `attend_batch()` took on the card (`attend_batch_path()`, new). On
+      Ampere and later the 256-wide checks run `attn_flash256_kernel`, as the test was written for. On the GTX 1050
+      they run the blas products, the engine's own path on Pascal, and say so.
     - Its 42 checks pass, Qwen3.6's shape included (heads of 256, 16 query and 2 KV heads).
   - **`fattn_test` finds no kernel for `sm_61`.** llama.cpp's flash attention is optional: the engine checks
     `fattn_fits()` and uses the cuBLAS path above instead.
