@@ -685,10 +685,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--preset", choices=sorted(PRESETS), help="a model setup.py downloads, at its pinned revision")
     ap.add_argument("--cache", type=pathlib.Path, default=pathlib.Path.home() / ".cache" / "strata-2gb" / "headers",
                     help="where the header bytes of remote files are kept")
+    # Defaults: the GTX 1050 in the ML350 Gen9, measured with tools/card_probe.cu and tools/host_bw.cpp
+    # (docs/PLAN-2GB.md, "Measured on the ML350").  The two efficiencies and the engine's own context are not.
     card = ap.add_argument_group("card")
-    card.add_argument("--card-mib", type=int, default=2048, help="the card's memory (GTX 1050: 2048)")
-    card.add_argument("--driver-mib", type=int, default=160,
-                      help="CUDA context and driver on a headless card: an assumption until measured with nvidia-smi")
+    card.add_argument("--card-mib", type=int, default=1992,
+                      help="the card's memory as CUDA sees it (GTX 1050: 1992 of nvidia-smi's 2048, measured)")
+    card.add_argument("--driver-mib", type=int, default=96,
+                      help="the engine's CUDA context and the desktop's share: 42 MiB for a small program's context"
+                           " and 13 MiB for gnome-shell measured, the rest a margin for the engine's own modules")
     card.add_argument("--reserve-mib", type=int, default=64, help="kept free for fragmentation and allocator slack")
     card.add_argument("--scratch-mib", type=int, default=48, help="decode activations, logits, CUDA graphs")
     card.add_argument("--stream-mib", type=int, default=96, help="the ring prefill streams experts through")
@@ -699,12 +703,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     card.add_argument("--dense-type", choices=["keep", "Q6_K", "Q5_K", "Q4_K"], default="keep",
                       help="plan as if the dense Q8_0/F16/BF16 matrices were requantized to this at load")
     speed = ap.add_argument_group("speed model (ceilings)")
-    speed.add_argument("--gpu-gbs", type=float, default=112.0, help="card memory bandwidth (GTX 1050: 112 GB/s)")
-    speed.add_argument("--gpu-eff", type=float, default=0.75)
-    speed.add_argument("--cpu-gbs", type=float, default=68.3, help="host memory bandwidth (4 x DDR4-2133: 68.3)")
-    speed.add_argument("--cpu-eff", type=float, default=0.6)
-    speed.add_argument("--sync-us", type=float, default=25.0, help="one card<->host handoff")
-    speed.add_argument("--pcie-gbs", type=float, default=12.0, help="PCIe 3.0 x16, pinned")
+    speed.add_argument("--gpu-gbs", type=float, default=105.4,
+                       help="card read bandwidth (GTX 1050: 105.4 GB/s measured, of 112 on paper)")
+    speed.add_argument("--gpu-eff", type=float, default=0.85,
+                       help="the share of it the weight kernels reach (an assumption)")
+    speed.add_argument("--cpu-gbs", type=float, default=57.0,
+                       help="host read bandwidth (E5-2640 v4, 4 x DDR4-2133: 57.0 GB/s measured at 10 threads)")
+    speed.add_argument("--cpu-eff", type=float, default=0.7,
+                       help="the share of it the expert kernels reach while decoding (an assumption)")
+    speed.add_argument("--sync-us", type=float, default=5.0,
+                       help="one card<->host handoff (5 us measured: an 8 KB row and back in 9.9 us)")
+    speed.add_argument("--pcie-gbs", type=float, default=10.8, help="pinned host-to-card copies (10.8 GB/s measured)")
     host = ap.add_argument_group("host")
     host.add_argument("--ram-gib", type=float, default=64.0)
     host.add_argument("--os-gib", type=float, default=4.0)

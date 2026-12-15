@@ -22,6 +22,21 @@ using namespace strata::fourgbvram;
 
 constexpr int kDim = 64, kHeads = 32, kKvHeads = 8, kChunk = 8, kMaxRows = 32768, kBatch = 1024;
 
+// attend_batch()'s cuBLAS handle and workspace.  A card without the flash kernels (below sm_80 for heads of 256,
+// without tensor cores for 64) reads a prompt batch's attention through cuBLAS, as the engine does with its own
+// handle and workspace (Qwen35's awork_): a null handle fails there with status 1 (not initialized), a null
+// workspace with 13 (the grouped queries are written through it).
+void* g_blas = nullptr;
+
+// What that path keeps in the workspace for rows tokens: the queries by group as halves, the results by group, and
+// three floats a token and head (kernels.cu, attend_batch(): qg, og, top, sum, shrink).
+float* attend_work(int rows, int n_head, int dim) {
+    const size_t heads = size_t(rows) * n_head;
+    float* w = nullptr;
+    cudaMalloc(&w, (heads * dim + 1) / 2 * sizeof(float) + heads * dim * sizeof(float) + 3 * heads * sizeof(float));
+    return w;
+}
+
 template <typename T> T* upload(const std::vector<T>& v) {
     T* d = nullptr;
     cudaMalloc(&d, v.size() * sizeof(T));
@@ -85,9 +100,11 @@ int check_batch(const Buffers& b, long long pos, int rows) {
         attend(b.q + o, b.k, b.v, pos + first, c, b.score, kChunk, b.out, kDim, kHeads, kKvHeads, scale, nullptr);
         cudaMemcpy(ref.data() + o, b.out, size_t(c) * kHeads * kDim * sizeof(float), cudaMemcpyDeviceToHost);
     }
-    attend_batch(nullptr, b.q, b.k, b.v, pos, rows, b.score, b.score_n, nullptr, b.out, kDim, kHeads, kKvHeads, scale,
+    float* work = attend_work(rows, kHeads, kDim);
+    attend_batch(g_blas, b.q, b.k, b.v, pos, rows, b.score, b.score_n, work, b.out, kDim, kHeads, kKvHeads, scale,
                  nullptr);
     const std::vector<float> batch = download(b.out, n);
+    cudaFree(work);
     float most = 0.f, big = 0.f;
     for (size_t i = 0; i < n; ++i) {
         most = std::max(most, std::fabs(batch[i] - ref[i]));
@@ -124,8 +141,10 @@ int check_batch256(int n_head, int kv_heads, long long pos, int rows) {
         attend(dq + o, dk, dv, pos + first, c, score, chunk, out, dim, n_head, kv_heads, scale, nullptr);
         cudaMemcpy(ref.data() + o, out, size_t(c) * n_head * dim * sizeof(float), cudaMemcpyDeviceToHost);
     }
-    attend_batch(nullptr, dq, dk, dv, pos, rows, score, score_n, nullptr, out, dim, n_head, kv_heads, scale, nullptr);
+    float* work = attend_work(rows, n_head, dim);
+    attend_batch(g_blas, dq, dk, dv, pos, rows, score, score_n, work, out, dim, n_head, kv_heads, scale, nullptr);
     const std::vector<float> batch = download(out, q.size());
+    cudaFree(work);
     float most = 0.f, big = 0.f;
     for (size_t i = 0; i < q.size(); ++i) {
         most = std::max(most, std::fabs(batch[i] - ref[i]));
@@ -154,6 +173,7 @@ int main() {
     cudaMalloc(&b.score, b.score_n * sizeof(float));
     cudaMalloc(&b.out, q.size() * sizeof(float));
     cudaMalloc(&b.at, sizeof(long long));
+    g_blas = blas_create(nullptr);
     int bad = 0;
     for (long long pos : {0LL, 5LL, 63LL, 64LL, 1000LL, 4095LL, 30000LL})
         for (int rows : {1, 2, 4, 8}) bad += check(b, pos, rows);
@@ -166,6 +186,7 @@ int main() {
         bad += check_batch256(32, 2, pos, rows);
     }
     cudaFree(b.q), cudaFree(b.k), cudaFree(b.v), cudaFree(b.score), cudaFree(b.out), cudaFree(b.at);
+    blas_destroy(g_blas);
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) {
         std::printf("CUDA: %s\n", cudaGetErrorString(e));
         return 1;

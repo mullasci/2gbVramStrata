@@ -69,59 +69,61 @@ What stands out:
 
 ## Plans for the GTX 1050
 
-The table below comes from `python tools/vram_planner.py --sweep`, at 16K context with defaults otherwise.
+The table below comes from `python tools/vram_planner.py --sweep`, at 16K context with defaults otherwise. The
+defaults are the ML350's measured numbers (next section).
 
-- **Card budget:** 2048 MiB − 160 MiB driver and context − 64 MiB reserve = 1824 MiB.
+- **Card budget:** 1992 MiB as CUDA sees it − 96 MiB for contexts − 64 MiB reserve = 1832 MiB.
 - **On the card:** 4096 cache rows, 48 MiB of decode scratch and a 96 MiB prefill ring.
 - **"dense Q6_K"** plans as if the Q8_0/F16/BF16 dense matrices were requantized to Q6_K at load.
 - **The decode figure is a ceiling from bandwidths, not a measurement.**
-  - Assumed: card 112 GB/s × 0.75, host 68.3 GB/s × 0.6, 25 µs a card↔host handoff.
+  - Bandwidths: card 105.4 GB/s × 0.85, host 57.0 GB/s × 0.7, 5 µs a card↔host handoff. The bandwidths and the
+    handoff are measured; the two efficiency factors are assumptions until a model runs.
   - Card and host times add up, because the layers alternate between them.
   - The expert-cache hit rate assumes uniform routing, which is a floor.
   - "CPU alone" is the same model with every byte read by the host.
 
 | model | dense | cache | dense MiB | layers on card | MTP on card | head on card | expert slots | decode ceiling tok/s | CPU alone | gain |
 |---|---|---|---:|---:|---|---:|---:|---:|---:|---:|
-| qwen36-ud-q2_k_xl | keep | f16 | 1065 | 40/40 | yes | 100% | 130 | 29.6 | 19.8 | 1.49x |
-| qwen36-ud-q2_k_xl | keep | q8_0 | 1065 | 40/40 | yes | 100% | 159 | 32.9 | 21.5 | 1.53x |
-| qwen36-ud-q2_k_xl | Q6_K | f16 | 1064 | 40/40 | yes | 100% | 133 | 29.6 | 19.8 | 1.49x |
-| qwen36-ud-q2_k_xl | Q6_K | q8_0 | 1064 | 40/40 | yes | 100% | 162 | 32.9 | 21.5 | 1.53x |
-| qwen36-ud-q3_k_m | keep | f16 | 1523 | 40/40 | no | 3% | 0 | 20.5 | 14.7 | 1.40x |
-| qwen36-ud-q3_k_m | keep | q8_0 | 1523 | 40/40 | yes | 3% | 0 | 21.9 | 15.5 | 1.41x |
-| qwen36-ud-q3_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 77% | 0 | 25.7 | 16.7 | 1.54x |
-| qwen36-ud-q3_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 87% | 0 | 27.8 | 17.8 | 1.56x |
-| qwen36-ud-q4_k_m | keep | f16 | 1523 | 40/40 | no | 3% | 0 | 18.9 | 13.8 | 1.36x |
-| qwen36-ud-q4_k_m | keep | q8_0 | 1523 | 40/40 | yes | 3% | 0 | 20.1 | 14.6 | 1.38x |
-| qwen36-ud-q4_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 77% | 0 | 23.3 | 15.6 | 1.49x |
-| qwen36-ud-q4_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 87% | 0 | 25.0 | 16.6 | 1.50x |
-| qwen4-ud-iq2_xs | keep | f16 | 1492 | 40/40 | no | 8% | 0 | 25.7 | 17.4 | 1.48x |
-| qwen4-ud-iq2_xs | keep | q8_0 | 1492 | 40/40 | yes | 9% | 0 | 26.1 | 17.5 | 1.49x |
-| qwen4-ud-iq2_xs | Q6_K | f16 | 1385 | 40/40 | yes | 27% | 0 | 28.1 | 18.3 | 1.54x |
-| qwen4-ud-iq2_xs | Q6_K | q8_0 | 1385 | 40/40 | yes | 36% | 0 | 29.2 | 18.4 | 1.59x |
-| qwen4-ud-q2_k_xl | keep | f16 | 1607 | 37/40 | yes | 1% | 0 | 22.2 | 15.9 | 1.39x |
-| qwen4-ud-q2_k_xl | keep | q8_0 | 1607 | 38/40 | yes | 0% | 0 | 22.6 | 16.0 | 1.41x |
-| qwen4-ud-q2_k_xl | Q6_K | f16 | 1369 | 40/40 | yes | 31% | 0 | 26.8 | 17.6 | 1.52x |
-| qwen4-ud-q2_k_xl | Q6_K | q8_0 | 1369 | 40/40 | yes | 40% | 0 | 27.8 | 17.8 | 1.56x |
-| qwen4-ud-q3_k_xl | keep | f16 | 1922 | 31/40 | no | 5% | 0 | 18.2 | 13.7 | 1.33x |
-| qwen4-ud-q3_k_xl | keep | q8_0 | 1922 | 32/40 | no | 4% | 0 | 18.5 | 13.8 | 1.34x |
-| qwen4-ud-q3_k_xl | Q6_K | f16 | 1480 | 40/40 | yes | 3% | 0 | 22.8 | 16.2 | 1.41x |
-| qwen4-ud-q3_k_xl | Q6_K | q8_0 | 1480 | 40/40 | yes | 12% | 0 | 23.6 | 16.3 | 1.44x |
+| qwen36-ud-q2_k_xl | keep | f16 | 1065 | 40/40 | yes | 100% | 136 | 31.8 | 19.3 | 1.65x |
+| qwen36-ud-q2_k_xl | keep | q8_0 | 1065 | 40/40 | yes | 100% | 165 | 35.7 | 20.9 | 1.71x |
+| qwen36-ud-q2_k_xl | Q6_K | f16 | 1064 | 40/40 | yes | 100% | 139 | 31.8 | 19.3 | 1.65x |
+| qwen36-ud-q2_k_xl | Q6_K | q8_0 | 1064 | 40/40 | yes | 100% | 168 | 35.7 | 20.9 | 1.71x |
+| qwen36-ud-q3_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 21.5 | 14.3 | 1.51x |
+| qwen36-ud-q3_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 23.1 | 15.1 | 1.53x |
+| qwen36-ud-q3_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 27.4 | 16.3 | 1.68x |
+| qwen36-ud-q3_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 29.8 | 17.4 | 1.72x |
+| qwen36-ud-q4_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 19.7 | 13.5 | 1.46x |
+| qwen36-ud-q4_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 21.1 | 14.2 | 1.48x |
+| qwen36-ud-q4_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 24.6 | 15.2 | 1.61x |
+| qwen36-ud-q4_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 26.5 | 16.2 | 1.64x |
+| qwen4-ud-iq2_xs | keep | f16 | 1492 | 40/40 | yes | 2% | 0 | 26.9 | 16.9 | 1.59x |
+| qwen4-ud-iq2_xs | keep | q8_0 | 1492 | 40/40 | yes | 11% | 0 | 27.9 | 17.1 | 1.64x |
+| qwen4-ud-iq2_xs | Q6_K | f16 | 1385 | 40/40 | yes | 29% | 0 | 30.2 | 17.8 | 1.70x |
+| qwen4-ud-iq2_xs | Q6_K | q8_0 | 1385 | 40/40 | yes | 38% | 0 | 31.6 | 17.9 | 1.76x |
+| qwen4-ud-q2_k_xl | keep | f16 | 1607 | 38/40 | no | 1% | 0 | 23.7 | 15.5 | 1.53x |
+| qwen4-ud-q2_k_xl | keep | q8_0 | 1607 | 39/40 | no | 1% | 0 | 24.2 | 15.6 | 1.55x |
+| qwen4-ud-q2_k_xl | Q6_K | f16 | 1369 | 40/40 | yes | 33% | 0 | 28.7 | 17.2 | 1.67x |
+| qwen4-ud-q2_k_xl | Q6_K | q8_0 | 1369 | 40/40 | yes | 42% | 0 | 29.9 | 17.3 | 1.72x |
+| qwen4-ud-q3_k_xl | keep | f16 | 1922 | 31/40 | no | 7% | 0 | 19.0 | 13.3 | 1.43x |
+| qwen4-ud-q3_k_xl | keep | q8_0 | 1922 | 32/40 | no | 6% | 0 | 19.4 | 13.4 | 1.44x |
+| qwen4-ud-q3_k_xl | Q6_K | f16 | 1480 | 40/40 | yes | 5% | 0 | 24.2 | 15.8 | 1.53x |
+| qwen4-ud-q3_k_xl | Q6_K | q8_0 | 1480 | 40/40 | yes | 14% | 0 | 25.0 | 15.9 | 1.57x |
 
 What the plans say:
 
 1. **Every size fits its dense part on the card once the Q8_0 dense matrices go to Q6_K.**
    - Qwen3.6 UD-Q2_K_XL needs no requantization at all. It fits whole, with its MTP block, the full head and
-     about 130–160 expert slots.
+     about 136–168 expert slots.
 2. **Requantizing the dense part to Q6_K is the largest lever on the Q3/Q4 sizes.**
-   - For Qwen3.6 Q3_K_M/Q4_K_M it moves the head from 3% to 77–87% on the card.
+   - For Qwen3.6 Q3_K_M/Q4_K_M it moves the head from 5% to 79–89% on the card.
    - It also shortens the card's own reads.
    - Its quality cost is not measured. It has to pass the quality gate (`docs/QUALITY-4GB.md`) and a KL comparison
      against the file's own weights before it becomes a default.
-3. **The planner's decode ceiling is about 1.4–1.6× the CPU alone.**
+3. **The planner's decode ceiling is about 1.4–1.8× the CPU alone.**
    - With the head on the card, the card's reads are the larger share of a token's time, so the GTX 1050's
      bandwidth is what bounds it.
    - MTP is where more speed comes from: a verify step reads the dense part once for several tokens.
-4. **Prefill a layer at a time.** Each layer's experts then cross PCIe once per prompt: 0.8–1.6 s at 12 GB/s,
+4. **Prefill a layer at a time.** Each layer's experts then cross PCIe once per prompt: 0.9–1.8 s at 10.8 GB/s,
    whatever the prompt's length.
    - That avoids the current chunked prefill, whose scratch is about 1.4 MiB of VRAM per token
      (`engine.hpp`, `prompt_batch`).
@@ -130,24 +132,68 @@ What the plans say:
    - 14–24 GiB with the lookup tables mapped from the file.
    - Qwen4's 11 GiB table fits in RAM beside it too.
 
-## To measure on the ML350 before trusting the numbers
+## Measured on the ML350
 
-| Assumption | Default | How to measure |
-|---|---|---|
-| Driver and CUDA context on a headless card | 160 MiB | `nvidia-smi` with the engine loaded and idle |
-| Card bandwidth and efficiency | 112 GB/s × 0.75 | a dense Q6_K/Q8_0 matvec over 1 GiB on the card |
-| Host bandwidth and efficiency for expert kernels | 68.3 GB/s × 0.6 | the engine's AVX2 expert kernels on IQ2/IQ3/IQ4 blocks, all threads of the one socket |
-| Card↔host handoff | 25 µs | a round trip of one 8 KB residual row, pinned (`tools/h2d_bench.cu` times expert-sized copies today; it needs a small-copy case) |
-| PCIe streaming | 12 GB/s | `tools/h2d_bench.cu` (expert-sized copies into a registered arena) |
+The machine:
+- **Software:** Ubuntu 26.04.1, kernel 7.0.0-48, NVIDIA 580.196.07, CUDA 12.4.131 (Ubuntu's `nvidia-cuda-toolkit`)
+  with g++ 13.4.
+- **Display:** the monitor is on the iLO's Matrox VGA, and nothing is plugged into the GTX 1050.
 
-Each of these is a command-line option of the planner (`--driver-mib`, `--gpu-gbs`, `--gpu-eff`, `--cpu-gbs`,
-`--cpu-eff`, `--sync-us`, `--pcie-gbs`).
+The probes are `tools/card_probe.cu` and `tools/host_bw.cpp`.
+
+| What the planner needs | Assumed before | Measured | Planner default now |
+|---|---|---|---|
+| Card memory as CUDA sees it | 2048 MiB | **1992 MiB** (nvidia-smi says 2048) | `--card-mib 1992` |
+| CUDA context, other processes | 160 MiB | **42 MiB** for a small program's context; **13 MiB** for `gnome-shell` (GDM's Wayland session opens the card) | `--driver-mib 96`: the rest is a margin for the engine's own modules, to be measured with a model loaded |
+| Card read bandwidth | 112 GB/s × 0.75 | **105.4 GB/s** (94% of 112) | `--gpu-gbs 105.4 --gpu-eff 0.85` |
+| Host read bandwidth | 68.3 GB/s × 0.6 | **57.0 GB/s** at 10 threads (54.7 at 20; 13.5 at 1) | `--cpu-gbs 57.0 --cpu-eff 0.7` |
+| Card↔host handoff | 25 µs | **9.9 µs** for an 8 KB row to the card, a kernel and back (5.9 µs one way) | `--sync-us 5` |
+| PCIe streaming, pinned | 12 GB/s | **10.8 GB/s** to the card, 11.1 back | `--pcie-gbs 10.8` |
+
+What still needs a model loaded:
+- The engine's own context: it loads its kernels lazily.
+- The efficiency of the dense and expert kernels: the weight matvecs on the card, and the AVX2 expert kernels on
+  IQ2/IQ3/IQ4 blocks.
+
+## M0 on the ML350: built and tested
+
+The build:
+- **Configure:** `strata-fourgbvram` configured as the fork's CUDA 12 CI job does (`-DSTRATA_EXPERIMENTAL_SM60=ON`),
+  for `61-real` only, with tests on and g++-13 as host compiler. Ubuntu's CUDA 12.4.1 builds it; the CI uses
+  12.9.1.
+- **Time:** the engine built in 307 s and its 45 test programs in 213 s, at 10 jobs.
+
+The tests:
+- **ctest, 33 engine tests:** 23 passed, 10 skipped, 0 failed. Each skip says why:
+  - three HIP-only tests
+  - two GDN tensor-core fast paths. `fourgbvram_gdn_mma_test` still checks the stock kernels against the
+    reference, and those match to about 1e-7.
+  - three int8-product MMQ variants, since Pascal has no int8 product
+  - two IQ lane kernels that are off by default on `sm_61`. With `STRATA_IQ3_LANES=1` and `STRATA_IQ_SLOT_LANES=1`
+    both pass.
+- **The 18 test programs ctest does not run:**
+  - **Passed:** routing, Q8 norms, small GEMMs, attention merge, sink attention, short convolution, hyper-connections
+    (Qwen4), control, MXFP4 and Inkling's q8 cache.
+  - **`attend_test` passes after a fix to the test itself.**
+    - On a card without the flash kernels (`kernels_ptx() >= 80` for heads of 256), `attend_batch()` reads a prompt
+      batch's attention through cuBLAS.
+    - The test passed a null handle and a null workspace, which only the flash kernels never touch. It now
+      creates both, as the engine does.
+    - Its 42 checks pass, Qwen3.6's shape included (heads of 256, 16 query and 2 KV heads).
+  - **`fattn_test` finds no kernel for `sm_61`.** llama.cpp's flash attention is optional: the engine checks
+    `fattn_fits()` and uses the cuBLAS path above instead.
+  - **`dsv4_test` aborts.** DeepSeek V4's indexer queries need more shared memory than Pascal has.
+    - It is not a model of this fork.
+    - It is a warning for M5: Qwen4's sparse-attention indexer has to fit in Pascal's 48 KB per block.
+  - **Not run:** `gdn_mma_state_test`, `draft_race_test` and `inkling2_attend_test`, which need a model file, and
+    `expert_parity`.
+  - **Not run, Inkling only:** `ink_flash_test` (no call on this card).
 
 ## Milestones
 
 | | Scope | Done when |
 |---|---|---|
-| M0 | `strata-fourgbvram` built with CUDA 12 for `sm_61` (580 driver), parity tests passing on the GTX 1050 | the kernel parity tests pass on the card |
+| M0 | `strata-fourgbvram` built with CUDA 12 for `sm_61` (580 driver), parity tests passing on the GTX 1050 | **done** on the ML350: see above |
 | M1 | The engine takes the planner's placement (`--plan plan.json`): lookup tables on the host, no expert cache by default, dense layers and head rows split by the plan, head split between card and CPU | Qwen3.6 UD-Q2_K_XL decodes in under 1.8 GB, and matches the 4 GB engine's tokens on the same prompts |
 | M2 | Prefill a layer at a time, activations in pinned RAM, experts through the ring | a 16K prompt reads with the ring as the only prefill VRAM |
 | M3 | Requantize dense at load (`--dense-type Q6_K`), behind the quality gate | Qwen3.6 UD-Q3_K_M with the head mostly on the card, gate passed |
