@@ -8,8 +8,9 @@ The target machine:
 - **Host:** HPE ProLiant ML350 Gen9 running Linux, with one Xeon E5 v3/v4 (AVX2, no AVX-512).
 - **Memory and bus:** 64 GB of DDR4-2133 on 4 channels (68.3 GB/s); PCIe 3.0 x16.
 
-Nothing here runs a model yet. This page is the plan, and the numbers behind it come from the models' own file
-headers, read with `tools/vram_planner.py`.
+This page is the plan. Its first numbers come from the models' own file headers, read with `tools/vram_planner.py`.
+The measurements with a model loaded, Qwen3.6 UD-Q2_K_XL on the ML350, are in `docs/BENCH-2GB.md`, and the
+milestones at the end follow from them.
 
 ## Why the 4 GB engine does not fit
 
@@ -37,6 +38,14 @@ card is filled in this order:
 5. Routed experts, in whatever is left.
 
 Never on the card: the lookup tables (`token_embd`, Qwen4's `per_layer_token_embd` n-gram table).
+
+**Measured with Qwen3.6 UD-Q2_K_XL, step 5 does not pay while the MTP draft runs** (`docs/BENCH-2GB.md`, sections 5
+and 6):
+- With every routed expert on the CPU, the draft decodes 12–19% faster than with 111 experts cached on the card.
+- Fitting more experts, up to 305 behind a smaller reserve, was 6–14% slower still.
+- Without the draft, an expert cache gains 7–8%.
+
+So with the draft on, the card holds no routed experts.
 
 ## What the headers say
 
@@ -81,6 +90,11 @@ defaults are the ML350's measured numbers (next section).
   - Card and host times add up, because the layers alternate between them.
   - The expert-cache hit rate assumes uniform routing, which is a floor.
   - "CPU alone" is the same model with every byte read by the host.
+  - **Measured, these ceilings are 1.4–2.2× what decodes.** The CPU side is bound by the expert kernels'
+    arithmetic, not by bandwidth: about a fifth of `host_bw` at 10 threads (`docs/BENCH-2GB.md`, section 3).
+    - Qwen3.6 UD-Q2_K_XL with KV q8_0 is planned at 35.7 tok/s and decodes at 16.1–16.4 without the draft.
+    - Its "CPU alone" is planned at 20.9 tok/s and decodes at 15.0–15.2.
+    - M3 replaces the CPU model.
 
 | model | dense | cache | dense MiB | layers on card | MTP on card | head on card | expert slots | decode ceiling tok/s | CPU alone | gain |
 |---|---|---|---:|---:|---|---:|---:|---:|---:|---:|
@@ -123,6 +137,8 @@ What the plans say:
    - With the head on the card, the card's reads are the larger share of a token's time, so the GTX 1050's
      bandwidth is what bounds it.
    - MTP is where more speed comes from: a verify step reads the dense part once for several tokens.
+   - **Measured, the card's bandwidth is not what bounds decode on the ML350.** The CPU expert path's arithmetic and
+     fixed costs are. MTP does bring the speed: 71–98% over no draft (`docs/BENCH-2GB.md`, sections 3 and 6).
 4. **Prefill a layer at a time.** Each layer's experts then cross PCIe once per prompt: 0.9–1.8 s at 10.8 GB/s,
    whatever the prompt's length.
    - That avoids the current chunked prefill, whose scratch is about 1.4 MiB of VRAM per token
@@ -150,10 +166,13 @@ The probes are `tools/card_probe.cu` and `tools/host_bw.cpp`.
 | Card↔host handoff | 25 µs | **9.9 µs** for an 8 KB row to the card, a kernel and back (5.9 µs one way) | `--sync-us 5` |
 | PCIe streaming, pinned | 12 GB/s | **10.8 GB/s** to the card, 11.1 back | `--pcie-gbs 10.8` |
 
-What still needs a model loaded:
+Measured since with a model loaded (`docs/BENCH-2GB.md`, section 3): the AVX2 expert kernels on IQ2/IQ3/IQ4 blocks.
+- They unpack about 2.1–2.4 GB/s of quantized weights a thread, where one thread reads 13.1 GB/s.
+- They add about 14 ms a token that more threads do not shrink.
+
+Still to measure:
 - The engine's own context: it loads its kernels lazily.
-- The efficiency of the dense and expert kernels: the weight matvecs on the card, and the AVX2 expert kernels on
-  IQ2/IQ3/IQ4 blocks.
+- The efficiency of the weight matvecs on the card.
 
 ## M0 on the ML350: built and tested
 
@@ -195,18 +214,42 @@ The tests:
 
 ## Milestones
 
+These milestones were revised on 16 December 2026 after the first benchmarks (`docs/BENCH-2GB.md`, section 7).
+
+**For Qwen3.6 UD-Q2_K_XL, the stock engine already does most of what M1 and M4 first asked:**
+- It puts every dense weight, the head and the MTP block on the card: 1368 MiB.
+- `--no-gpu-experts` gives "no expert cache".
+- It decodes in 1678 MiB.
+- Its MTP draft is accepted 85–97% of the time on short prompts and gives exact answers.
+
+**The gaps the benchmarks showed:**
+- prompt processing, about 3× behind llama.cpp
+- the CPU expert path
+- settings that fit the card only with flags picked by hand
+- a planner CPU model that assumes bandwidth where the box is held up by arithmetic
+
+The best setting measured so far is `--threads 10 --max-context 4096 --prompt-batch 16 --stage-mib 32 --kv q8_0
+--no-gpu-experts --window 2`.
+- It decodes at 25.6 / 29.8 / 28.4 tok/s, 1.8–2.1× llama.cpp, in 1678 MiB.
+- Its answers are the same tokens as with no draft.
+
 | | Scope | Done when |
 |---|---|---|
 | M0 | `strata-fourgbvram` built with CUDA 12 for `sm_61` (580 driver), parity tests passing on the GTX 1050 | **done** on the ML350: see above |
-| M1 | The engine takes the planner's placement (`--plan plan.json`): lookup tables on the host, no expert cache by default, dense layers and head rows split by the plan, head split between card and CPU | Qwen3.6 UD-Q2_K_XL decodes in under 1.8 GB, and matches the 4 GB engine's tokens on the same prompts |
-| M2 | Prefill a layer at a time, activations in pinned RAM, experts through the ring | a 16K prompt reads with the ring as the only prefill VRAM |
-| M3 | Requantize dense at load (`--dense-type Q6_K`), behind the quality gate | Qwen3.6 UD-Q3_K_M with the head mostly on the card, gate passed |
-| M4 | MTP for Qwen3.6: draft block dense on the card, its experts on the CPU, multi-token verify | acceptance and tokens/s measured against M1 |
+| M1 | **A 2 GB profile.** On a card under 3 GiB the engine picks the best measured settings itself: experts on the CPU when drafting, MTP window 2, KV q8_0, prompt and staging buffers sized to the free VRAM. The VRAM reserve floor stays 256 MiB: a lower one was measured slower | `strata-fourgbvram --model M` with no flags fits and decodes at `docs/BENCH-2GB.md`'s cache-off rates (25.6–29.8 tok/s on p1–p3), with answers equal to plain greedy |
+| M2 | **Prefill.** Spend the ~300 MiB the expert cache left on large prompt batches, with experts streamed through the card a layer at a time, activations in pinned RAM. llama.cpp's `-ub 128` path shows the rate is there | the 2,541-token prompt at llama.cpp's rate or better: 78 tok/s at `-ub 128` |
+| M3 | **The CPU expert path.** Profile it (`--trace-dir`), cut the fixed ~14 ms a token, and speed up the AVX2 kernels for IQ quants. The planner's CPU model becomes a compute rate per thread for each quant type | decode +20% over `docs/BENCH-2GB.md`'s best; planner ceilings within 15% of measured |
+| M4 | **Qwen3.6 UD-Q3_K_M.** Requantize dense at load (`--dense-type Q6_K`), behind the quality gate. Where the head still does not fit, the planner's placement (`--plan plan.json`) splits its rows between card and CPU. It also shows whether K-quant experts unpack faster on AVX2 | gate passed; tok/s measured against Q2_K_XL |
 | M5 | Qwen4 as an architecture of `strata-fourgbvram` (hyper-connections, PLE n-gram table from RAM, sparse-attention indexer, sigmoid output gate) on `sm_61` | 128/128 greedy tokens match llama.cpp |
 | M6 | Qwen4 MTP | drafts accepted; upstream accepted 0 of 21 on 4 GB |
 
-Benchmark gate after M1: llama.cpp built for `sm_61` with the same placement (`-ngl 99 -ot exps=CPU`) on the same
-machine. This fork has to beat it with overlap, MTP and the layer-at-a-time prefill.
+**Standing gate on every change:**
+- MTP acceptance ≥ 80% on the three chat prompts of `docs/BENCH-2GB.md` (p1–p3).
+- With every expert on the CPU, the answers are identical with and without the draft.
+
+**Benchmark reference:** llama.cpp built for `sm_61`, on the same machine with the same placement.
+- Flags: `-ngl 99 -ot exps=CPU -ub 128 -fa on`. Its default `-ub 512` does not fit this card.
+- Decode 14.4 tok/s, prompts 74–83 tok/s.
 
 ## Running the planner
 

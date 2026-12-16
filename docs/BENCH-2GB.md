@@ -456,7 +456,7 @@ This uses 1678 MiB over idle, decodes at 25.6–29.8 tok/s, and gives answers id
 
 ## 7. What this changes in the plan
 
-The proposal below is for you to decide. `docs/PLAN-2GB.md` is unchanged.
+The proposal below was adopted on 16 December 2026: `docs/PLAN-2GB.md` now has these milestones.
 
 What the night showed against `docs/PLAN-2GB.md`:
 - **M1, the planner's placement, is mostly done by the stock engine for Q2_K_XL.**
