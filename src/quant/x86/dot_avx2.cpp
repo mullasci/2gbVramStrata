@@ -1974,7 +1974,6 @@ void dot_q8_0_q8_0_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w_ba
     for (int r = 0; r < 4; ++r) out[r] = hsum_float_8(acc[r]);
 }
 
-#include "iq_x4_avx2.inc"
 #include "iq_repack_avx2.inc"
 
 }  // namespace avx2
@@ -2206,17 +2205,9 @@ DotTable avx2_dot_table() noexcept { return {kTable, (int) (sizeof kTable / size
 // 4-row AVX2 dot_x4 kernels spill accumulators across 16 YMM registers on complex superblocks and stream 4 strided
 // rows per pass (measured 0.81x-0.86x vs 1-row Q4_0 on 6-thread Zen 2 DRAM). Keep 1-row AVX2 _opt kernels here;
 // 32-ZMM AVX-512 retains its own x4 table.
-// (2gbVramStrata) The exceptions: IQ2_XS and IQ3_XXS (iq_x4_avx2.inc), whose one-row kernels are held up by port 5 on Haswell and
-// Broadwell, not by the rows' reads.  dot_x4_kernel() takes the first of a type; the others stay listed for the bench.
-namespace {
-const DotX4Kernel kX4Table[] = {
-    {avx2::dot_iq2_xs_q8_K_x4<false>, Type::IQ2_XS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq2_xs_q8_K_x4_bc"},
-    {avx2::dot_iq2_xs_q8_K_x4<true>, Type::IQ2_XS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq2_xs_q8_K_x4_ga"},
-    {avx2::dot_iq3_xxs_q8_K_x4<false>, Type::IQ3_XXS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq3_xxs_q8_K_x4_bc"},
-    {avx2::dot_iq3_xxs_q8_K_x4<true>, Type::IQ3_XXS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq3_xxs_q8_K_x4_ga"},
-    {avx2::dot_iq4_xs_q8_K_x4_avx2, Type::IQ4_XS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq4_xs_q8_K_x4"},
-};
-}  // namespace
-DotX4Table avx2_dot_x4_table() noexcept { return {kX4Table, (int) (sizeof kX4Table / sizeof kX4Table[0])}; }
+// (2gbVramStrata) Also measured on a Broadwell Xeon (E5-2640 v4, docs/BENCH-2GB.md, section 10), on a model's own experts at 10
+// threads: IQ4_XS's four-row kernel above 0.93x its one-row one, and four-row IQ2_XS and IQ3_XXS kernels (commit 26ebaeb8) 0.99x
+// and 1.01x.  The IQ2_XS and IQ3_XXS products are faster from unpacked rows instead (iq_repack_avx2.inc).
+DotX4Table avx2_dot_x4_table() noexcept { return {nullptr, 0}; }
 
 }  // namespace strata::quant

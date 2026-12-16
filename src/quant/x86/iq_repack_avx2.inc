@@ -1,16 +1,20 @@
 // src/quant/x86/iq_repack_avx2.inc - IQ2_XS and IQ3_XXS rows unpacked once (at load) into blocks whose values need no table
 // lookups, and their dot products with Q8_K rows: each value the bits of dot_iq2_xs_q8_K_opt / dot_iq3_xxs_q8_K_opt (ggml's) over
-// the packed rows.  Included by dot_avx2.cpp, inside namespace avx2, after iq_x4_avx2.inc.
+// the packed rows.  Included by dot_avx2.cpp, inside namespace avx2.
 //
 // The packed blocks give each group of values by an index into a grid of words (IQ2_XS: 8 values a 9-bit index, IQ3_XXS: 4 values
-// an 8-bit one) and a 7-bit index of their signs.  Fetching the words is most of the one-row kernels' time, and of the four-row
-// ones' (iq_x4_avx2.inc).  Unpacked, a value is its level's code and its sign bit, in the places a vector of 32 values wants
-// them, and the kernel finds its value with one pshufb a vector.
+// an 8-bit one) and a 7-bit index of their signs.  Fetching the words is most of the one-row kernels' time: on the ML350's
+// Broadwell cores they read about as fast from L2 as from DRAM.  Unpacked, a value is its level's code and its sign bit, in the
+// places a vector of 32 values wants them, and the kernel finds its value with one pshufb a vector.  (Four weight rows a call
+// on the packed rows, with the grid words fetched by broadcast loads and blends or by gathers, gave the same bits and no speed.)
 //
-// Why the bits are the same: each value is the grid byte the packed row gives it, each product the same maddubs of that byte by
-// q8 with its sign flipped as sign_epi8 flips it ((q8 ^ m) - m: -(-128) is -128 both ways), each of a block's eight int32 lanes
-// the same integer sum (iq_x4_avx2.inc), then the same float steps.  repack_*() check that the grids' bytes take no more
-// distinct values than a code holds (IQ2_XS 3 of 4, IQ3_XXS 8 of 8), and refuse otherwise.
+// Why the bits are the same.  The one-row kernels sum a block's products in eight int32 lanes: lane j holds, over the block's
+// sub-blocks of 32 values, scale times grid value times signed q8 for values 4j..4j+3 of each sub-block.  Here each value is the
+// grid byte the packed row gives it, each product the same maddubs of that byte by q8 with its sign flipped as sign_epi8 flips
+// it ((q8 ^ m) - m: -(-128) is -128 both ways), and each madd the same scale, in the same lane.  Integer sums are exact, so the
+// lanes are the same; then the float steps are the same: one fmadd a block of h2f(x.d) * y.d with the lanes as floats,
+// hsum_float_8 and the final 0.125 (IQ2_XS) or 0.25 (IQ3_XXS).  The unpackers check that the grids' bytes take no more distinct
+// values than a code holds (IQ2_XS 3 of 4, IQ3_XXS 8 of 8), and refuse otherwise.
 
 // IQ2_XS unpacked: 106 bytes a block of 256 values.
 struct block_iq2_xs_p {
@@ -141,8 +145,12 @@ static bool repack_iq3_xxs(const block_iq3_xxs* x, block_iq3_xxs_n* y, int64_t n
     return true;
 }
 
+static inline __m256i bcast64(const void* p) { return _mm256_castpd_si256(_mm256_broadcast_sd((const double*) p)); }
+static inline __m256i bcast32i(const void* p) { return _mm256_castps_si256(_mm256_broadcast_ss((const float*) p)); }
+
 struct IqUnpackedConsts {
-    __m256i lut2, lut3, m3, m0f, seven, sel, one32, m0f32, shifts;
+    __m256i lut2, lut3, m3, m0f, seven, sel, one8, one32, m0f32, shifts;
+    __m256i scm[8];   // IQ2_XS: pshufb masks, lanes 0-7 the low scale of sub-block i, lanes 8-15 its high one, as int16
     IqUnpackedConsts() {
         const GridLevels& l2 = iq2xs_levels();
         const GridLevels& l3 = iq3xxs_levels();
@@ -155,8 +163,14 @@ struct IqUnpackedConsts {
         lut2 = _mm256_load_si256((const __m256i*) t2);
         lut3 = _mm256_load_si256((const __m256i*) t3);
         sel = _mm256_load_si256((const __m256i*) s);
+        for (int i = 0; i < 8; ++i) {
+            alignas(32) uint8_t m[32];
+            for (int b = 0; b < 16; b += 2) m[b] = (uint8_t) (2 * i), m[b + 1] = 0x80, m[16 + b] = (uint8_t) (2 * i + 1), m[17 + b] = 0x80;
+            scm[i] = _mm256_load_si256((const __m256i*) m);
+        }
         m3 = _mm256_set1_epi8(3);
         m0f = _mm256_set1_epi8(0x0F);
+        one8 = _mm256_set1_epi8(1);
         seven = _mm256_set1_epi8(7);
         one32 = _mm256_set1_epi32(1);
         m0f32 = _mm256_set1_epi32(0x0F);
@@ -164,17 +178,16 @@ struct IqUnpackedConsts {
     }
 };
 
-static inline __m256i bcast32i(const void* p) { return _mm256_castps_si256(_mm256_broadcast_ss((const float*) p)); }
-
 // The eight int32 lanes of one unpacked IQ2_XS block against q8: dot_iq2_xs_q8_K_opt's sumi1 + sumi2 for the packed block.
 // (A four-row kernel of these blocks, the four rows' blocks in turn, read 2.0 GB/s a thread against this one's 3.1 at 10 threads
 // on the ML350: four rows 848 bytes apart a block at a time are not a stream the core's prefetchers follow.  IQ3_XXS's rows of
 // 512 values, two blocks, are; its four-row kernel is 3% faster than one row a call.)
-static inline __m256i iq2xs_p_block(const block_iq2_xs_p& x, const int8_t* STRATA_RESTRICT q8, const Iq2xsConsts& k,
-                                    const IqUnpackedConsts& c) {
+static inline __m256i iq2xs_p_block(const block_iq2_xs_p& x, const int8_t* STRATA_RESTRICT q8, const IqUnpackedConsts& c) {
+    // 2 s + 1 of the sixteen 4-bit scales, as bytes s0lo s0hi s1lo s1hi ..., the same in both lanes: the one-row kernel's
+    // `scales`, which its get_scale_shuffle() spreads as scm[] does here
     const __m256i sv = bcast64(x.scales);
-    __m256i sc = _mm256_unpacklo_epi8(_mm256_and_si256(sv, k.m0f), _mm256_and_si256(_mm256_srli_epi16(sv, 4), k.m0f));
-    sc = _mm256_or_si256(_mm256_add_epi8(sc, sc), k.one8);
+    __m256i sc = _mm256_unpacklo_epi8(_mm256_and_si256(sv, c.m0f), _mm256_and_si256(_mm256_srli_epi16(sv, 4), c.m0f));
+    sc = _mm256_or_si256(_mm256_add_epi8(sc, sc), c.one8);
     __m256i sum = _mm256_setzero_si256();
     for (int j = 0; j < 2; ++j) {
         const __m256i v = _mm256_loadu_si256((const __m256i*) (x.lv + 32 * j));
@@ -187,7 +200,7 @@ static inline __m256i iq2xs_p_block(const block_iq2_xs_p& x, const int8_t* STRAT
             const __m256i m = _mm256_cmpeq_epi8(_mm256_and_si256(bcast32i(x.sg + 4 * s), c.sel), c.sel);
             const __m256i y = _mm256_loadu_si256((const __m256i*) (q8 + 32 * s));
             const __m256i ys = _mm256_sub_epi8(_mm256_xor_si256(y, m), m);
-            p[q] = _mm256_madd_epi16(_mm256_maddubs_epi16(g, ys), _mm256_shuffle_epi8(sc, k.scm[s]));
+            p[q] = _mm256_madd_epi16(_mm256_maddubs_epi16(g, ys), _mm256_shuffle_epi8(sc, c.scm[s]));
         }
         sum = _mm256_add_epi32(sum, _mm256_add_epi32(_mm256_add_epi32(p[0], p[1]), _mm256_add_epi32(p[2], p[3])));
     }
@@ -227,11 +240,10 @@ void dot_iq2_xs_p_q8_K(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTR
     const int nb = n / QK_K;
     const block_iq2_xs_p* STRATA_RESTRICT x = (const block_iq2_xs_p*) vx;
     const block_q8_K* STRATA_RESTRICT y = (const block_q8_K*) vy;
-    static const Iq2xsConsts k;
     const IqUnpackedConsts& c = iq_unpacked_consts();
     __m256 acc = _mm256_setzero_ps();
     for (int i = 0; i < nb; ++i)
-        acc = _mm256_fmadd_ps(_mm256_set1_ps(h2f(x[i].d) * y[i].d), _mm256_cvtepi32_ps(iq2xs_p_block(x[i], y[i].qs, k, c)), acc);
+        acc = _mm256_fmadd_ps(_mm256_set1_ps(h2f(x[i].d) * y[i].d), _mm256_cvtepi32_ps(iq2xs_p_block(x[i], y[i].qs, c)), acc);
     *s = 0.125f * hsum_float_8(acc);
 }
 
