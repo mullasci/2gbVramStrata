@@ -6189,7 +6189,7 @@ void Engine::pool_take(const Layer& L, int il, CpuExpert* host, int n) {
 // mapping, the experts of the formats whose CPU products spend most of their time fetching grid words (IQ2_XS, IQ3_XXS) are
 // unpacked once into a copy that cpu_experts() reads (cpu_unpack()), with the same bits.  On the ML350's Broadwell cores those
 // products then read 1.8x (IQ2_XS) and 2.1x (IQ3_XXS) the GB/s a thread (docs/BENCH-2GB.md, section 10).  The copy is about
-// 1.4x those tensors, 13.7 GiB for Qwen3.6 UD-Q2_K_XL, and is made only when the RAM has that and 4 GiB more.
+// 1.4x those tensors, 13.2 GiB for Qwen3.6 UD-Q2_K_XL, and is made only when the RAM has that and 4 GiB more.
 // STRATA_CPU_UNPACK=0 never makes it; =1 makes it wherever the experts are.
 void Engine::unpack_cpu_experts() {
     const char* v = std::getenv("STRATA_CPU_UNPACK");
@@ -6203,8 +6203,9 @@ void Engine::unpack_cpu_experts() {
     };
     std::vector<Part> parts;
     const int64_t ne = n_expert_;
-    for (const Layer& L : layers_) {
-        if (!L.moe || !L.exp_gate || !L.exp_down) continue;
+    for (size_t il = 0; il < layers_.size(); ++il) {
+        const Layer& L = layers_[il];
+        if (!runs((int) il) || !L.moe || !L.exp_gate || !L.exp_down) continue;   // another card's engine has its own
         if (L.gu_stride == L.gu_bytes) {   // gate and up in a tensor each
             parts.push_back({L.exp_gate, (int) L.gu_type, n_embd_, ne * n_ff_exp_});
             parts.push_back({L.exp_up, (int) L.u_type, n_embd_, ne * n_ff_exp_});

@@ -630,7 +630,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
         if (any) tg_un = rows_unpacked(gu_type), tu_un = rows_unpacked(u_type), td_un = rows_unpacked(d_type);
         const auto swap = [&](const uint8_t*& p, const Rows*& t, size_t& row, const Rows& un, int type) {
             const Unpacked* q = un.dot ? unpacked_at(p, type) : nullptr;
-            if (!q) return;
+            if (!q || (size_t) (p - q->src) % q->src_row != 0) return;   // an expert's matrix starts on a row
             p = q->dst + (size_t) (p - q->src) / q->src_row * q->dst_row;
             t = &un;
             row = q->dst_row;
