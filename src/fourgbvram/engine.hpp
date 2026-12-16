@@ -60,6 +60,15 @@ struct KvFull : std::runtime_error {
 /// 2's: E4M3 codes and a float scale a head and row.
 enum class KvFmt { kAuto = -1, kFp16 = 0, kQ8_0 = 1, kInt8 = 2, kInt8K = 3, kQ4_0 = 4, kFp8 = 5, kK8V5 = 6 };
 
+/// The options a command line was told (Options::given): a small card's settings leave them as they are.
+enum Given : unsigned {
+    kGivenWindow = 1u << 0,        ///< --window
+    kGivenKv = 1u << 1,            ///< --kv
+    kGivenPromptBatch = 1u << 2,   ///< --prompt-batch
+    kGivenStage = 1u << 3,         ///< --stage-mib
+    kGivenGpuExperts = 1u << 4,    ///< --no-gpu-experts
+};
+
 struct Options {
 #if defined(STRATA_GPU_METAL)
     bool metal_optimize = true;
@@ -156,6 +165,10 @@ struct Options {
     int batch = 0;                ///< sequences beside the first, each with a state and caches of its own (bind(),
                                   ///< step()); 0: one sequence
     bool batch_mtp = false;       ///< step() takes a guess beside each sequence's token (steps_guesses())
+    bool small_card = false;      ///< on one CUDA card under 3 GiB, the options not in `given` take the settings
+                                  ///< measured best on a GTX 1050 2 GB (small_card_settings(), docs/BENCH-2GB.md);
+                                  ///< the command line sets it, other callers get the defaults above
+    unsigned given = 0;           ///< Given bits: the options the command line was told
 };
 
 /// A thing a model's file may call by other names than the engine does: converters differ.

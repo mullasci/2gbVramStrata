@@ -1,7 +1,9 @@
 > **2gbVramStrata** is a fork of [4gbVramStrata](https://github.com/RandoTeam/4gbVramStrata) aimed at a 2 GB card
-> (GeForce GTX 1050, Pascal `sm_61`) running Qwen3.6-35B-A3B and Qwen4-35B-A3B. The engine builds with CUDA 12 for
-> `sm_61` and its kernel tests pass on the card (M0); running a model is next. See [docs/PLAN-2GB.md](docs/PLAN-2GB.md)
-> and `tools/vram_planner.py`. Everything below is the upstream README.
+> (GeForce GTX 1050, Pascal `sm_61`) running Qwen3.6-35B-A3B and Qwen4-35B-A3B. On a card under 3 GiB the engine
+> picks its own settings (M1): with no flags, Qwen3.6-35B-A3B UD-Q2_K_XL and its MTP draft decode at 26–30 tokens/s
+> in 1.7 GB of VRAM, 1.8–2.1× llama.cpp on the same card, with answers equal to plain greedy decoding. See
+> [docs/BENCH-2GB.md](docs/BENCH-2GB.md) for the measurements and [docs/PLAN-2GB.md](docs/PLAN-2GB.md) for what is
+> next. Everything below is the upstream README.
 
 <div align="center">
   <picture>

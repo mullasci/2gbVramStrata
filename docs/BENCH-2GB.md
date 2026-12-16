@@ -1,6 +1,6 @@
 # Benchmarks on the GTX 1050: llama.cpp and strata-fourgbvram, Qwen3.6-35B-A3B UD-Q2_K_XL
 
-Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36.
+Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36; section 8 (M1) from 09:23 to 09:41.
 
 How every number here was taken:
 - **Three runs of every test.** Each run is its own process. The rounds are interleaved (all tests once, then all
@@ -19,7 +19,8 @@ How every number here was taken:
 1. **Both runtimes fit.**
    - **llama.cpp** has to use a micro-batch of 128, `-ub 128`. Its default of 512 fails on this card with "failed to
      create context", in every prompt test and in decode at depth 4096.
-   - **strata-fourgbvram** fits with five flags. Its defaults fill the card and stop.
+   - **strata-fourgbvram** fits with five flags. Its defaults fill the card and stop. Since M1 (section 8) it
+     picks those settings itself, and fits and decodes as fast with no flags.
    - **Peaks:** llama.cpp 1600–1802 MiB over idle. The engine 1788 MiB, or 1678 MiB with every expert on the
      CPU.
 2. **Decode: the engine with MTP is 1.8–2.1× llama.cpp.**
@@ -489,6 +490,65 @@ and without the draft.
 The benchmark reference stays llama.cpp at `-ngl 99 -ot exps=CPU -ub 128 -fa on`: decode 14.4 tok/s, prompts 74–83
 tok/s.
 
+## 8. M1: the card's own settings, with no flags (suites m1-auto and m1-final)
+
+Measured on 16 December 2026 from 09:23 to 09:41, after the plan's revision (section 7).
+
+**The change** (`small_card_settings()` in `src/fourgbvram/engine.cpp`). On one CUDA card under 3 GiB, each of these
+options that the command line leaves out takes the setting measured best in sections 2 to 6:
+- `--prompt-batch 16` and `--stage-mib 32`
+- `--kv q8_0`, for qwen35moe models
+- where the model has a block that guesses ahead: `--window 2` and `--no-gpu-experts`
+- where it has none, or with `--no-draft`: `--window 1`, with the expert cache
+
+A flag that is given keeps its value, and `STRATA_SMALL_CARD=0` keeps every default. The engine prints the settings
+it took. `--threads` and `--max-context` keep their defaults: 10 threads on this box (the engine's log says so) and
+8,192 tokens, against the 4,096 of the runs by hand.
+
+**The runs.** The engine with no flag but the prompt and `--max-new` (`pN/auto`, `plong/auto`), and with `--no-draft`
+alone (`pN/auto-nodraft`). Each is set against the same prompt run by hand the night before:
+- `pN/auto` against cache `pN/cache-off`, the best setting found. Its answers are compared with parity
+  `pN/no-draft`, plain greedy decoding.
+- `pN/auto-nodraft` against m1 `pN/no-draft`, the expert cache without guesses.
+- `plong/auto` against cache `plong/draft-w2-off`.
+
+Suite m1-final is the engine as committed:
+
+| test | decode runs (t/s) | mean | spread | by hand (suite/test): runs | by hand mean | auto vs by hand | prompt t/s (each run) | experts in VRAM | peak VRAM MiB | guesses right | answers alike across runs | answer equal to |
+|---|---|---:|---:|---|---:|---:|---|---|---|---|---|---|
+| p1/auto | 25.21 / 26.05 / 25.65 | 25.64 | 3.3% | cache p1/cache-off: 25.11 / 25.87 / 25.80 | 25.59 | +0.2% | 22.9 / 24.0 / 23.9 | 0, 0, 0 | 1682, 1682, 1682 | 22/26 / 22/26 / 22/26 | yes | yes (parity p1/no-draft) |
+| p2/auto | 30.00 / 29.73 / 29.79 | 29.84 | 0.9% | cache p2/cache-off: 29.92 / 29.64 / 29.85 | 29.80 | +0.1% | 24.4 / 24.1 / 24.3 | 0, 0, 0 | 1682, 1682, 1682 | 62/64 / 62/64 / 62/64 | yes | yes (parity p2/no-draft) |
+| p3/auto | 28.66 / 28.59 / 28.44 | 28.56 | 0.8% | cache p3/cache-off: 28.25 / 28.61 / 28.31 | 28.39 | +0.6% | 23.3 / 22.5 / 22.8 | 0, 0, 0 | 1682, 1682, 1682 | 59/67 / 59/67 / 59/67 | yes | yes (parity p3/no-draft) |
+| p1/auto-nodraft | 15.99 / 16.19 / 16.12 | 16.10 | 1.2% | m1 p1/no-draft: 16.03 / 16.23 / 15.99 | 16.08 | +0.1% | 21.8 / 22.5 / 21.6 | 208, 208, 208 | 1738, 1738, 1738 | - / - / - | yes | no (m1 p1/no-draft) |
+| p2/auto-nodraft | 16.10 / 16.07 / 15.89 | 16.02 | 1.3% | m1 p2/no-draft: 16.06 / 16.10 / 16.05 | 16.07 | -0.3% | 23.3 / 22.9 / 23.3 | 208, 208, 208 | 1738, 1738, 1738 | - / - / - | yes | yes (m1 p2/no-draft) |
+| p3/auto-nodraft | 16.54 / 16.41 / 16.42 | 16.46 | 0.8% | m1 p3/no-draft: 16.60 / 16.26 / 16.30 | 16.39 | +0.4% | 22.3 / 21.7 / 21.8 | 208, 208, 208 | 1738, 1738, 1738 | - / - / - | yes | no (m1 p3/no-draft) |
+| plong/auto | 23.68 / 23.76 / 23.87 | 23.77 | 0.8% | cache plong/draft-w2-off: 23.73 / 23.73 / 23.80 | 23.75 | +0.1% | 26.4 / 26.6 / 26.3 | 0, 0, 0 | 1682, 1682, 1682 | 25/35 / 25/35 / 25/35 | yes | yes (cache plong/draft-w2-off) |
+
+The result:
+- **M1 is done.** With no flags:
+  - The engine decodes at 25.6 / 29.8 / 28.6 tok/s, within 0.6% of the setting picked by hand (25.6 / 29.8 /
+    28.4).
+  - Its peak is 1682 MiB, 4 MiB over the runs by hand, most likely for the 8,192-token context.
+  - In all 9 runs, every answer is the same tokens as plain greedy decoding.
+  - The long prompt decodes at 23.8 tok/s and reads at 26.4, as by hand.
+- **With `--no-draft` alone, as by hand.**
+  - It takes windows of 1 and keeps 208 experts on the card, against 212 at 4,096 tokens.
+  - It decodes at 16.0–16.5 tok/s, within 0.4% of the runs by hand.
+  - Its answers to p1 and p3 differ from those runs. With the cache on the card, an answer depends on which
+    experts the card computes (section 2, "Draft against no draft"), and 4 fewer are cached here. That is the
+    likely cause; it was not checked further.
+
+**The first build (suite m1-auto)** left the window at the engine's default of 4 when the model did not guess.
+- With `--no-draft`, the guesses from repeats (`--lookup`) still ran, and each needs a copy of the recurrent state
+  in VRAM.
+- Those copies took the room of the expert cache: 0 experts on the card, peaks of 1952–1974 MiB.
+- Decode was 14.84 / 14.30 / 14.76 tok/s (runs: 14.80 / 14.91 / 14.81, 14.19 / 14.38 / 14.34, 14.83 / 14.80 /
+  14.65), 8–11% slower than with the cache.
+- The committed build takes windows of 1 there.
+- Its runs with the draft matched m1-final's: 25.82 / 29.93 / 28.31 tok/s, with the same answers.
+
+Both suites' tables, every column, are in `night8/results.md` on the ML350.
+
 ## The data
 
 On the ML350, under `~/2gbvram/`:
@@ -498,10 +558,10 @@ On the ML350, under `~/2gbvram/`:
 | Every run, one row each | `results/bench.db` (SQLite, table `runs`), `results/runs.jsonl`, `results/runs.csv` |
 | Means and spreads | `results/summary.csv` |
 | Each run's own output | `results/raw/<suite>-<test>-r<run>-<args hash>.{json,out,err,vram}`: llama-bench's JSON or the engine's answer and stderr, and the 50 ms VRAM samples |
-| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, and the drivers `night.sh` to `night6.sh` |
-| Logs and each driver's tables | `night/` to `night6/`: `log.txt`, and `results.md` for the first four. `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
+| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py` (section 8's tables), and the drivers `night.sh` to `night8.sh` |
+| Logs and each driver's tables | `night/` to `night8/`: `log.txt`, and `results.md` for the first four and `night8/` (section 8, both suites). `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
 | The first flash attention attempt | `fa-ub512/` (and suite `fa-ub512` in the database) |
-| The binaries | `bin/strata-fourgbvram.m0` (M0, also back in `2gbVramStrata/build-sm61/`) and `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build) |
+| The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) and `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final, also in `2gbVramStrata/build-sm61/`) |
 
 The `runs` table has these columns:
 - `time suite tool test run exit tps peak_mib wall_ms threads flash_attn n_prompt n_gen n_depth governor model args

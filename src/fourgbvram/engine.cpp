@@ -782,6 +782,49 @@ int default_reserve_mib(size_t total_b, bool ram_tight) {
     return (int) std::clamp<size_t>(total_b >> 25, 256, 768);
 }
 
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
+// A card under 3 GiB.  The defaults fill a GTX 1050's 2 GB and stop: a prompt batch of 1,024 tokens wants about
+// 1.4 GiB of scratch beside the weights.  So each option the command line left alone (Options::given) takes the
+// setting measured best on that card, Qwen3.6-35B-A3B UD-Q2_K_XL with 3 runs of each (docs/BENCH-2GB.md):
+// - prompt batches of 16 tokens and a staging buffer of 32 MiB.  Batches of 64 read a 2,541-token prompt no
+//   faster (25.1 tokens/s against 27.8 with 16).
+// - the attention caches in q8_0, where the architecture has them (qwen35moe's).
+// - where the model has a block that guesses ahead: windows of 2, and every routed expert on the CPU.  The guesses
+//   then decode 12-19% faster than with 111 experts cached on the card, a window of 3 is slower than 2, and the
+//   answers are plain greedy decoding's, token for token.  Without the block, windows of 1 and the expert cache:
+//   7-8% faster than none.  The guesses from repeats (--lookup) that a wider window takes copy the recurrent state
+//   in the VRAM of the cache: with --no-draft alone the card held no expert and decoded 8-11% slower.
+// STRATA_SMALL_CARD=0 leaves every option as the defaults have it.
+void small_card_settings(Options& o, const Shards& file, const std::string& name, bool qwen35) {
+    if (const char* v = std::getenv("STRATA_SMALL_CARD"); v && std::string(v) == "0") return;
+    size_t free_b = 0, total_b = 0;
+    if (gpu_mem_info(&free_b, &total_b) != cudaSuccess || total_b >= (3ULL << 30)) return;
+    const auto left = [&](unsigned bit) { return (o.given & bit) == 0; };
+    if (left(kGivenPromptBatch)) o.prompt_batch = 16;
+    if (left(kGivenStage)) o.stage_mib = 32;
+    if (left(kGivenKv) && qwen35) o.kv_format = KvFmt::kQ8_0;
+    // the block load_shape() takes: the model's own, or one from --draft-model
+    const MetaValue* blocks = file.get(name + ".block_count");
+    const MetaValue* nextn = file.get(name + ".nextn_predict_layers");
+    const int at = blocks && nextn ? (int) (blocks->u - nextn->u) : -1;
+    const bool block = !o.draft_model.empty() ||
+                       (at >= 0 && nextn->u == 1 && file.find(blk(at, "nextn.eh_proj.weight")) &&
+                        !file.find(blk(at, "nextn.embed_tokens.weight")) &&
+                        !file.find(blk(at, "nextn.shared_head_head.weight")));
+    const bool guesses = block && o.draft && o.window != 1;
+    if (left(kGivenWindow)) o.window = guesses ? 2 : 1;
+    if (guesses && left(kGivenGpuExperts)) o.gpu_experts = false;
+    const std::string guess = o.window == 1 ? std::string("no guesses")
+                              : o.window > 0 ? "windows of " + std::to_string(o.window) : "the model's windows";
+    std::fprintf(stderr, "strata-fourgbvram: a card of %zu MiB, so its own settings where no flag says otherwise: "
+                         "prompt batches of %d tokens, a %d MiB staging buffer, %s attention caches, %s, %s "
+                         "(STRATA_SMALL_CARD=0: the defaults)\n",
+                 total_b >> 20, o.prompt_batch, o.stage_mib,
+                 o.kv_format == KvFmt::kQ8_0 ? "q8_0" : o.kv_format == KvFmt::kFp16 ? "fp16" : "--kv's",
+                 guess.c_str(), o.gpu_experts ? "the expert cache on the card" : "every routed expert on the CPU");
+}
+#endif
+
 #ifdef __linux__
 // A cgroup's memory limit is not in /proc/meminfo: a container, or a systemd scope, with one shows the host's RAM.
 // The room under the tightest limit on the way to the root: each limit less what its group holds that the kernel
@@ -2310,8 +2353,12 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
         ck(cudaSetDevice(was), "cudaSetDevice");
     }
     if (starts.empty()) {
+        Options one = o;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
+        if (one.small_card) small_card_settings(one, file, name, qwen35);
+#endif
         std::unique_ptr<Engine> engine = make();
-        engine->load(o);
+        engine->load(one);
         return engine;
     }
 

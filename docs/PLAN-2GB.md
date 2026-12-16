@@ -232,11 +232,13 @@ The best setting measured so far is `--threads 10 --max-context 4096 --prompt-ba
 --no-gpu-experts --window 2`.
 - It decodes at 25.6 / 29.8 / 28.4 tok/s, 1.8–2.1× llama.cpp, in 1678 MiB.
 - Its answers are the same tokens as with no draft.
+- Since M1 the engine takes these settings itself on a card under 3 GiB, with no flags (`docs/BENCH-2GB.md`,
+  section 8).
 
 | | Scope | Done when |
 |---|---|---|
 | M0 | `strata-fourgbvram` built with CUDA 12 for `sm_61` (580 driver), parity tests passing on the GTX 1050 | **done** on the ML350: see above |
-| M1 | **A 2 GB profile.** On a card under 3 GiB the engine picks the best measured settings itself: experts on the CPU when drafting, MTP window 2, KV q8_0, prompt and staging buffers sized to the free VRAM. The VRAM reserve floor stays 256 MiB: a lower one was measured slower | `strata-fourgbvram --model M` with no flags fits and decodes at `docs/BENCH-2GB.md`'s cache-off rates (25.6–29.8 tok/s on p1–p3), with answers equal to plain greedy |
+| M1 | **A 2 GB profile.** On a card under 3 GiB the engine picks the best measured settings itself: experts on the CPU when drafting, MTP window 2, KV q8_0, prompt and staging buffers sized to the free VRAM. The VRAM reserve floor stays 256 MiB: a lower one was measured slower | `strata-fourgbvram --model M` with no flags fits and decodes at `docs/BENCH-2GB.md`'s cache-off rates (25.6–29.8 tok/s on p1–p3), with answers equal to plain greedy. **Done:** 25.6 / 29.8 / 28.6 tok/s in 1682 MiB, every answer plain greedy's (`docs/BENCH-2GB.md`, section 8) |
 | M2 | **Prefill.** Spend the ~300 MiB the expert cache left on large prompt batches, with experts streamed through the card a layer at a time, activations in pinned RAM. llama.cpp's `-ub 128` path shows the rate is there | the 2,541-token prompt at llama.cpp's rate or better: 78 tok/s at `-ub 128` |
 | M3 | **The CPU expert path.** Profile it (`--trace-dir`), cut the fixed ~14 ms a token, and speed up the AVX2 kernels for IQ quants. The planner's CPU model becomes a compute rate per thread for each quant type | decode +20% over `docs/BENCH-2GB.md`'s best; planner ceilings within 15% of measured |
 | M4 | **Qwen3.6 UD-Q3_K_M.** Requantize dense at load (`--dense-type Q6_K`), behind the quality gate. Where the head still does not fit, the planner's placement (`--plan plan.json`) splits its rows between card and CPU. It also shows whether K-quant experts unpack faster on AVX2 | gate passed; tok/s measured against Q2_K_XL |

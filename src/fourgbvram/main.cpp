@@ -2214,6 +2214,10 @@ void usage() {
 #endif
     std::fprintf(stderr,
                  "usage: strata-fourgbvram --model FILE.gguf (--serve | --tokens ID,ID,... [--max-new N])\n"
+                 "  On one NVIDIA card under 3 GiB, such as a GTX 1050 2 GB, the defaults are the card's own, for each\n"
+                 "  option not given: --prompt-batch 16, --stage-mib 32, --kv q8_0 (qwen35moe), and where the model\n"
+                 "  guesses ahead, --window 2 and --no-gpu-experts, else --window 1 (docs/BENCH-2GB.md;\n"
+                 "  STRATA_SMALL_CARD=0: the defaults below)\n"
                  "  --max-context N        tokens the attention caches hold (default 8192)\n"
                  "  --threads N            CPU threads for the experts that are not in VRAM (default: 70%% of the usable\n"
                  "                         CPUs; all of them in a container with a CPU quota)\n"
@@ -2444,6 +2448,7 @@ int main(int argc, char** argv) {
     }
 #endif
     Options o;
+    o.small_card = true;   // the options told below keep their own (o.given)
     if (const char* e = std::getenv("STRATA_KV_POLICY"); e && *e) {
         if (!strata::fourgbvram::parse_kv_policy(e, o.kv_policy))
             std::fprintf(stderr, "strata-fourgbvram: unknown STRATA_KV_POLICY=%s (use host or hybrid); keeping host\n",
@@ -2542,7 +2547,10 @@ int main(int argc, char** argv) {
         else if (a == "--vram-pool") o.vram_pool = true;
         else if (a == "--expert-profile") o.profile = val();
         else if (a == "--pinned-session") pinned = val();
-        else if (a == "--no-gpu-experts") o.gpu_experts = false;
+        else if (a == "--no-gpu-experts") {
+            o.gpu_experts = false;
+            o.given |= strata::fourgbvram::kGivenGpuExperts;
+        }
         else if (a == "--any-node") o.stay_near = false;
         else if (a == "--lock-experts") o.lock_experts = true;
         else if (a == "--no-graphs") o.graphs = false;
@@ -2565,6 +2573,7 @@ int main(int argc, char** argv) {
             o.kv_min_experts_mib = mib < 0 ? -1 : (mib > 2147483647LL ? 2147483647 : (int) mib);
         }
         else if (a == "--kv") {
+            o.given |= strata::fourgbvram::kGivenKv;
             const std::string fmt = val();
             if (fmt == "fp16") o.kv_format = KvFmt::kFp16;
             else if (fmt == "q8_0") o.kv_format = KvFmt::kQ8_0;
@@ -2580,7 +2589,10 @@ int main(int argc, char** argv) {
                 std::exit(2);
             }
         }
-        else if (a == "--window") o.window = std::atoi(val());
+        else if (a == "--window") {
+            o.window = std::atoi(val());
+            o.given |= strata::fourgbvram::kGivenWindow;
+        }
         else if (a == "--lookup") lookup = std::atoi(val());
         else if (a == "--no-draft") o.draft = false;
         else if (a == "--draft-model") o.draft_model = val();
@@ -2607,8 +2619,14 @@ int main(int argc, char** argv) {
         else if (a == "--batch-mtp") o.batch_mtp = true;
         else if (a == "--check-batch") check = std::atoi(val());
         else if (a == "--draft-vocab") o.draft_vocab = std::atoi(val());
-        else if (a == "--prompt-batch") o.prompt_batch = std::atoi(val());
-        else if (a == "--stage-mib") o.stage_mib = std::atoi(val());
+        else if (a == "--prompt-batch") {
+            o.prompt_batch = std::atoi(val());
+            o.given |= strata::fourgbvram::kGivenPromptBatch;
+        }
+        else if (a == "--stage-mib") {
+            o.stage_mib = std::atoi(val());
+            o.given |= strata::fourgbvram::kGivenStage;
+        }
         else if (a == "--stage-ahead") o.stage_ahead = std::atoi(val());
         else if (a == "--stage-ring") o.stage_ring = std::atoi(val()) != 0;
         else if (a == "--stage-read-mib") o.stage_read_mib = std::atoi(val());
