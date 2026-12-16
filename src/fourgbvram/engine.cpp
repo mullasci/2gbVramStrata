@@ -970,6 +970,7 @@ Engine::~Engine() {
     if (st_) cudaStreamSynchronize(cs(st_));
     aside_.reset();
     workers_.reset();
+    cpu_unpack_forget(this);
     mmq_.reset();
 #if defined(STRATA_GPU_METAL)
     // Metal recordings retain their resources. Retire them before releasing the allocation owners.
@@ -4449,6 +4450,7 @@ void Engine::load(const Options& o) {
     start_swaps();
     reset();
     build_mirror();
+    unpack_cpu_experts();
     probe_h2d_gbps();
     std::vector<std::pair<int, int>> outside;
     if (opt_.lock_experts && mirror_of_.empty()) {   // the mirror's pages are pinned already
@@ -6181,6 +6183,52 @@ void Engine::pool_take(const Layer& L, int il, CpuExpert* host, int n) {
         host[i].up = p + L.gu_bytes;
         host[i].down = p + L.gu2();
     }
+}
+
+// (2gbVramStrata, M3) Where every routed expert is computed on the CPU (a small card's own setting) and read through the
+// mapping, the experts of the formats whose CPU products spend most of their time fetching grid words (IQ2_XS, IQ3_XXS) are
+// unpacked once into a copy that cpu_experts() reads (cpu_unpack()), with the same bits.  On the ML350's Broadwell cores those
+// products then read 1.8x (IQ2_XS) and 2.1x (IQ3_XXS) the GB/s a thread (docs/BENCH-2GB.md, section 10).  The copy is about
+// 1.4x those tensors, 13.7 GiB for Qwen3.6 UD-Q2_K_XL, and is made only when the RAM has that and 4 GiB more.
+// STRATA_CPU_UNPACK=0 never makes it; =1 makes it wherever the experts are.
+void Engine::unpack_cpu_experts() {
+    const char* v = std::getenv("STRATA_CPU_UNPACK");
+    const bool asked = v && std::string(v) == "1";
+    if ((v && std::string(v) == "0") || !workers_ || n_moe_ == 0 || (!asked && (opt_.gpu_experts || !mirror_of_.empty())))
+        return;
+    struct Part {
+        const uint8_t* src;
+        int type, n;
+        int64_t rows;
+    };
+    std::vector<Part> parts;
+    const int64_t ne = n_expert_;
+    for (const Layer& L : layers_) {
+        if (!L.moe || !L.exp_gate || !L.exp_down) continue;
+        if (L.gu_stride == L.gu_bytes) {   // gate and up in a tensor each
+            parts.push_back({L.exp_gate, (int) L.gu_type, n_embd_, ne * n_ff_exp_});
+            parts.push_back({L.exp_up, (int) L.u_type, n_embd_, ne * n_ff_exp_});
+        } else {   // one tensor of both
+            parts.push_back({L.exp_gate, (int) L.gu_type, n_embd_, ne * 2 * n_ff_exp_});
+        }
+        parts.push_back({L.exp_down, (int) L.d_type, n_ff_exp_, ne * n_embd_});
+    }
+    size_t need = 0;
+    for (const Part& p : parts) need += cpu_unpacked_bytes(p.type, p.n, p.rows);
+    if (need == 0) return;
+    const size_t room = ram_available();
+    constexpr size_t kLeave = size_t(4) << 30;
+    if (room && room < need + kLeave) {
+        std::fprintf(stderr, "strata-fourgbvram: the CPU's experts stay packed: unpacking them takes %.1f GiB and %.1f GiB "
+                             "of RAM is free\n", need / double(1ull << 30), room / double(1ull << 30));
+        return;
+    }
+    const Clock::time_point t0 = Clock::now();
+    size_t made = 0;
+    for (const Part& p : parts)
+        if (cpu_unpack(*workers_, this, p.src, p.type, p.n, p.rows)) made += cpu_unpacked_bytes(p.type, p.n, p.rows);
+    std::fprintf(stderr, "strata-fourgbvram: %.1f GiB of the CPU's IQ2_XS / IQ3_XXS experts unpacked in %.1f s "
+                         "(STRATA_CPU_UNPACK=0: none)\n", made / double(1ull << 30), ms_since(t0) / 1000.0);
 }
 
 // Expert e of layer il's bytes in its pool_ slot, or nullptr: none, or still being read.

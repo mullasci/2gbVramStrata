@@ -806,6 +806,7 @@ protected:
     // The pinned mirror (build_mirror()): the routed experts the card does not hold, in pinned host memory in a
     // card slot's layout.
     void build_mirror();
+    void unpack_cpu_experts();   ///< (2gbVramStrata) the CPU's IQ2_XS / IQ3_XXS experts unpacked (cpu_unpack())
     const uint8_t* mirror(int il, int e) const {
         return mirror_of_.empty() ? nullptr : mirror_of_[(size_t) il * (size_t) n_expert_ + (size_t) e];
     }

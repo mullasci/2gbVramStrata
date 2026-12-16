@@ -104,6 +104,15 @@ struct CpuDotX4 {
 };
 CpuDotX4 cpu_dot_x4(int type);
 
+/// (2gbVramStrata) Experts' rows unpacked once into a copy that cpu_experts() reads instead, for the formats whose CPU products
+/// spend most of their time fetching grid words: IQ2_XS and IQ3_XXS (strata::quant::unpack_rows()).  `rows` rows of n values of
+/// `type` at src (a whole tensor of experts) are unpacked on the workers; then every expert of them that a cpu_experts() call
+/// uses once is read from the copy, with the same bits.  The copy is about 1.4x the rows' bytes.  False, with nothing kept,
+/// where the type has no unpacked form on this CPU or the memory cannot be had.  cpu_unpack_forget() frees an owner's copies.
+size_t cpu_unpacked_bytes(int type, int n, int64_t rows);   ///< what cpu_unpack() takes for such rows, or 0
+bool cpu_unpack(Workers& workers, const void* owner, const uint8_t* src, int type, int n, int64_t rows);
+void cpu_unpack_forget(const void* owner);
+
 
 /// Pre-quantized activations for cpu_experts(), allowing early CPU quantization while GPU finishes shared/router/own.
 struct PreQuantAct {

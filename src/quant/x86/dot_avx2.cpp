@@ -1974,7 +1974,30 @@ void dot_q8_0_q8_0_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w_ba
     for (int r = 0; r < 4; ++r) out[r] = hsum_float_8(acc[r]);
 }
 
+#include "iq_x4_avx2.inc"
+#include "iq_repack_avx2.inc"
+
 }  // namespace avx2
+
+size_t avx2_unpacked_row_bytes(Type w, int n) noexcept {
+    if (n <= 0 || n % QK_K != 0) return 0;
+    if (w == Type::IQ2_XS && avx2::iq2xs_levels().n) return (size_t) (n / QK_K) * sizeof(avx2::block_iq2_xs_p);
+    if (w == Type::IQ3_XXS && avx2::iq3xxs_levels().n) return (size_t) (n / QK_K) * sizeof(avx2::block_iq3_xxs_n);
+    return 0;
+}
+
+bool avx2_unpack_rows(Type w, int n, const void* src, void* dst, int64_t rows) noexcept {
+    if (avx2_unpacked_row_bytes(w, n) == 0 || rows < 0) return false;
+    const int64_t nb = rows * (n / QK_K);
+    if (w == Type::IQ2_XS) return avx2::repack_iq2_xs((const block_iq2_xs*) src, (avx2::block_iq2_xs_p*) dst, nb);
+    return avx2::repack_iq3_xxs((const block_iq3_xxs*) src, (avx2::block_iq3_xxs_n*) dst, nb);
+}
+
+UnpackedKernels avx2_unpacked_kernels(Type w) noexcept {
+    if (avx2_unpacked_row_bytes(w, QK_K) == 0) return {};
+    if (w == Type::IQ2_XS) return {avx2::dot_iq2_xs_p_q8_K, nullptr};   // one row a call: see iq2xs_p_block()
+    return {avx2::dot_iq3_xxs_n_q8_K, avx2::dot_iq3_xxs_n_q8_K_x4};
+}
 
 DotRowsFn avx2_dot_rows(Type w) noexcept {
     using namespace avx2;
@@ -2183,6 +2206,17 @@ DotTable avx2_dot_table() noexcept { return {kTable, (int) (sizeof kTable / size
 // 4-row AVX2 dot_x4 kernels spill accumulators across 16 YMM registers on complex superblocks and stream 4 strided
 // rows per pass (measured 0.81x-0.86x vs 1-row Q4_0 on 6-thread Zen 2 DRAM). Keep 1-row AVX2 _opt kernels here;
 // 32-ZMM AVX-512 retains its own x4 table.
-DotX4Table avx2_dot_x4_table() noexcept { return {nullptr, 0}; }
+// (2gbVramStrata) The exceptions: IQ2_XS and IQ3_XXS (iq_x4_avx2.inc), whose one-row kernels are held up by port 5 on Haswell and
+// Broadwell, not by the rows' reads.  dot_x4_kernel() takes the first of a type; the others stay listed for the bench.
+namespace {
+const DotX4Kernel kX4Table[] = {
+    {avx2::dot_iq2_xs_q8_K_x4<false>, Type::IQ2_XS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq2_xs_q8_K_x4_bc"},
+    {avx2::dot_iq2_xs_q8_K_x4<true>, Type::IQ2_XS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq2_xs_q8_K_x4_ga"},
+    {avx2::dot_iq3_xxs_q8_K_x4<false>, Type::IQ3_XXS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq3_xxs_q8_K_x4_bc"},
+    {avx2::dot_iq3_xxs_q8_K_x4<true>, Type::IQ3_XXS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq3_xxs_q8_K_x4_ga"},
+    {avx2::dot_iq4_xs_q8_K_x4_avx2, Type::IQ4_XS, Type::Q8_K, Arith::Avx2, Isa::Avx2, "avx2_iq4_xs_q8_K_x4"},
+};
+}  // namespace
+DotX4Table avx2_dot_x4_table() noexcept { return {kX4Table, (int) (sizeof kX4Table / sizeof kX4Table[0])}; }
 
 }  // namespace strata::quant

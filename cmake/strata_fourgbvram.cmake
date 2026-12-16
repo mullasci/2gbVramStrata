@@ -427,6 +427,9 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   add_executable(fourgbvram_cpu_x4_test src/fourgbvram/cpu_x4_test.cpp src/fourgbvram/cpu_experts.cpp)
   target_link_libraries(fourgbvram_cpu_x4_test PRIVATE strata_quant Threads::Threads)
   add_test(NAME fourgbvram_cpu_x4_test COMMAND fourgbvram_cpu_x4_test)
+  # the CPU experts' dot products on a model's own experts, GB/s a thread: a benchmark, run by hand with the model file
+  add_executable(fourgbvram_expert_dot_bench src/fourgbvram/expert_dot_bench.cpp)
+  target_link_libraries(fourgbvram_expert_dot_bench PRIVATE strata_quant Threads::Threads)
   # the card's MXFP4 product against ggml's dequantizer on random blocks, without a model; needs a card, run by hand
   if(TARGET ggml-base)
     add_executable(fourgbvram_mxfp4_test src/fourgbvram/mxfp4_test.cu)
