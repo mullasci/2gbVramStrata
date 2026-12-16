@@ -24,8 +24,10 @@ only as far as its header goes (a few MB), and the bytes are kept in --cache so 
     python tools/vram_planner.py --preset qwen4-ud-q3_k_xl --kv-type q8_0 --context 32768
     python tools/vram_planner.py /models/Qwen3.6-35B-A3B-UD-Q3_K_M.gguf --json plan.json
 
-The decode figure is a ceiling from bandwidths and efficiencies given on the command line, not a measurement:
-it is there to compare placements with each other and with the same model on the CPU alone.
+The decode figure is a model, not a measurement: the card's reads at its bandwidth, the routed experts on the CPU
+at the rate its kernels compute them a thread (arithmetic bounds them on the ML350, not the host's bandwidth), a
+fixed cost a MoE layer, all added up.  Plain decoding: the MTP draft's gain is not in it.  It is there to compare
+placements with each other and with the same model on the CPU alone.
 """
 from __future__ import annotations
 
@@ -47,6 +49,16 @@ MIB = 1024 ** 2
 GIB = 1024 ** 3
 GB = 10 ** 9
 USER_AGENT = "gguf-header-planner/0.1"
+
+# The routed experts' products on the CPU: GB/s of the GGUF's bytes a thread, with every thread of --threads busy.
+# Measured on the ML350's Xeon E5-2640 v4 (AVX2, 10 threads) by strata-fourgbvram's STRATA_CPU_PROF, the IQ2_XS and
+# IQ3_XXS rows unpacked at load (docs/BENCH-2GB.md, section 11).  Other types: --cpu-other-gbs, an assumption.  At
+# fewer threads a thread is faster: at 5, 2.58 and 2.98, so the model is about 10% slow there.
+CPU_EXPERT_GBS = {"IQ2_XS": 2.09, "IQ3_XXS": 2.48}
+CPU_OTHER_GBS = 2.0
+# What a MoE layer of a plain decoded token costs beside its products: the router's scores to the host and back,
+# routing, waking the workers, the launches around it.  Fitted to the measured plain decoding (section 11).
+LAYER_US = 233.0
 HF_BASE = "https://huggingface.co"
 
 # The files setup.py downloads, at the revisions it pins, with the sizes it checks.
@@ -491,8 +503,8 @@ def make_plan(model: Model, args) -> Plan:
     if head_row_bytes:
         plan.head_rows_gpu = min(head_rows, free // head_row_bytes)
         free -= plan.head_rows_gpu * head_row_bytes
-    # 5. expert cache
-    if expert_blob and plan.head_rows_gpu == head_rows:
+    # 5. expert cache (--no-gpu-experts: none, as strata-fourgbvram's small-card setting with the MTP draft)
+    if expert_blob and plan.head_rows_gpu == head_rows and not args.no_gpu_experts:
         plan.slot_bytes = max(expert_blob.values())
         plan.slots = free // plan.slot_bytes
         free -= plan.slots * plan.slot_bytes
@@ -513,11 +525,38 @@ class Traffic:
     sync_s: float
     seconds: float
     cpu_only_seconds: float
+    cpu_expert_s: float = 0.0   # the CPU's products of the experts the cache lacks
+    layer_s: float = 0.0        # the MoE layers' fixed costs
+
+
+def cpu_rates(args) -> dict[str, float]:
+    """GB/s a thread of the CPU's expert products, by tensor type: the measured ones and --cpu-type-gbs."""
+    rates = dict(CPU_EXPERT_GBS)
+    for item in args.cpu_type_gbs or []:
+        name, _, value = item.partition("=")
+        rates[name.strip().upper()] = float(value)
+    return rates
+
+
+def cpu_expert_seconds(model: Model, plan: Plan, args, share: float) -> float:
+    """The CPU's time for `share` of a token's routed experts: each tensor type at its rate a thread times
+    --threads, and never faster than the host reads them (--cpu-gbs x --cpu-eff)."""
+    rates = cpu_rates(args)
+    compute = bytes_ = 0.0
+    for il in plan.expert_blob:
+        for t in model.layer_tensors(il):
+            if t.kind != "experts" or not model.n_expert:
+                continue
+            per = model.n_used * share * t.nbytes / model.n_expert
+            compute += per / (rates.get(t.type_name.upper(), args.cpu_other_gbs) * GB * args.threads)
+            bytes_ += per
+    return max(compute, bytes_ / (args.cpu_gbs * GB * args.cpu_eff))
 
 
 def decode_traffic(model: Model, plan: Plan, args) -> Traffic:
-    """Bytes a token reads on each side, and a ceiling on decode speed from the bandwidths.  The layers alternate
-    between card and host, so the two times add; the head's two parts run at the same time."""
+    """Bytes a token reads on each side, and plain decoding's time from them.  The layers alternate between card
+    and host, so the two times add; the head's two parts run at the same time.  The routed experts on the CPU take
+    the time their products take (cpu_expert_seconds()), and every MoE layer a fixed cost (--layer-us)."""
     kinds = layer_kinds(model)
     gpu_bw = args.gpu_gbs * GB * args.gpu_eff
     cpu_bw = args.cpu_gbs * GB * args.cpu_eff
@@ -533,11 +572,17 @@ def decode_traffic(model: Model, plan: Plan, args) -> Traffic:
     cpu = dense_cpu + experts * (1 - hit) + kv_host
     crossings = 2 * model.n_trunk + 2 * len(plan.cpu_layers) + (2 if head_cpu else 0)
     sync_s = crossings * args.sync_us * 1e-6
-    seconds = gpu / gpu_bw + cpu / cpu_bw + max(head_gpu / gpu_bw, head_cpu / cpu_bw) + sync_s
-    all_bytes = dense_gpu + dense_cpu + experts + kv_gpu + kv_host + head_gpu + head_cpu
+    expert_s = cpu_expert_seconds(model, plan, args, 1 - hit)
+    # (a layer whose experts are all on the card routes on the card: no round trip to the host)
+    layer_s = len(plan.expert_blob) * args.layer_us * 1e-6 if hit < 1.0 else 0.0
+    seconds = (gpu / gpu_bw + (dense_cpu + kv_host) / cpu_bw + expert_s + max(head_gpu / gpu_bw, head_cpu / cpu_bw)
+               + sync_s + layer_s)
+    rest = dense_gpu + dense_cpu + kv_gpu + kv_host + head_gpu + head_cpu
     return Traffic(gpu=gpu, cpu=cpu, head_gpu=head_gpu, head_cpu=head_cpu, experts=experts, expert_hit=hit,
                    kv=kv_gpu, kv_host=kv_host, sync_s=sync_s, seconds=seconds,
-                   cpu_only_seconds=all_bytes / cpu_bw)
+                   cpu_only_seconds=rest / cpu_bw + cpu_expert_seconds(model, plan, args, 1.0)
+                   + len(plan.expert_blob) * args.layer_us * 1e-6,
+                   cpu_expert_s=expert_s, layer_s=layer_s)
 
 
 def host_ram(model: Model, plan: Plan, args) -> dict[str, float]:
@@ -618,19 +663,22 @@ def report(model: Model, plan: Plan, traffic: Traffic, ram: dict[str, float], ar
         w(f"  {'expert cache, %d slots' % plan.slots:<40}{_mib(plan.slots * plan.slot_bytes)}")
     w(f"  {'left free':<40}{_mib(plan.free_after)}")
     w("")
-    w("## A decoded token (ceiling, not a measurement)")
+    w("## A decoded token, plain (a model, not a measurement)")
     w(f"  card reads  {traffic.gpu / MIB:8.1f} MiB  + head {traffic.head_gpu / MIB:.1f} MiB"
       f"   at {args.gpu_gbs:g} GB/s x {args.gpu_eff:g}")
     w(f"  host reads  {traffic.cpu / MIB:8.1f} MiB  + head {traffic.head_cpu / MIB:.1f} MiB"
       f"   at {args.cpu_gbs:g} GB/s x {args.cpu_eff:g}")
     w(f"    routed experts {traffic.experts / MIB:.1f} MiB a token, {traffic.expert_hit:.1%} from the card"
-      f" (uniform routing)")
+      f" (uniform routing); the CPU's products {traffic.cpu_expert_s * 1e3:.1f} ms at "
+      + ", ".join(f"{k} {v:g}" for k, v in sorted(cpu_rates(args).items()))
+      + f", other types {args.cpu_other_gbs:g} GB/s a thread x {args.threads} threads")
+    w(f"    {len(plan.expert_blob)} MoE layers at {args.layer_us:g} us: {traffic.layer_s * 1e3:.1f} ms")
     if traffic.kv_host:
         top_k = sparse_top_k(model)
         w(f"    attention cache read from the host: {traffic.kv_host / MIB:.1f} MiB a token at {args.context} context"
           + (f" (sparse: {top_k} rows a query)" if top_k else ""))
     w(f"  crossings {traffic.sync_s * 1e3:.2f} ms;  {traffic.seconds * 1e3:.1f} ms a token ="
-      f" {1 / traffic.seconds:.1f} tok/s ceiling;  the CPU alone: {1 / traffic.cpu_only_seconds:.1f} tok/s"
+      f" {1 / traffic.seconds:.1f} tok/s;  the CPU alone: {1 / traffic.cpu_only_seconds:.1f} tok/s"
       f" ({traffic.cpu_only_seconds / traffic.seconds:.2f}x)")
     w("")
     w("## Prefill, a layer at a time (every expert crosses PCIe once a prompt)")
@@ -700,6 +748,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     card.add_argument("--kv-type", choices=sorted(KV_ELEM_BYTES), default="f16")
     card.add_argument("--context", type=int, default=16384)
     card.add_argument("--mtp", choices=["auto", "on", "off"], default="auto")
+    card.add_argument("--no-gpu-experts", action="store_true",
+                      help="no expert cache: every routed expert on the CPU (the engine's small-card setting with MTP)")
     card.add_argument("--dense-type", choices=["keep", "Q6_K", "Q5_K", "Q4_K"], default="keep",
                       help="plan as if the dense Q8_0/F16/BF16 matrices were requantized to this at load")
     speed = ap.add_argument_group("speed model (ceilings)")
@@ -710,7 +760,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     speed.add_argument("--cpu-gbs", type=float, default=57.0,
                        help="host read bandwidth (E5-2640 v4, 4 x DDR4-2133: 57.0 GB/s measured at 10 threads)")
     speed.add_argument("--cpu-eff", type=float, default=0.7,
-                       help="the share of it the expert kernels reach while decoding (an assumption)")
+                       help="the share of it the CPU's reads reach while decoding (an assumption): a cap on the "
+                            "experts' products, and the rate of the host's dense, head and attention-cache reads")
+    speed.add_argument("--threads", type=int, default=10, help="CPU threads for the routed experts")
+    speed.add_argument("--cpu-type-gbs", action="append", metavar="TYPE=GBS",
+                       help="GB/s a thread of the CPU's expert products for a tensor type, over the measured "
+                            f"{', '.join(f'{k} {v:g}' for k, v in CPU_EXPERT_GBS.items())} (repeat for several)")
+    speed.add_argument("--cpu-other-gbs", type=float, default=CPU_OTHER_GBS,
+                       help="the same for a type not measured (an assumption)")
+    speed.add_argument("--layer-us", type=float, default=LAYER_US,
+                       help="a MoE layer's fixed cost a token beside its products (fitted to the ML350)")
     speed.add_argument("--sync-us", type=float, default=5.0,
                        help="one card<->host handoff (5 us measured: an 8 KB row and back in 9.9 us)")
     speed.add_argument("--pcie-gbs", type=float, default=10.8, help="pinned host-to-card copies (10.8 GB/s measured)")
@@ -731,7 +790,7 @@ def sweep(args) -> str:
     """Every preset, with the dense weights as stored and requantized to Q6_K, and both attention-cache types, as a
     Markdown table.  The other options apply to every row."""
     lines = ["| model | dense | cache | dense MiB | layers on card | MTP on card | head on card | expert slots"
-             " | decode ceiling tok/s | CPU alone | gain |",
+             " | decode tok/s | CPU alone | gain |",
              "|---|---|---|---:|---:|---|---:|---:|---:|---:|---:|"]
     for preset in PRESETS:
         base = load(argparse.Namespace(preset=preset, cache=args.cache, sources=[]))

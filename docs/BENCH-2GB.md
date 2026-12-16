@@ -1,7 +1,7 @@
 # Benchmarks on the GTX 1050: llama.cpp and strata-fourgbvram, Qwen3.6-35B-A3B UD-Q2_K_XL
 
 Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36; section 8 (M1) from 09:23 to 09:41, section 9
-(M2) from 09:59 to 10:54, section 10 (M3's CPU products) from 12:47 to 13:17.
+(M2) from 09:59 to 10:54, section 10 (M3's CPU products) from 12:47 to 13:17, section 11 (M3) from 11:28 to 15:01.
 
 How every number here was taken:
 - **Three runs of every test.** Each run is its own process. The rounds are interleaved (all tests once, then all
@@ -29,6 +29,7 @@ How every number here was taken:
      setting found (section 6).
    - The engine with its default expert cache: 23.0–26.6 tok/s with the draft, 16.1–16.4 without it.
    - llama.cpp: 14.4 tok/s with flash attention, at 10 threads.
+   - Since M3 (section 11), with no flags: 29.6 / 32.3 / 31.1 tok/s, 2.1–2.2× llama.cpp, and plain decoding 24.4.
 3. **Prompts: llama.cpp is about 3× the engine.**
    - llama.cpp: 74–83 tok/s. The engine: 21–28 tok/s.
    - A 2,541-token prompt takes the engine about 91 s. At its pp2048 rate, llama.cpp would read it in about 33 s
@@ -801,6 +802,127 @@ What it leaves:
 Every run is in `results/bench.db` (suite `m3-iq`), the bench's output in `m3iq/bench-r1.txt` to `bench-r3.txt`, and the table
 above came from `bench/m3iq_table.py`.
 
+## 11. M3: decode as merged (suites m3-explore, m3-final and m3-planner)
+
+Measured on 16 December 2026 from 11:28 to 15:01. Section 10 is the CPU kernels' half of M3, from its own branch;
+this section is the rest, and the two together on `planner-2gb`.
+
+### The workers slept at every layer
+
+The CPU experts' workers spun 20,000 `pause` instructions before they slept, "about a millisecond".
+- That holds where `pause` takes about 140 cycles (Skylake and later). On Broadwell it takes about 10, so on this
+  Xeon E5-2640 v4 the spin lasted about 80 µs.
+- That is less than the card's part of a layer in a decode step, about 0.4 ms. So the workers slept at every layer,
+  and every layer woke them again.
+- They now spin 1 ms by the clock (`STRATA_SPIN_US`).
+
+Exploration, one run each, p1–p3, 128 tokens (suite m3-explore):
+
+| idle spin | p1 | p2 | p3 |
+|---|---:|---:|---:|
+| about 80 µs (the old count, here) | 24.60 | 29.48 | 28.35 |
+| 1 ms (the new default) | 27.36 | 31.10 | 29.66 |
+| 3 ms | 27.59 | 30.96 | 29.78 |
+
+**Thread count and pinning** (one run each, 1 ms spin): 15 threads gave +1%, 8 and 20 threads less, and
+`STRATA_CPU_AFFINITY=1` (one worker a core) 2–4% less. The default stays 10 threads, unpinned.
+
+**Where a call's time goes** (`STRATA_CPU_PROF=1`, new, p2, 128 tokens):
+- **Calls:** 5,144 calls, mostly of one row against 8.9 distinct experts, 650 µs each.
+- **Busy threads:** the 10 workers are 93% busy, all of it in the IQ2_XS and IQ3_XXS products at about 1.5 GB/s a
+  thread.
+- **No waiting:** waiting for gate/up before down, quantizing and summing take under 3%.
+
+### The card computing some experts: tried, made decode slower
+
+The engine already copies experts to the card from a pinned copy in RAM, the adaptive PCIe split of its expert-cache
+mode. Made to work with every expert on the CPU and the half-step pipeline, it pinned a 10.4 GiB copy at load (4.1 s)
+and copied a few of each call's experts to the card while the CPU computed the rest.
+
+One run each, p2, 128 tokens:
+
+| experts a call on the card | decode t/s | experts from the card | CPU experts ms/token | card wait ms/token |
+|---|---:|---:|---:|---:|
+| none (the 1 ms spin, above) | 31.10 | 0% | 22.5 | 5.1 |
+| adaptive (it fell to about 0.1 a call) | 31.85 | 2.6% | 22.0 | 5.3 |
+| 1 | 29.05 | 11.1% | 22.6 | 7.3 |
+| 2 | 26.58 | 20.1% | 18.5 | 13.9 |
+| 3 | 24.87 | 28.8% | 16.5 | 17.5 |
+| 4 | 22.30 | 36.6% | 15.9 | 21.9 |
+
+Why it lost:
+- **The card's IQ products are slow on Pascal.** By `nvprof`, the engine's `mmvq_slots_kernel` took about 290 µs for
+  IQ2_XS gate and up and about 250 µs for IQ3_XXS down, for 3 experts. That is as long as the 10 CPU threads take
+  for all 9 of a call's experts.
+  - The `STRATA_SLOTS_WARP`, `STRATA_IQ_SLOT_LANES` and `STRATA_IQ3_LANES` variants were no faster.
+  - llama.cpp's own matrix-vector product is about 5× faster on this card (`test-backend-ops`: 4096 × 14336 IQ2_XS
+    in 583 µs, IQ3_XXS in 688 µs).
+  - This is likely also why the expert cache on the card cost the draft speed in section 6.
+- **The copies slowed the CPU.** Its products fell from about 1.5 to 1.4 GB/s a thread while the copies ran.
+- **A call's copies waited for the one before.** They waited for the previous call's experts on the card to be done.
+- **The answers would no longer repeat.** The card's products round differently from the CPU's, and which experts
+  went to the card depended on timing.
+
+It is not in the tree.
+
+### M3 as merged (suite m3-final)
+
+The 1 ms spin, and the IQ2_XS and IQ3_XXS experts unpacked at load (section 10). The MMQ build, no settings flag, 3
+runs each:
+
+| test | decode runs (t/s) | mean | spread | vs M1's best | vs M2 (m2-final) | CPU experts ms/token | card wait ms/token | guesses right | answers alike | answer equal to |
+|---|---|---:|---:|---:|---:|---|---|---|---|---|
+| p1/auto | 29.73 / 29.45 / 29.48 | 29.55 | 0.9% | +15.5% | +14.9% | 16.0 / 15.1 / 15.4 | 12.7 / 12.6 / 12.5 | 22/26 / 22/26 / 22/26 | yes | parity no-draft: yes |
+| p1/auto-nounpack | 28.08 / 27.84 / 27.89 | 27.94 | 0.9% | +9.2% | +8.6% | 23.4 / 23.5 / 23.1 | 7.7 / 7.7 / 7.8 | 22/26 / 22/26 / 22/26 | yes | parity no-draft: yes; p1/auto: yes |
+| p1/nodraft-off | 24.44 / 24.37 / 24.44 | 24.42 | 0.3% | -4.6% | -5.1% | 15.1 / 15.2 / 15.3 | 17.4 / 17.5 / 17.5 | - / - / - | yes | parity no-draft: yes; p1/auto: yes |
+| p2/auto | 32.44 / 32.27 / 32.23 | 32.31 | 0.6% | +8.4% | +9.3% | 13.8 / 14.3 / 14.1 | 11.9 / 11.8 / 11.9 | 62/64 / 62/64 / 62/64 | yes | parity no-draft: yes |
+| p2/auto-nounpack | 30.76 / 30.90 / 31.07 | 30.91 | 1.0% | +3.7% | +4.5% | 23.1 / 22.6 / 22.1 | 4.8 / 5.1 / 5.4 | 62/64 / 62/64 / 62/64 | yes | parity no-draft: yes; p2/auto: yes |
+| p2/nodraft-off | 24.59 / 24.63 / 24.09 | 24.44 | 2.2% | -18.0% | -17.4% | 14.7 / 14.4 / 15.1 | 18.8 / 18.9 / 19.0 | - / - / - | yes | parity no-draft: yes; p2/auto: yes |
+| p3/auto | 31.21 / 31.06 / 31.00 | 31.09 | 0.7% | +9.5% | +9.1% | 14.7 / 14.6 / 14.6 | 11.7 / 12.0 / 12.0 | 59/65 / 59/65 / 59/65 | yes | parity no-draft: yes |
+| p3/auto-nounpack | 29.73 / 29.60 / 29.91 | 29.75 | 1.0% | +4.8% | +4.4% | 23.5 / 23.9 / 22.8 | 5.2 / 5.0 / 5.7 | 59/67 / 59/67 / 59/67 | yes | parity no-draft: yes; p3/auto: yes |
+| p3/nodraft-off | 24.55 / 24.29 / 24.09 | 24.31 | 1.9% | -14.4% | -14.7% | 14.6 / 14.8 / 15.2 | 19.3 / 19.1 / 19.1 | - / - / - | yes | parity no-draft: yes; p3/auto: yes |
+
+The long prompt: prompt 140.1 / 140.5 / 140.0 tok/s (M2: 140.7 / 139.8 / 139.9), decode after it 25.97 / 25.93 / 25.72 tok/s (M2: 23.37 / 23.24 / 23.44), peak VRAM 1914, 1914, 1914 MiB, answers alike across runs.
+
+The result:
+- **Decode with the draft:** 29.6 / 32.3 / 31.1 tok/s, +15.5% / +8.4% / +9.5% over M1's best by hand.
+  - The spin alone gives +9.2% / +3.7% / +4.8%.
+  - The +20% target is not reached.
+- **Plain decoding with every expert on the CPU** is 24.3–24.4 tok/s, against 15.0–15.2 in M1 (section 6): +60%.
+- **Every answer is plain greedy decoding's,** and with every expert on the CPU the same with and without the draft.
+- **The card is now the limit.**
+  - The CPU's experts take 14–16 ms a token, down from 23. The CPU's wait for the card rose from 5 to 12 ms a token.
+  - In halves the card reads every layer's dense weights twice a step. The engine times both ways and keeps halves
+    (`pick_way()`).
+  - The next gain is on the card's side: its dense products on Pascal, and the round trip of every layer.
+
+### The planner's CPU model (suite m3-planner)
+
+`tools/vram_planner.py` modelled the CPU's experts as the host's bandwidth × 0.7. Section 3 showed the arithmetic
+bounds them, so the model now has:
+- **The CPU's products:** each expert type at its own GB/s a thread times `--threads`, capped by the bandwidth.
+  - Measured by `STRATA_CPU_PROF` at 10 threads: IQ2_XS 2.09 and IQ3_XXS 2.48 GB/s a thread, unpacked.
+  - Other types: `--cpu-other-gbs`, 2.0, an assumption.
+- **A fixed cost a MoE layer** (`--layer-us`): 233 µs, fitted to plain decoding at 10 threads.
+- **`--no-gpu-experts`:** no expert cache, the engine's small-card setting.
+
+Plain decoding, p2, 128 tokens, 3 runs each, against the planner's figure (Qwen3.6 UD-Q2_K_XL,
+`--no-gpu-experts --kv-type q8_0 --context 8192 --kv-window 8192`):
+
+| setting | runs (t/s) | mean | the CPU's products, a thread | planner | planner vs measured |
+|---|---|---:|---|---:|---:|
+| 10 threads, unpacked (fitted) | 24.30 / 24.22 / 24.44 | 24.32 | 2.09 / 2.48 GB/s | 24.3 | 0% |
+| 10 threads, ggml's kernels | 20.06 / 19.99 / 19.96 | 20.00 | 1.46 / 1.37 GB/s | 20.4 | +2% |
+| 5 threads, unpacked | 19.97 / 19.74 / 20.57 | 20.09 | 2.58 / 2.98 GB/s | 17.9 | −11% |
+| 5 threads, ggml's kernels | 13.92 / 13.94 / 13.98 | 13.95 | 1.50 / 1.43 GB/s | 13.9 | 0% |
+
+How the planner was run:
+- The ggml rows give it the measured rates (`--cpu-type-gbs IQ2_XS=1.46 --cpu-type-gbs IQ3_XXS=1.37`).
+- The 5-thread rows add `--threads 5` and keep the 10-thread rates. A thread is faster when fewer share the memory,
+  which is the −11%.
+- Every figure is within 15% of the measurement, as M3 asked.
+- The draft's gain is not in the model.
+
 ## The data
 
 On the ML350, under `~/2gbvram/`:
@@ -810,11 +932,11 @@ On the ML350, under `~/2gbvram/`:
 | Every run, one row each | `results/bench.db` (SQLite, table `runs`), `results/runs.jsonl`, `results/runs.csv` |
 | Means and spreads | `results/summary.csv` |
 | Each run's own output | `results/raw/<suite>-<test>-r<run>-<args hash>.{json,out,err,vram}`: llama-bench's JSON or the engine's answer and stderr, and the 50 ms VRAM samples |
-| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py` and `m2_check.py` (sections 8 and 9), and the drivers `night.sh` to `night9.sh` and `m2x.sh` to `m2x4.sh` (section 9's exploration); `m3iq.sh`, `m3bench.sh` and `m3iq_table.py` (section 10) |
-| Logs and each driver's tables | `night/` to `night9/` and `m2x/` to `m2x4/`: `log.txt`, and `results.md` for the first four, `night8/` (section 8, both suites) and `night9/` (section 9, with the `nvprof` profile). `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
+| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py`, `m2_check.py` and `m3_check.py` (sections 8, 9 and 11), and the drivers `night.sh` to `night11.sh`, `m2x.sh` to `m2x4.sh` (section 9's exploration) and `m3x.sh`, `m3x2.sh` (section 11's); `m3iq.sh`, `m3bench.sh` and `m3iq_table.py` (section 10) |
+| Logs and each driver's tables | `night/` to `night9/` and `m2x/` to `m2x4/`: `log.txt`, and `results.md` for the first four, `night8/` (section 8, both suites) and `night9/` (section 9, with the `nvprof` profile) and `night10/` (section 11); `m3x/`, `m3x2/` and `night11/` have their logs. `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
 | The first flash attention attempt | `fa-ub512/` (and suite `fa-ub512` in the database) |
 | Section 10 | `m3iq/`: `log.txt` and the bench's three runs `bench-r1.txt` to `bench-r3.txt`.  The branch's clone and build are in `iq/` (`iq/build-mmq/`), with `iq/bin/strata-fourgbvram.base` (base) and `iq/bin/strata-fourgbvram.unpack` (unpack) |
-| The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final), and `bin/strata-fourgbvram.m2` (M2 with MMQ, also in `2gbVramStrata/build-sm61-mmq/`) and `bin/strata-fourgbvram.m2-own` (M2 with Strata's own products, also in `2gbVramStrata/build-sm61/`) |
+| The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final), `bin/strata-fourgbvram.m2` (M2 with MMQ), `bin/strata-fourgbvram.m2-own` (M2 with Strata's own products) and `bin/strata-fourgbvram.m3` (M3 as merged, suites m3-final and m3-planner, also in `2gbVramStrata/build-sm61-mmq/`) |
 
 The `runs` table has these columns:
 - `time suite tool test run exit tps peak_mib wall_ms threads flash_attn n_prompt n_gen n_depth governor model args

@@ -1,7 +1,7 @@
 > **2gbVramStrata** is a fork of [4gbVramStrata](https://github.com/RandoTeam/4gbVramStrata) aimed at a 2 GB card
 > (GeForce GTX 1050, Pascal `sm_61`) running Qwen3.6-35B-A3B and Qwen4-35B-A3B. On a card under 3 GiB the engine
-> picks its own settings (M1): with no flags, Qwen3.6-35B-A3B UD-Q2_K_XL and its MTP draft decode at 26–30 tokens/s
-> on the 2 GB card, 1.8–2.1× llama.cpp on the same card, with answers equal to plain greedy decoding; built with
+> picks its own settings (M1): with no flags, Qwen3.6-35B-A3B UD-Q2_K_XL and its MTP draft decode at 30–32 tokens/s
+> on the 2 GB card (M3), 2.1–2.2× llama.cpp on the same card, with answers equal to plain greedy decoding; built with
 > llama.cpp's MMQ kernels (M2), it reads a 2,541-token prompt at 140 tokens/s, 1.8× llama.cpp. See
 > [docs/BENCH-2GB.md](docs/BENCH-2GB.md) for the measurements and [docs/PLAN-2GB.md](docs/PLAN-2GB.md) for what is
 > next. Everything below is the upstream README.

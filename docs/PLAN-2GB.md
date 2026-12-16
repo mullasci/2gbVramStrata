@@ -84,44 +84,44 @@ defaults are the ML350's measured numbers (next section).
 - **Card budget:** 1992 MiB as CUDA sees it − 96 MiB for contexts − 64 MiB reserve = 1832 MiB.
 - **On the card:** 4096 cache rows, 48 MiB of decode scratch and a 96 MiB prefill ring.
 - **"dense Q6_K"** plans as if the Q8_0/F16/BF16 dense matrices were requantized to Q6_K at load.
-- **The decode figure is a ceiling from bandwidths, not a measurement.**
-  - Bandwidths: card 105.4 GB/s × 0.85, host 57.0 GB/s × 0.7, 5 µs a card↔host handoff. The bandwidths and the
-    handoff are measured; the two efficiency factors are assumptions until a model runs.
+- **The decode figure is plain decoding (no MTP draft), from a model calibrated in M3** (`docs/BENCH-2GB.md`,
+  section 11):
+  - The card's reads at 105.4 GB/s × 0.85, and 5 µs a card↔host handoff.
+  - The routed experts on the CPU at the rate its kernels compute them, 2.09 GB/s a thread for IQ2_XS and 2.48 for
+    IQ3_XXS (measured at 10 threads), 2.0 for other types (an assumption), capped by the host's 57.0 GB/s × 0.7.
+  - A fixed 233 µs a MoE layer for the round trip, routing and launches, fitted to the measurement.
   - Card and host times add up, because the layers alternate between them.
-  - The expert-cache hit rate assumes uniform routing, which is a floor.
-  - "CPU alone" is the same model with every byte read by the host.
-  - **Measured, these ceilings are 1.4–2.2× what decodes.** The CPU side is bound by the expert kernels'
-    arithmetic, not by bandwidth: about a fifth of `host_bw` at 10 threads (`docs/BENCH-2GB.md`, section 3).
-    - Qwen3.6 UD-Q2_K_XL with KV q8_0 is planned at 35.7 tok/s and decodes at 16.1–16.4 without the draft.
-    - Its "CPU alone" is planned at 20.9 tok/s and decodes at 15.0–15.2.
-    - M3 replaces the CPU model.
+  - The expert-cache hit rate assumes uniform routing, which is a floor. "CPU alone" is the same model with every
+    expert and dense byte on the host.
+  - **Against measured plain decoding** it is within 15% at 5 and 10 threads, with and without the unpacked
+    kernels. Before M3 it planned 35.7 tok/s where 16.1–16.4 decoded.
 
-| model | dense | cache | dense MiB | layers on card | MTP on card | head on card | expert slots | decode ceiling tok/s | CPU alone | gain |
+| model | dense | cache | dense MiB | layers on card | MTP on card | head on card | expert slots | decode tok/s | CPU alone | gain |
 |---|---|---|---:|---:|---|---:|---:|---:|---:|---:|
-| qwen36-ud-q2_k_xl | keep | f16 | 1065 | 40/40 | yes | 100% | 136 | 31.8 | 19.3 | 1.65x |
-| qwen36-ud-q2_k_xl | keep | q8_0 | 1065 | 40/40 | yes | 100% | 165 | 35.7 | 20.9 | 1.71x |
-| qwen36-ud-q2_k_xl | Q6_K | f16 | 1064 | 40/40 | yes | 100% | 139 | 31.8 | 19.3 | 1.65x |
-| qwen36-ud-q2_k_xl | Q6_K | q8_0 | 1064 | 40/40 | yes | 100% | 168 | 35.7 | 20.9 | 1.71x |
-| qwen36-ud-q3_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 21.5 | 14.3 | 1.51x |
-| qwen36-ud-q3_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 23.1 | 15.1 | 1.53x |
-| qwen36-ud-q3_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 27.4 | 16.3 | 1.68x |
-| qwen36-ud-q3_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 29.8 | 17.4 | 1.72x |
-| qwen36-ud-q4_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 19.7 | 13.5 | 1.46x |
-| qwen36-ud-q4_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 21.1 | 14.2 | 1.48x |
-| qwen36-ud-q4_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 24.6 | 15.2 | 1.61x |
-| qwen36-ud-q4_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 26.5 | 16.2 | 1.64x |
-| qwen4-ud-iq2_xs | keep | f16 | 1492 | 40/40 | yes | 2% | 0 | 26.9 | 16.9 | 1.59x |
-| qwen4-ud-iq2_xs | keep | q8_0 | 1492 | 40/40 | yes | 11% | 0 | 27.9 | 17.1 | 1.64x |
-| qwen4-ud-iq2_xs | Q6_K | f16 | 1385 | 40/40 | yes | 29% | 0 | 30.2 | 17.8 | 1.70x |
-| qwen4-ud-iq2_xs | Q6_K | q8_0 | 1385 | 40/40 | yes | 38% | 0 | 31.6 | 17.9 | 1.76x |
-| qwen4-ud-q2_k_xl | keep | f16 | 1607 | 38/40 | no | 1% | 0 | 23.7 | 15.5 | 1.53x |
-| qwen4-ud-q2_k_xl | keep | q8_0 | 1607 | 39/40 | no | 1% | 0 | 24.2 | 15.6 | 1.55x |
-| qwen4-ud-q2_k_xl | Q6_K | f16 | 1369 | 40/40 | yes | 33% | 0 | 28.7 | 17.2 | 1.67x |
-| qwen4-ud-q2_k_xl | Q6_K | q8_0 | 1369 | 40/40 | yes | 42% | 0 | 29.9 | 17.3 | 1.72x |
-| qwen4-ud-q3_k_xl | keep | f16 | 1922 | 31/40 | no | 7% | 0 | 19.0 | 13.3 | 1.43x |
-| qwen4-ud-q3_k_xl | keep | q8_0 | 1922 | 32/40 | no | 6% | 0 | 19.4 | 13.4 | 1.44x |
-| qwen4-ud-q3_k_xl | Q6_K | f16 | 1480 | 40/40 | yes | 5% | 0 | 24.2 | 15.8 | 1.53x |
-| qwen4-ud-q3_k_xl | Q6_K | q8_0 | 1480 | 40/40 | yes | 14% | 0 | 25.0 | 15.9 | 1.57x |
+| qwen36-ud-q2_k_xl | keep | f16 | 1065 | 40/40 | yes | 100% | 136 | 21.2 | 14.8 | 1.43x |
+| qwen36-ud-q2_k_xl | keep | q8_0 | 1065 | 40/40 | yes | 100% | 165 | 22.8 | 15.7 | 1.45x |
+| qwen36-ud-q2_k_xl | Q6_K | f16 | 1064 | 40/40 | yes | 100% | 139 | 21.2 | 14.8 | 1.43x |
+| qwen36-ud-q2_k_xl | Q6_K | q8_0 | 1064 | 40/40 | yes | 100% | 168 | 22.8 | 15.7 | 1.45x |
+| qwen36-ud-q3_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 15.5 | 11.4 | 1.36x |
+| qwen36-ud-q3_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 16.3 | 11.9 | 1.37x |
+| qwen36-ud-q3_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 18.3 | 12.6 | 1.46x |
+| qwen36-ud-q3_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 19.4 | 13.2 | 1.47x |
+| qwen36-ud-q4_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 13.3 | 10.1 | 1.31x |
+| qwen36-ud-q4_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 13.9 | 10.5 | 1.32x |
+| qwen36-ud-q4_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 15.3 | 11.1 | 1.38x |
+| qwen36-ud-q4_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 16.0 | 11.6 | 1.39x |
+| qwen4-ud-iq2_xs | keep | f16 | 1492 | 40/40 | yes | 2% | 0 | 18.6 | 13.2 | 1.41x |
+| qwen4-ud-iq2_xs | keep | q8_0 | 1492 | 40/40 | yes | 11% | 0 | 19.1 | 13.3 | 1.44x |
+| qwen4-ud-iq2_xs | Q6_K | f16 | 1385 | 40/40 | yes | 29% | 0 | 20.2 | 13.7 | 1.47x |
+| qwen4-ud-iq2_xs | Q6_K | q8_0 | 1385 | 40/40 | yes | 38% | 0 | 20.8 | 13.8 | 1.50x |
+| qwen4-ud-q2_k_xl | keep | f16 | 1607 | 38/40 | no | 1% | 0 | 16.8 | 12.2 | 1.38x |
+| qwen4-ud-q2_k_xl | keep | q8_0 | 1607 | 39/40 | no | 1% | 0 | 17.1 | 12.3 | 1.39x |
+| qwen4-ud-q2_k_xl | Q6_K | f16 | 1369 | 40/40 | yes | 33% | 0 | 19.2 | 13.3 | 1.45x |
+| qwen4-ud-q2_k_xl | Q6_K | q8_0 | 1369 | 40/40 | yes | 42% | 0 | 19.7 | 13.3 | 1.48x |
+| qwen4-ud-q3_k_xl | keep | f16 | 1922 | 31/40 | no | 7% | 0 | 13.4 | 10.3 | 1.30x |
+| qwen4-ud-q3_k_xl | keep | q8_0 | 1922 | 32/40 | no | 6% | 0 | 13.6 | 10.4 | 1.31x |
+| qwen4-ud-q3_k_xl | Q6_K | f16 | 1480 | 40/40 | yes | 5% | 0 | 15.8 | 11.7 | 1.35x |
+| qwen4-ud-q3_k_xl | Q6_K | q8_0 | 1480 | 40/40 | yes | 14% | 0 | 16.2 | 11.8 | 1.37x |
 
 What the plans say:
 
@@ -133,12 +133,14 @@ What the plans say:
    - It also shortens the card's own reads.
    - Its quality cost is not measured. It has to pass the quality gate (`docs/QUALITY-4GB.md`) and a KL comparison
      against the file's own weights before it becomes a default.
-3. **The planner's decode ceiling is about 1.4–1.8× the CPU alone.**
+3. **The planner's decode figure is about 1.3–1.5× the CPU alone.**
    - With the head on the card, the card's reads are the larger share of a token's time, so the GTX 1050's
      bandwidth is what bounds it.
    - MTP is where more speed comes from: a verify step reads the dense part once for several tokens.
    - **Measured, the card's bandwidth is not what bounds decode on the ML350.** The CPU expert path's arithmetic and
      fixed costs are. MTP does bring the speed: 71–98% over no draft (`docs/BENCH-2GB.md`, sections 3 and 6).
+   - **Since M3 the CPU's part is about halved, and the card's side of a layer limits decode again:** its dense
+     reads, twice a step in the half-step pipeline, and the round trip of every layer (section 11).
 4. **Prefill a layer at a time.** Each layer's experts then cross PCIe once per prompt: 0.9–1.8 s at 10.8 GB/s,
    whatever the prompt's length.
    - That avoids the current chunked prefill, whose scratch is about 1.4 MiB of VRAM per token
@@ -236,7 +238,7 @@ These milestones were revised on 16 December 2026 after the first benchmarks (`d
 
 **The gaps the benchmarks showed:**
 - prompt processing, about 3× behind llama.cpp (since M2, 1.8× ahead of it)
-- the CPU expert path
+- the CPU expert path (since M3 twice as fast; the card's side now limits decode)
 - settings that fit the card only with flags picked by hand
 - a planner CPU model that assumes bandwidth where the box is held up by arithmetic
 
@@ -252,7 +254,7 @@ The best setting measured so far is `--threads 10 --max-context 4096 --prompt-ba
 | M0 | `strata-fourgbvram` built with CUDA 12 for `sm_61` (580 driver), parity tests passing on the GTX 1050 | **done** on the ML350: see above |
 | M1 | **A 2 GB profile.** On a card under 3 GiB the engine picks the best measured settings itself: experts on the CPU when drafting, MTP window 2, KV q8_0, prompt and staging buffers sized to the free VRAM. The VRAM reserve floor stays 256 MiB: a lower one was measured slower | `strata-fourgbvram --model M` with no flags fits and decodes at `docs/BENCH-2GB.md`'s cache-off rates (25.6–29.8 tok/s on p1–p3), with answers equal to plain greedy. **Done:** 25.6 / 29.8 / 28.6 tok/s in 1682 MiB, every answer plain greedy's (`docs/BENCH-2GB.md`, section 8) |
 | M2 | **Prefill.** Spend the ~300 MiB the expert cache left on large prompt batches, with experts streamed through the card a layer at a time, activations in pinned RAM. llama.cpp's `-ub 128` path shows the rate is there | the 2,541-token prompt at llama.cpp's rate or better: 78 tok/s at `-ub 128`. **Done:** 140.1 tok/s, 1.79× llama.cpp's 78.1 on the same prompt, built with llama.cpp's MMQ and batches of 384; 54.3 with Strata's own products (`docs/BENCH-2GB.md`, section 9) |
-| M3 | **The CPU expert path.** Profile it (`--trace-dir`), cut the fixed ~14 ms a token, and speed up the AVX2 kernels for IQ quants. The planner's CPU model becomes a compute rate per thread for each quant type | decode +20% over `docs/BENCH-2GB.md`'s best; planner ceilings within 15% of measured |
+| M3 | **The CPU expert path.** Profile it (`--trace-dir`), cut the fixed ~14 ms a token, and speed up the AVX2 kernels for IQ quants. The planner's CPU model becomes a compute rate per thread for each quant type | decode +20% over `docs/BENCH-2GB.md`'s best; planner ceilings within 15% of measured. **Partly done:** decode 29.6 / 32.3 / 31.1 tok/s, +8–16% (plain decoding +60%), with the workers' spin by the clock and the IQ2_XS / IQ3_XXS experts unpacked at load; the planner within 15%. The +20% is not reached: the card's side of a layer now limits decode, and the card computing some experts made it slower (`docs/BENCH-2GB.md`, sections 10 and 11) |
 | M4 | **Qwen3.6 UD-Q3_K_M.** Requantize dense at load (`--dense-type Q6_K`), behind the quality gate. Where the head still does not fit, the planner's placement (`--plan plan.json`) splits its rows between card and CPU. It also shows whether K-quant experts unpack faster on AVX2 | gate passed; tok/s measured against Q2_K_XL |
 | M5 | Qwen4 as an architecture of `strata-fourgbvram` (hyper-connections, PLE n-gram table from RAM, sparse-attention indexer, sigmoid output gate) on `sm_61` | 128/128 greedy tokens match llama.cpp |
 | M6 | Qwen4 MTP | drafts accepted; upstream accepted 0 of 21 on 4 GB |

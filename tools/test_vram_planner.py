@@ -227,6 +227,23 @@ class Placement(unittest.TestCase):
         self.assertGreater(tr2.cpu, 0)
         self.assertGreater(tr2.head_cpu, 0)
 
+    def test_cpu_experts_take_their_compute_time_capped_by_the_host_bandwidth(self):
+        args = args_for(64)
+        self.assertGreater(VP.make_plan(self.model, args).slots, 0)
+        args.no_gpu_experts = True
+        plan = VP.make_plan(self.model, args)
+        self.assertEqual(plan.slots, 0)                       # --no-gpu-experts: no expert cache
+        experts = self.model.n_used * sum(plan.expert_blob.values())
+        slow = VP.parse_args(["tiny.gguf", "--cpu-other-gbs", "0.5", "--threads", "2"])
+        self.assertAlmostEqual(VP.cpu_expert_seconds(self.model, plan, slow, 1.0), experts / (0.5e9 * 2))
+        fast = VP.parse_args(["tiny.gguf", "--cpu-other-gbs", "1000", "--cpu-gbs", "10", "--cpu-eff", "0.5"])
+        self.assertAlmostEqual(VP.cpu_expert_seconds(self.model, plan, fast, 1.0), experts / 5e9)
+        typed = VP.parse_args(["tiny.gguf", "--cpu-other-gbs", "0.5", "--threads", "2",
+                               "--cpu-type-gbs", "F16=1.0"])                  # the tiny model's experts
+        self.assertAlmostEqual(VP.cpu_expert_seconds(self.model, plan, typed, 1.0), experts / (1.0e9 * 2))
+        tr = VP.decode_traffic(self.model, plan, args)
+        self.assertAlmostEqual(tr.layer_s, len(plan.expert_blob) * VP.LAYER_US * 1e-6)
+
     def test_requantized_dense_shrinks_only_dense_matrices(self):
         model, before, after = VP.requantize_dense(self.model, "Q6_K")
         qkv = next(t for t in model.tensors if t.name == "blk.0.attn_qkv.weight")
@@ -246,7 +263,7 @@ class Placement(unittest.TestCase):
         ram = VP.host_ram(self.model, plan, args)
         text = VP.report(self.model, plan, tr, ram, args)
         self.assertIn("# VRAM plan: tiny", text)
-        self.assertIn("tok/s ceiling", text)
+        self.assertIn("ms a token =", text)
         js = VP.to_json(self.model, plan, tr, ram)
         self.assertEqual(js["model"]["n_trunk"], 4)
         self.assertEqual(js["plan"]["gpu_layers"], [0, 1, 2, 3])
