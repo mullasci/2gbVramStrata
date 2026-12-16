@@ -2215,9 +2215,9 @@ void usage() {
     std::fprintf(stderr,
                  "usage: strata-fourgbvram --model FILE.gguf (--serve | --tokens ID,ID,... [--max-new N])\n"
                  "  On one NVIDIA card under 3 GiB, such as a GTX 1050 2 GB, the defaults are the card's own, for each\n"
-                 "  option not given: --prompt-batch 16, --stage-mib 32, --kv q8_0 (qwen35moe), and where the model\n"
-                 "  guesses ahead, --window 2 and --no-gpu-experts, else --window 1 (docs/BENCH-2GB.md;\n"
-                 "  STRATA_SMALL_CARD=0: the defaults below)\n"
+                 "  option not given: --prompt-batch 384 (256 without llama.cpp's MMQ), --stage-mib 32, --kv q8_0\n"
+                 "  (qwen35moe), and where the model guesses ahead, --window 2 and --no-gpu-experts, else --window 1\n"
+                 "  (docs/BENCH-2GB.md; STRATA_SMALL_CARD=0: the defaults below)\n"
                  "  --max-context N        tokens the attention caches hold (default 8192)\n"
                  "  --threads N            CPU threads for the experts that are not in VRAM (default: 70%% of the usable\n"
                  "                         CPUs; all of them in a container with a CPU quota)\n"

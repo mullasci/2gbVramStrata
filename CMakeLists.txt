@@ -681,6 +681,23 @@ option(STRATA_FOURGBVRAM_MMQ "strata-fourgbvram: llama.cpp's MMQ prompt kernels 
 if(STRATA_FOURGBVRAM_MMQ AND NOT EXISTS "${_strata_ggml_root}/ggml/src/ggml-cuda/mmq.cuh")
   message(FATAL_ERROR "STRATA_FOURGBVRAM_MMQ needs llama.cpp's ggml-cuda: give a checkout with -DSTRATA_GGML_DIR (looked in ${_strata_ggml_root})")
 endif()
+# Before Volta, Strata's own prompt products dequantize each matrix to halves for cuBLAS, where llama.cpp's MMQ has dp4a
+# tiles: on a GTX 1050 (2 GB) Qwen3.6 UD-Q2_K_XL read a 2,541-token prompt at 54 tokens/s without it and 140 with it
+# (docs/BENCH-2GB.md).  setup.py builds such a card's engine with it.
+if(STRATA_ENABLE_CUDA AND STRATA_BUILD_POLY AND NOT STRATA_FOURGBVRAM_MMQ)
+  set(_strata_pre_volta OFF)
+  foreach(_strata_arch IN LISTS CMAKE_CUDA_ARCHITECTURES)
+    string(REGEX MATCH "^[0-9]+" _strata_arch_n "${_strata_arch}")
+    if(_strata_arch_n AND _strata_arch_n LESS 70)
+      set(_strata_pre_volta ON)
+    endif()
+  endforeach()
+  if(_strata_pre_volta)
+    message(WARNING "strata-fourgbvram for a card before Volta (${CMAKE_CUDA_ARCHITECTURES}) reads prompts about 2.5x "
+                    "faster with llama.cpp's MMQ: -DSTRATA_FOURGBVRAM_MMQ=ON -DSTRATA_GGML_DIR=<a llama.cpp checkout at the "
+                    "commit in third_party/ggml/VERSION.txt> (docs/BENCH-2GB.md)")
+  endif()
+endif()
 if(STRATA_NATIVE_EXPERTS)
   enable_language(C)
   # ggml-base / ggml-cpu only where something links them: the tests (ggml as the oracle) and the ggml-cpu pool (STRATA_OWN_CPU_QUANT=OFF).

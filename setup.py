@@ -5340,6 +5340,14 @@ def engine_defs(archs, toolkit=13) -> list:
     return ["-DSTRATA_EXPERIMENTAL_SM60=ON"] if min(int(x) for x in archs) < 75 or int(toolkit) == 12 else []
 
 
+def fourgbvram_prompt_defs(archs) -> list:
+    """strata-fourgbvram's prompt products for a card before Volta (sm_6x): llama.cpp's MMQ, its dp4a tiles, from the
+    llama.cpp checkout the build is given anyway.  Strata's own products dequantize each matrix to halves for cuBLAS
+    there: on a GTX 1050 (2 GB) Qwen3.6 UD-Q2_K_XL read a 2,541-token prompt at 140 tokens/s with MMQ, 54 without
+    (docs/BENCH-2GB.md)."""
+    return ["-DSTRATA_FOURGBVRAM_MMQ=ON"] if min(int(x) for x in archs) < 70 else []
+
+
 def prebuilt_vision(meta: dict, gpu: dict, vision: str) -> str:
     """The image encoder to use with a ready-made engine (`meta`: its BUILD.json).  The encoder can cover fewer cards
     than the engine (0.1.30/0.1.31: no RTX 20 code, #331): such a card gets the CPU encoder - the same program - instead
@@ -7400,6 +7408,7 @@ def build_engine_fourgbvram(gpu, yes, llama, vision="none", toolkit=13, portable
                 f"-DSTRATA_PORTABLE={'ON' if portable else 'OFF'}"]
         if min(archs) < CUDA13_MIN_ARCH:
             defs.append("-DSTRATA_EXPERIMENTAL_SM60=ON")
+        defs += fourgbvram_prompt_defs(archs)
         cmake_build(ROOT, bdir, "strata-fourgbvram", defs, vcvars, "build-strata-fourgbvram.bat")
         shutil.copy2(bdir / FOURGBVRAM_EXE, eng / FOURGBVRAM_EXE)
     if not vision_ok:

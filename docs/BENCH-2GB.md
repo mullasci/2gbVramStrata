@@ -1,6 +1,7 @@
 # Benchmarks on the GTX 1050: llama.cpp and strata-fourgbvram, Qwen3.6-35B-A3B UD-Q2_K_XL
 
-Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36; section 8 (M1) from 09:23 to 09:41.
+Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36; section 8 (M1) from 09:23 to 09:41, section 9
+(M2) from 09:59 to 10:54.
 
 How every number here was taken:
 - **Three runs of every test.** Each run is its own process. The rounds are interleaved (all tests once, then all
@@ -32,7 +33,8 @@ How every number here was taken:
    - llama.cpp: 74–83 tok/s. The engine: 21–28 tok/s.
    - A 2,541-token prompt takes the engine about 91 s. At its pp2048 rate, llama.cpp would read it in about 33 s
      (an estimate).
-   - This is the engine's biggest gap on this card.
+   - This is the engine's biggest gap on this card. Since M2 (section 9), built with llama.cpp's MMQ kernels, the engine
+     reads the same prompt at 140 tok/s, 1.8× llama.cpp.
 4. **MTP is lossless. The draft is accepted 85–97% of the time on the short prompts at window 2, and 71–74% on the
    long one.** With every expert on the CPU, the answers with and without
    the draft are the same tokens, all of them, on all three prompts. That holds with the split frozen
@@ -549,6 +551,105 @@ The result:
 
 Both suites' tables, every column, are in `night8/results.md` on the ML350.
 
+## 9. M2: the prompt (suites m2-explore and m2-final)
+
+Measured on 16 December 2026 from 09:59 to 10:54.
+
+**Where the prompt's time went.** The engine already reads a long prompt a layer at a time (`Engine::read()`):
+- each call's rows go to pinned RAM between layers;
+- from 32 tokens a batch, the experts are multiplied on the card;
+- a staging buffer that the read widens (`--stage-read-mib`) holds a layer's experts, so they cross PCIe once a read.
+
+M1's settings (batches of 16) left that path off. Turned on, it was hardly faster: batches of 32 to 128 read the
+2,541-token prompt at 20–36 tok/s.
+
+`nvprof` on a read in batches of 64 found why: Strata's own prompt products (`mmq_own.cu`) have no tile for a card
+before Volta. There each expert matrix a batch uses is dequantized to halves and multiplied by cuBLAS, for every batch
+of the read:
+
+| Kernel (one read of 2,541 tokens, batches of 64) | Time | Calls |
+|---|---:|---:|
+| `dequant_flat_kernel<__half>` (the experts to halves) | 45.2 s | 360,400 |
+| cuBLAS `maxwell_sgemm_fp16_*` | 30.4 s | 249,216 |
+| copies to the card | 20.3 s | 28,301 |
+| cuBLAS `gemv2T_kernel_val` | 5.1 s | 111,184 |
+
+The fork can build llama.cpp's MMQ kernels in their place (`-DSTRATA_FOURGBVRAM_MMQ=ON` with a llama.cpp checkout
+at the pinned commit, `-DSTRATA_GGML_DIR`). Their tiles work on Pascal's `dp4a`, multiplying the quantized weights by
+int8 rows.
+
+**Exploration, one run each** (not for comparison; the long prompt, `--max-new 8`). Settings are added to M1's,
+and "MMQ" is the build with llama.cpp's kernels:
+
+| build | settings | prompt t/s | free VRAM after load, MiB | peak VRAM MiB |
+|---|---|---:|---:|---:|
+| own | M1's (batches of 16) | 26.6 | 361 | 1682 |
+| own | `--prompt-batch 32 --stage-read-mib 256` | 19.6 | 295 | 1938 |
+| own | `--prompt-batch 64 --stage-read-mib 256` | 28.4 | 269 | 1966 |
+| own | `--prompt-batch 128 --stage-read-mib 256` | 36.0 | 215 | 1868 |
+| own | `--prompt-batch 256` | 54.3 | 167 | 1924 |
+| MMQ | M1's (batches of 16) | 25.8 | 361 | 1682 |
+| MMQ | `--prompt-batch 64 --stage-read-mib 256` | 91.5 | 271 | 1930 |
+| MMQ | `--prompt-batch 128 --stage-read-mib 256` | 92.0 | 217 | 1828 |
+| MMQ | `--prompt-batch 192` | 108.0 | 195 | 1850 |
+| MMQ | `--prompt-batch 256` | 125.1 | 173 | 1872 |
+| MMQ | `--prompt-batch 256 --stage-mib 128` | 135.6 | 77 | 1968 |
+| MMQ | `--prompt-batch 384` | 140.5 | 131 | 1914 |
+| MMQ | `--prompt-batch 512` | 168.0 | 87 | 1958 |
+| MMQ | `--prompt-batch 256`, 7,623-token prompt | 118.3 | 173 | 1872 |
+| MMQ | `--prompt-batch 384`, 7,623-token prompt | 136.7 | 131 | 1914 |
+
+What the table shows:
+- **Larger batches pay more than a widened staging buffer.** A larger batch copies and decodes a layer's experts
+  fewer times a read.
+- **Batches of 512 left 30 MiB of the card's 1,992,** and a widened buffer needs the room a large batch takes.
+- **A 7,623-token prompt peaked as high as the 2,541-token one.**
+
+**The change.**
+- **The card's settings:** on a card under 3 GiB, prompt batches of 384 with MMQ and 256 with Strata's own products
+  (`Mmq::llama()`). Own products take about 50 MiB more at the same batch.
+- **The build:** `setup.py` builds `strata-fourgbvram` for a card before Volta with MMQ (`fourgbvram_prompt_defs()`).
+  CMake warns when a build for such a card has no MMQ.
+
+**Suite m2-final**, the engine as committed with no settings flag, 3 runs of each:
+
+| test | build | prompt runs (t/s) | mean | spread | vs llama.cpp | decode after it (t/s) | peak VRAM MiB | answers alike across runs |
+|---|---|---|---:|---:|---:|---|---|---|
+| plong/auto | MMQ | 140.7 / 139.8 / 139.9 | 140.1 | 0.6% | 1.79x | 23.37 / 23.24 / 23.44 | 1914, 1914, 1914 | yes |
+| plong/nodraft-off | MMQ | 140.6 / 140.1 / 140.2 | 140.3 | 0.4% | 1.80x | 13.34 / 13.30 / 13.68 | 1748, 1748, 1748 | yes |
+| plong/auto-own | own | 54.5 / 54.3 / 54.2 | 54.3 | 0.6% | 0.70x | 23.41 / 23.17 / 23.40 | 1924, 1924, 1924 | yes |
+| plong3/auto | MMQ | 136.9 / 136.2 / 136.2 | 136.4 | 0.5% | 1.75x | 11.12 / 11.04 / 11.36 | 1914, 1914, 1914 | yes |
+| plong/llama | llama.cpp 3cf0325, -ub 128 -fa on -t 10 | 78.0 / 78.0 / 78.3 | 78.1 | 0.4% | 1.00x | - | 1674, 1674, 1674 | - |
+
+| test | decode runs (t/s) | mean | M1 (m1-final) runs | M1 mean | vs M1 | peak VRAM MiB | guesses right | answers alike | answer equal to parity no-draft |
+|---|---|---:|---|---:|---:|---|---|---|---|
+| p1/auto | 25.76 / 25.76 / 25.67 | 25.73 | 25.21 / 26.05 / 25.65 | 25.64 | +0.4% | 1912, 1912, 1912 | 22/26 / 22/26 / 22/26 | yes | yes |
+| p2/auto | 29.70 / 29.70 / 29.31 | 29.57 | 30.00 / 29.73 / 29.79 | 29.84 | -0.9% | 1912, 1912, 1912 | 62/64 / 62/64 / 62/64 | yes | yes |
+| p3/auto | 28.70 / 28.43 / 28.37 | 28.50 | 28.66 / 28.59 / 28.44 | 28.56 | -0.2% | 1912, 1912, 1912 | 59/67 / 59/67 / 59/67 | yes | yes |
+
+The result:
+- **M2 is done.** The engine built with MMQ reads the 2,541-token prompt at 140.1 tok/s, 1.79× llama.cpp's 78.1 on
+  the same prompt.
+  - A 7,623-token prompt reads at 136.4 tok/s.
+  - Every run fits, with a peak of 1914 MiB.
+  - Strata's own build reads at 54.3 tok/s, twice M1's 26.6, but still 0.70× llama.cpp.
+- **The standing gate holds.**
+  - On the long prompt the answer is the same with and without the draft, every expert on the CPU.
+  - On the short prompts the draft is accepted 85–97% of the time, and decode is M1's within 1%, with answers equal
+    to plain greedy decoding.
+- **The long prompt's answer changes with the products.** MMQ multiplies int8 rows, as llama.cpp does, where Strata's
+  own products multiply halves. Its first sentence:
+  - MMQ: "The document describes 4gbVramStrata, a project enabling the local execution of large Mixture-of-Experts
+    LLMs on 4 GB VRAM laptops through adaptive PCIe caching and optimized CUDA kernels."
+  - Strata's own build: "4gbVramStrata is an open-source engine that enables running large Mixture-of-Experts LLMs
+    locally on laptops with only 4 GB of VRAM, featuring adaptive PCIe expert caching and a live telemetry Web UI."
+
+  The project's quality gate (`docs/QUALITY-4GB.md`, through the server) was not run here.
+- **The prompt's batches now hold their VRAM.** The short prompts peak at 1912 MiB, against 1682 in M1. Decode is no
+  slower for it.
+
+Both tables are also in `night9/results.md` on the ML350, and the profile in `night9/pb64.nvprof.txt`.
+
 ## The data
 
 On the ML350, under `~/2gbvram/`:
@@ -558,10 +659,10 @@ On the ML350, under `~/2gbvram/`:
 | Every run, one row each | `results/bench.db` (SQLite, table `runs`), `results/runs.jsonl`, `results/runs.csv` |
 | Means and spreads | `results/summary.csv` |
 | Each run's own output | `results/raw/<suite>-<test>-r<run>-<args hash>.{json,out,err,vram}`: llama-bench's JSON or the engine's answer and stderr, and the 50 ms VRAM samples |
-| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py` (section 8's tables), and the drivers `night.sh` to `night8.sh` |
-| Logs and each driver's tables | `night/` to `night8/`: `log.txt`, and `results.md` for the first four and `night8/` (section 8, both suites). `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
+| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py` and `m2_check.py` (sections 8 and 9), and the drivers `night.sh` to `night9.sh` and `m2x.sh` to `m2x4.sh` (section 9's exploration) |
+| Logs and each driver's tables | `night/` to `night9/` and `m2x/` to `m2x4/`: `log.txt`, and `results.md` for the first four, `night8/` (section 8, both suites) and `night9/` (section 9, with the `nvprof` profile). `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
 | The first flash attention attempt | `fa-ub512/` (and suite `fa-ub512` in the database) |
-| The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) and `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final, also in `2gbVramStrata/build-sm61/`) |
+| The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final), and `bin/strata-fourgbvram.m2` (M2 with MMQ, also in `2gbVramStrata/build-sm61-mmq/`) and `bin/strata-fourgbvram.m2-own` (M2 with Strata's own products, also in `2gbVramStrata/build-sm61/`) |
 
 The `runs` table has these columns:
 - `time suite tool test run exit tps peak_mib wall_ms threads flash_attn n_prompt n_gen n_depth governor model args

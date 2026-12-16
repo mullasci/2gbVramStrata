@@ -58,6 +58,15 @@ class Choice(unittest.TestCase):
         self.assertEqual(setup.engine_defs([86], 12), ["-DSTRATA_EXPERIMENTAL_SM60=ON"])
         self.assertEqual(setup.engine_defs([86]), [])
 
+    def test_fourgbvram_prompt_products_before_volta(self):
+        # a Pascal card (a GTX 1050, sm_61) takes llama.cpp's MMQ, alone or beside a newer card; Volta and later keep
+        # Strata's own products
+        self.assertEqual(setup.fourgbvram_prompt_defs([61]), ["-DSTRATA_FOURGBVRAM_MMQ=ON"])
+        self.assertEqual(setup.fourgbvram_prompt_defs([60, 86]), ["-DSTRATA_FOURGBVRAM_MMQ=ON"])
+        self.assertEqual(setup.fourgbvram_prompt_defs(["61"]), ["-DSTRATA_FOURGBVRAM_MMQ=ON"])
+        self.assertEqual(setup.fourgbvram_prompt_defs([70]), [])
+        self.assertEqual(setup.fourgbvram_prompt_defs([75, 86, 120]), [])
+
 
 class OptIn(unittest.TestCase):
     """Pascal / Volta cards are used only when chosen; a PC with a newer card keeps recommending the newer one."""

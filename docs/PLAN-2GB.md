@@ -144,6 +144,9 @@ What the plans say:
    - That avoids the current chunked prefill, whose scratch is about 1.4 MiB of VRAM per token
      (`engine.hpp`, `prompt_batch`).
    - The ring holds 49–93 experts at a time.
+   - **Measured: the engine already reads a prompt a layer at a time** (`Engine::read()`). On Pascal its limit was the
+     prompt products: Strata's own dequantize every matrix to halves for cuBLAS before Volta. llama.cpp's MMQ
+     (`-DSTRATA_FOURGBVRAM_MMQ=ON`) and batches of 384 read 2,541 tokens at 140 tok/s (`docs/BENCH-2GB.md`, section 9).
 5. **Host RAM is not a constraint.**
    - 14–24 GiB with the lookup tables mapped from the file.
    - Qwen4's 11 GiB table fits in RAM beside it too.
@@ -180,6 +183,15 @@ The build:
 - **Configure:** `strata-fourgbvram` configured as the fork's CUDA 12 CI job does (`-DSTRATA_EXPERIMENTAL_SM60=ON`),
   for `61-real` only, with tests on and g++-13 as host compiler. Ubuntu's CUDA 12.4.1 builds it; the CI uses
   12.9.1.
+- **Since M2**, a Pascal build also takes llama.cpp's MMQ for its prompt products, from a llama.cpp checkout at the
+  commit in `third_party/ggml/VERSION.txt` (`setup.py` does this itself for a card before Volta):
+
+  ```bash
+  cmake -S . -B build-sm61-mmq -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF \
+    -DSTRATA_EXPERIMENTAL_SM60=ON -DCMAKE_CUDA_ARCHITECTURES=61-real -DSTRATA_MMQ_KQUANTS=ON -DSTRATA_Q6K_EXPERTS=ON \
+    -DSTRATA_FOURGBVRAM_MMQ=ON -DSTRATA_GGML_DIR=/path/to/llama.cpp
+  cmake --build build-sm61-mmq --target strata-fourgbvram -j 10
+  ```
 - **Time:** the engine built in 307 s and its 45 test programs in 213 s, at 10 jobs.
 
 The tests:
@@ -223,7 +235,7 @@ These milestones were revised on 16 December 2026 after the first benchmarks (`d
 - Its MTP draft is accepted 85–97% of the time on short prompts and gives exact answers.
 
 **The gaps the benchmarks showed:**
-- prompt processing, about 3× behind llama.cpp
+- prompt processing, about 3× behind llama.cpp (since M2, 1.8× ahead of it)
 - the CPU expert path
 - settings that fit the card only with flags picked by hand
 - a planner CPU model that assumes bandwidth where the box is held up by arithmetic
@@ -239,7 +251,7 @@ The best setting measured so far is `--threads 10 --max-context 4096 --prompt-ba
 |---|---|---|
 | M0 | `strata-fourgbvram` built with CUDA 12 for `sm_61` (580 driver), parity tests passing on the GTX 1050 | **done** on the ML350: see above |
 | M1 | **A 2 GB profile.** On a card under 3 GiB the engine picks the best measured settings itself: experts on the CPU when drafting, MTP window 2, KV q8_0, prompt and staging buffers sized to the free VRAM. The VRAM reserve floor stays 256 MiB: a lower one was measured slower | `strata-fourgbvram --model M` with no flags fits and decodes at `docs/BENCH-2GB.md`'s cache-off rates (25.6–29.8 tok/s on p1–p3), with answers equal to plain greedy. **Done:** 25.6 / 29.8 / 28.6 tok/s in 1682 MiB, every answer plain greedy's (`docs/BENCH-2GB.md`, section 8) |
-| M2 | **Prefill.** Spend the ~300 MiB the expert cache left on large prompt batches, with experts streamed through the card a layer at a time, activations in pinned RAM. llama.cpp's `-ub 128` path shows the rate is there | the 2,541-token prompt at llama.cpp's rate or better: 78 tok/s at `-ub 128` |
+| M2 | **Prefill.** Spend the ~300 MiB the expert cache left on large prompt batches, with experts streamed through the card a layer at a time, activations in pinned RAM. llama.cpp's `-ub 128` path shows the rate is there | the 2,541-token prompt at llama.cpp's rate or better: 78 tok/s at `-ub 128`. **Done:** 140.1 tok/s, 1.79× llama.cpp's 78.1 on the same prompt, built with llama.cpp's MMQ and batches of 384; 54.3 with Strata's own products (`docs/BENCH-2GB.md`, section 9) |
 | M3 | **The CPU expert path.** Profile it (`--trace-dir`), cut the fixed ~14 ms a token, and speed up the AVX2 kernels for IQ quants. The planner's CPU model becomes a compute rate per thread for each quant type | decode +20% over `docs/BENCH-2GB.md`'s best; planner ceilings within 15% of measured |
 | M4 | **Qwen3.6 UD-Q3_K_M.** Requantize dense at load (`--dense-type Q6_K`), behind the quality gate. Where the head still does not fit, the planner's placement (`--plan plan.json`) splits its rows between card and CPU. It also shows whether K-quant experts unpack faster on AVX2 | gate passed; tok/s measured against Q2_K_XL |
 | M5 | Qwen4 as an architecture of `strata-fourgbvram` (hyper-connections, PLE n-gram table from RAM, sparse-attention indexer, sigmoid output gate) on `sm_61` | 128/128 greedy tokens match llama.cpp |
@@ -251,7 +263,7 @@ The best setting measured so far is `--threads 10 --max-context 4096 --prompt-ba
 
 **Benchmark reference:** llama.cpp built for `sm_61`, on the same machine with the same placement.
 - Flags: `-ngl 99 -ot exps=CPU -ub 128 -fa on`. Its default `-ub 512` does not fit this card.
-- Decode 14.4 tok/s, prompts 74–83 tok/s.
+- Decode 14.4 tok/s, prompts 74–83 tok/s; 78.1 tok/s on the 2,541-token prompt.
 
 ## Running the planner
 

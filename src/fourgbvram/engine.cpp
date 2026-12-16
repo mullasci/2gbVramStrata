@@ -785,9 +785,14 @@ int default_reserve_mib(size_t total_b, bool ram_tight) {
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
 // A card under 3 GiB.  The defaults fill a GTX 1050's 2 GB and stop: a prompt batch of 1,024 tokens wants about
 // 1.4 GiB of scratch beside the weights.  So each option the command line left alone (Options::given) takes the
-// setting measured best on that card, Qwen3.6-35B-A3B UD-Q2_K_XL with 3 runs of each (docs/BENCH-2GB.md):
-// - prompt batches of 16 tokens and a staging buffer of 32 MiB.  Batches of 64 read a 2,541-token prompt no
-//   faster (25.1 tokens/s against 27.8 with 16).
+// setting measured best on that card, Qwen3.6-35B-A3B UD-Q2_K_XL (docs/BENCH-2GB.md):
+// - prompt batches of 384 tokens with llama.cpp's MMQ products (Mmq::llama()), 256 with Strata's own, and a staging
+//   buffer of 32 MiB.  From 32 tokens a batch's experts are multiplied on the card, and the larger the batch the
+//   fewer times a layer's experts are copied there and decoded: a 2,541-token prompt read at 26 tokens/s in batches
+//   of 16, and with MMQ at 108 / 125 / 140 / 168 in batches of 192 / 256 / 384 / 512, 54 at 256 with Strata's own
+//   products, which dequantize every matrix to halves before Volta.  384 peaked at 1,914 MiB with a 7,623-token
+//   prompt, and 512 at 1,958 of the card's 1,992; Strata's own products take about 50 MiB more a batch of 256.
+//   A staging buffer that a read widens to a layer's experts (--stage-read-mib) needs room the batch then lacks.
 // - the attention caches in q8_0, where the architecture has them (qwen35moe's).
 // - where the model has a block that guesses ahead: windows of 2, and every routed expert on the CPU.  The guesses
 //   then decode 12-19% faster than with 111 experts cached on the card, a window of 3 is slower than 2, and the
@@ -800,7 +805,7 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     size_t free_b = 0, total_b = 0;
     if (gpu_mem_info(&free_b, &total_b) != cudaSuccess || total_b >= (3ULL << 30)) return;
     const auto left = [&](unsigned bit) { return (o.given & bit) == 0; };
-    if (left(kGivenPromptBatch)) o.prompt_batch = 16;
+    if (left(kGivenPromptBatch)) o.prompt_batch = Mmq::llama() ? 384 : 256;
     if (left(kGivenStage)) o.stage_mib = 32;
     if (left(kGivenKv) && qwen35) o.kv_format = KvFmt::kQ8_0;
     // the block load_shape() takes: the model's own, or one from --draft-model
