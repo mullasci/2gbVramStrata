@@ -783,6 +783,18 @@ int default_reserve_mib(size_t total_b, bool ram_tight) {
 }
 
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
+// A Pascal card with dp4a (compute capability 6.1: GTX 10 series, Tesla P4 / P40) decodes with its own matrix-vector
+// products for Q4_K, Q5_K and Q6_K matrices of 2048 or 4096 inputs (kernels::native_mmvq_set_pascal()), whatever its
+// memory: on a GTX 1050 they read the large matrices at 90-103 GB/s where the exact kernels read 44-70
+// (docs/BENCH-2GB.md, section 12).  Their sums go in another order, so the answers are the exact kernels' to float
+// rounding; a window's tokens still come out as each would alone.  STRATA_PASCAL_MMVQ=0: the exact kernels; =2:
+// these on any card.
+void pascal_products() {
+    const char* v = std::getenv("STRATA_PASCAL_MMVQ");
+    const int mode = v && v[0] == '0' && v[1] == '\0' ? 0 : v && v[0] == '2' && v[1] == '\0' ? 2 : 1;
+    kernels::native_mmvq_set_pascal(mode);
+}
+
 // A card under 3 GiB.  The defaults fill a GTX 1050's 2 GB and stop: a prompt batch of 1,024 tokens wants about
 // 1.4 GiB of scratch beside the weights.  So each option the command line left alone (Options::given) takes the
 // setting measured best on that card, Qwen3.6-35B-A3B UD-Q2_K_XL (docs/BENCH-2GB.md):
@@ -2343,6 +2355,9 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
 #endif
         throw std::runtime_error(o.model + " is a '" + name + "' model, which this engine does not run");
     };
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
+    pascal_products();
+#endif
     int cards = 1, devices = 1;
     if (!o.layer_split.empty()) ck(cudaGetDeviceCount(&devices), "cudaGetDeviceCount");
     cards = devices;

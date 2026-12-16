@@ -38,6 +38,14 @@ bool native_mmvq_multi_exact();
 // Set before graph capture.
 void native_mmvq_set_b6_rows(int mode);
 int native_mmvq_b6_rows();
+// Pascal's decode products (src/kernels/cuda/pascal_mmvq.cuh): a warp a row, the activation in registers, a grid of
+// as many blocks as the card holds.  Q4_K, Q5_K and Q6_K matrices of 2048 or 4096 inputs, any columns (two a launch),
+// in native_mmvq() and native_mmvq_il().  On a GTX 1050 they read the large matrices at 90-103 GB/s where the exact
+// kernels read 44-70.  Not bitwise the exact kernels' outputs (the float sums go in another order); every column of a
+// call is bitwise the one-column call's.  0 (default): off; 1: on a card of compute capability 6.1; 2: on any CUDA
+// card.  Set before graph capture.
+void native_mmvq_set_pascal(int mode);
+int native_mmvq_pascal();
 
 // One quantization may serve multiple weight matrices sharing the same input.
 // Q8_1 stores FP16 scale and FP16 warp sum of the ORIGINAL float inputs; it does

@@ -1,7 +1,8 @@
 # Benchmarks on the GTX 1050: llama.cpp and strata-fourgbvram, Qwen3.6-35B-A3B UD-Q2_K_XL
 
 Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36; section 8 (M1) from 09:23 to 09:41, section 9
-(M2) from 09:59 to 10:54, section 10 (M3's CPU products) from 12:47 to 13:17, section 11 (M3) from 11:28 to 15:01.
+(M2) from 09:59 to 10:54, section 10 (M3's CPU products) from 12:47 to 13:17, section 11 (M3) from 11:28 to 15:01,
+section 12 (M3, the card's side) from 16:41 to 18:08.
 
 How every number here was taken:
 - **Three runs of every test.** Each run is its own process. The rounds are interleaved (all tests once, then all
@@ -30,6 +31,8 @@ How every number here was taken:
    - The engine with its default expert cache: 23.0–26.6 tok/s with the draft, 16.1–16.4 without it.
    - llama.cpp: 14.4 tok/s with flash attention, at 10 threads.
    - Since M3 (section 11), with no flags: 29.6 / 32.3 / 31.1 tok/s, 2.1–2.2× llama.cpp, and plain decoding 24.4.
+   - With the card's own Pascal products (section 12): 39.2 / 42.7 / 40.2 tok/s, 2.7–3.0× llama.cpp, and plain
+     decoding 29.9–30.1.
 3. **Prompts: llama.cpp is about 3× the engine.**
    - llama.cpp: 74–83 tok/s. The engine: 21–28 tok/s.
    - A 2,541-token prompt takes the engine about 91 s. At its pp2048 rate, llama.cpp would read it in about 33 s
@@ -923,6 +926,176 @@ How the planner was run:
 - Every figure is within 15% of the measurement, as M3 asked.
 - The draft's gain is not in the model.
 
+## 12. M3: the card's side (suites m3-card, m3-card-final and m3-card-final-planner)
+
+Measured on 16 December 2026 from 16:41 to 18:08. After section 11 the card limited decode. This section is the
+card's matrix-vector products: why they were slow on the GTX 1050, the kernels that replace them on a Pascal card, and
+decode with them.
+
+### Where a drafted step went
+
+`nvprof --print-gpu-trace` of p2 with M3's binary, 64 tokens:
+- **The card was busy 96% of a step.** A drafted step (about two tokens) took 62.3 ms, of which the card's kernels
+  ran 60.0 ms. The CPU's experts, about 28 ms a step, were hidden behind them.
+- **The card's kernels took 29.6 ms a token**, drafted or not (plain decoding: about 30 ms).
+- **Most of that was matrix-vector products at 25–60 GB/s.** A plain read kernel reads 105.8 GB/s on this card.
+
+| kernel (Qwen3.6's matrix) | calls a step | ms a step | GB/s |
+|---|---:|---:|---:|
+| Q5_K attn_qkv and attn_q, 2048 inputs | 79 | 15.1 | 60 |
+| Q6_K ssm_out, 4096 inputs | 62 | 7.9 | 54 |
+| Q4_K head, two columns (the verify) | 1 | 6.3 | 45 |
+| Q5_K attn_gate | 60 | 5.7 | 60 |
+| the GDN state update | 60 | 4.7 | 54 |
+| F32 router | 80 | 3.4 | 50 |
+| Q4_K draft head, 131,072 rows | 1 | 2.9 | 53 |
+| Q6_K shared expert down, 512 inputs | 79 | 2.7 | 25 |
+| Q5_K shared expert gate and up | 158 | 2.3 | 50 |
+
+### Why: llama.cpp's layout on five SMs
+
+- **Strata's products are llama.cpp's.**
+  - A block of four warps takes a row. A row of 2048 inputs is 8 super-blocks, so each thread computes one 16-value
+    piece, then the block reduces through shared memory behind a barrier.
+  - Every piece reads its activation values and their scales again, and sums those values with dp4a again.
+- **llama.cpp's own products are no faster here.** `test-backend-ops perf`, 4096 × 14336, one column:
+  - Q4_K 66 GB/s, Q5_K 66, Q6_K 55.
+  - F16 103, F32 106.
+  - The memory is there; the quantized kernels' instructions per weight are not.
+- **Strata's interleaved kernels help little.** These are bitwise the same as the exact kernels, with rows a warp
+  chosen per card (`mmvq_il_parity --bench`):
+  - Q4_K and Q5_K: 8–22% faster.
+  - Q6_K: no faster.
+
+### Pascal's own products (`src/kernels/cuda/pascal_mmvq.cuh`)
+
+Q4_K, Q5_K and Q6_K matrices of 2048 or 4096 inputs, any number of columns:
+- **A warp a row.** Each lane takes a quarter of every super-block it covers: for Q4_K and Q5_K, the 64 values of a
+  sub-block pair; for Q6_K, 16 values of each of four runs.
+- **The activation in registers.** A lane reads its activation values once, with their q8_1 scales and the exact
+  integer sums of the values (for the mins), and they serve every row the warp computes.
+- **A grid of as many blocks as the card holds.** Each warp walks the rows, with two rows' reads in flight where that
+  was faster.
+- **16-byte reads.** Q4_K and Q5_K read 16 bytes at a time. Q6_K blocks are 210 bytes, so only 2-byte aligned: their
+  pieces are aligned words shifted into place.
+- **No shared memory and no barrier.** A row's sum is a shuffle within the warp.
+
+What changes:
+- **Not bitwise the exact kernels' outputs:** the float sums go in another order. On synthetic matrices they are
+  within 2.1e-7 of each column's largest output (`pascal_mmvq_parity`, a new test).
+- **Every column of a 2–8 column call is bitwise its one-column call,** so a window's tokens still come out as each
+  would alone. `native_mmvq()` and `native_mmvq_il()` both take them, so every path to a matrix has their arithmetic.
+- **On by default in strata-fourgbvram on a card of compute capability 6.1** (GTX 10 series, Tesla P4 and P40),
+  whatever its memory. `STRATA_PASCAL_MMVQ=0` turns them off. The kernel library keeps them off unless asked, so its
+  exact-parity tests are unchanged.
+- **One fix on the way.** In `native_mmvq.cu` ptxas gave the one-column Q6_K kernel of 4096 inputs 80 registers
+  instead of the 122 of a standalone build, and it ran in 99 µs instead of 77. Computing all four shifted scale words
+  before picking two gave it back its registers.
+
+The kernels on the model's shapes, as the library compiles them (`pascal_mmvq_parity --bench`; each call on another
+copy of the weights, 96 MB of copies, past L2; the mean of 200 calls; 3 runs):
+
+| matrix | columns | exact kernels (µs) | Pascal kernels (µs) | Pascal GB/s | speed-up |
+|---|---:|---|---|---:|---:|
+| Q5_K attn_qkv 2048 × 8192 | 1 | 176.6 / 177.5 / 176.7 | 116.4 / 116.3 / 116.5 | 99.1 | 1.52× |
+| Q5_K attn_gate 2048 × 4096 | 1 | 89.4 / 89.7 / 89.4 | 60.7 / 60.6 / 60.6 | 95.1 | 1.48× |
+| Q5_K shared expert 2048 × 512 | 1 | 12.9 / 13.0 / 12.9 | 11.6 / 11.7 / 11.6 | 62.1 | 1.11× |
+| Q5_K attn_output 4096 × 2048 | 1 | 82.8 / 82.8 / 82.9 | 62.7 / 62.8 / 62.8 | 91.9 | 1.32× |
+| Q6_K ssm_out 4096 × 2048 | 1 | 121.1 / 121.4 / 121.3 | 76.4 / 76.7 / 76.6 | 89.9 | 1.58× |
+| Q6_K attn_k 2048 × 512 | 1 | 17.1 / 17.1 / 17.1 | 14.7 / 14.7 / 14.7 | 58.4 | 1.16× |
+| Q6_K attn_q 2048 × 8192 | 1 | 240.9 / 242.0 / 241.3 | 146.0 / 146.1 / 146.1 | 94.2 | 1.65× |
+| Q4_K draft head 2048 × 131072 | 1 | 2766 / 2765 / 2769 | 1470 / 1470 / 1471 | 102.7 | 1.88× |
+| Q4_K head 2048 × 248320 | 1 | 5243 / 5251 / 5231 | 2797 / 2796 / 2798 | 102.3 | 1.87× |
+| Q4_K head 2048 × 248320 | 2 | 6554 / 6514 / 6539 | 2849 / 2847 / 2846 | 100.5 | 2.30× |
+| Q5_K attn_qkv 2048 × 8192 | 2 | 225.4 / 226.4 / 226.2 | 118.5 / 118.4 / 118.7 | 97.3 | 1.91× |
+| Q6_K ssm_out 4096 × 2048 | 2 | 156.1 / 155.8 / 156.1 | 81.9 / 81.6 / 81.8 | 84.2 | 1.91× |
+
+The exact kernels' times moved between processes: Q5_K attn_qkv took 235 µs in an earlier run of the same bench, and
+191 µs a call in the engine under `nvprof`. The Pascal kernels' did not.
+
+### Decode with them (suite m3-card-final)
+
+The MMQ build as committed, no settings flag, 3 runs each:
+- **pN/pascal:** as the engine now runs.
+- **pN/pascal-nodraft:** `--no-draft --no-gpu-experts`, plain decoding. Its answers must be pN/pascal's.
+- **pN/exact:** `STRATA_PASCAL_MMVQ=0`, the control. Its answers and speed must be M3's.
+
+| test | decode runs (t/s) | mean | spread | vs M1's best | vs M3 (m3-final) | CPU experts ms/token | card wait ms/token | guesses right | answers alike | answer equal to |
+|---|---|---:|---:|---:|---:|---|---|---|---|---|
+| p1/pascal | 39.18 / 39.39 / 39.09 | 39.22 | 0.8% | +53.3% | +32.7% | 14.8 / 14.2 / 14.5 | 7.6 / 7.6 / 7.4 | 22/25 / 22/25 / 22/25 | yes | plain decoding: yes; M3's: no, token 17 of 48 |
+| p1/pascal-nodraft | 30.22 / 29.81 / 30.15 | 30.06 | 1.4% | - | +23.1% | 13.9 / 14.1 / 13.6 | 13.0 / 13.0 / 13.0 | - | yes | p1/pascal: yes |
+| p1/exact | 29.68 / 29.54 / 29.73 | 29.65 | 0.6% | +15.9% | +0.3% | 15.6 / 15.4 / 15.1 | 12.2 / 12.4 / 12.3 | 22/26 / 22/26 / 22/26 | yes | M3's: yes |
+| p2/pascal | 42.78 / 42.61 / 42.63 | 42.67 | 0.4% | +43.2% | +32.1% | 13.5 / 13.8 / 13.7 | 7.1 / 6.8 / 7.0 | 62/63 / 62/63 / 62/63 | yes | plain decoding: yes; M3's: no, token 18 of 128 |
+| p2/pascal-nodraft | 30.11 / 29.68 / 29.87 | 29.89 | 1.4% | - | +22.3% | 13.6 / 14.0 / 14.0 | 14.4 / 14.4 / 14.4 | - | yes | p2/pascal: yes |
+| p2/exact | 32.26 / 32.28 / 32.01 | 32.18 | 0.8% | +8.0% | −0.4% | 14.5 / 14.3 / 14.7 | 11.4 / 11.2 / 11.0 | 62/64 / 62/64 / 62/64 | yes | M3's: yes |
+| p3/pascal | 40.18 / 40.18 / 40.23 | 40.20 | 0.1% | +41.6% | +29.3% | 14.1 / 14.0 / 14.5 | 7.3 / 7.4 / 6.9 | 59/67 / 59/67 / 59/67 | yes | plain decoding: yes; M3's: yes |
+| p3/pascal-nodraft | 29.96 / 29.93 / 29.68 | 29.86 | 0.9% | - | +22.8% | 13.8 / 13.9 / 14.0 | 14.6 / 14.7 / 14.6 | - | yes | p3/pascal: yes |
+| p3/exact | 31.05 / 31.13 / 31.07 | 31.08 | 0.3% | +9.5% | 0.0% | 14.8 / 14.4 / 14.8 | 12.1 / 11.9 / 11.7 | 59/65 / 59/65 / 59/65 | yes | M3's: yes |
+
+The long prompt: prompt 140.7 / 140.4 / 140.1 tok/s (M3: 140.1 / 140.5 / 140.0), decode after it 34.20 / 33.43 /
+34.11 tok/s (M3: 25.97 / 25.93 / 25.72), +31.1%, answers alike across runs.
+
+Suite m3-card, the same tests with the first build (before the Q6_K register fix, binary `strata-fourgbvram.m4c-a`):
+38.79 / 42.18 / 39.68 tok/s drafted, 29.59 / 29.67 / 29.28 plain, the same answers.
+
+The result:
+- **Decode with the draft:** 39.2 / 42.7 / 40.2 tok/s.
+  - That is +53% / +43% / +42% over M1's best by hand, and +29–33% over M3 as merged.
+  - It is 2.7–3.0× llama.cpp's 14.4 tok/s.
+  - M3's +20% target is passed.
+- **Plain decoding:** 29.9–30.1 tok/s, +22–23% over M3's, and twice M1's 15.0–15.2 (section 6).
+- **The CPU's wait for the card** fell from 11–12 to 7 ms a token with the draft.
+- **The answers:**
+  - Drafted decoding gives plain decoding's answers on every prompt and run.
+  - Against M3's answers, p3 is the same 128 tokens. p1 and p2 each differ at one word, a near-tie that the new
+    rounding tips the other way.
+  - p2: "Return the n-th Fibonacci number." becomes "Returns the n-th Fibonacci number."; the other 127 tokens are
+    the same.
+  - p1: "…by gases and particles in the air. … travels as shorter, smaller waves…" becomes "…by gases and particles.
+    … travels in shorter, smaller waves…", 48 tokens instead of 51.
+  - The control (`STRATA_PASCAL_MMVQ=0`) gives M3's answers and speed.
+
+### The step after them
+
+`nvprof` again, the first build (m3-card's), p2, 64 tokens:
+- **A drafted step took 47.4 ms** instead of 62.3. The card's kernels ran 44.7 ms of it, 84% of the step.
+- **The card's kernels took 22.0 ms a token,** against 29.6.
+
+| kernel | ms a step, M3 | ms a step, Pascal products |
+|---|---:|---:|
+| Q5_K one column (attn_qkv, attn_q, attn_gate, the shared expert's gate and up) | 23.1 | 14.9 |
+| Q6_K ssm_out | 7.9 | 6.3 (4.7 with the final build's 76.5 µs a call) |
+| Q4_K head, two columns | 6.3 | 2.8 |
+| Q4_K draft head | 2.9 | 1.5 |
+| Q5_K attn_output | 1.6 | 1.3 |
+| the GDN state update | 4.7 | 4.7 |
+| F32 router | 3.4 | 3.4 |
+| Q6_K shared expert down, 512 inputs (still the exact kernel) | 2.7 | 2.6 |
+
+The card's side is still the larger one. What is left on it, 14.4 ms of a 47.4 ms step:
+- the GDN state update, 4.7 ms at 54 GB/s
+- the F32 router, 3.4 ms at 50 GB/s
+- the shared expert's down product, 512 inputs, still on the exact kernel: 2.6 ms at 25 GB/s
+- about 1,000 launches a step of kernels under 10 µs each, 3.7 ms
+
+At the card's bandwidth the first three would take about 5 ms instead of 10.7.
+
+### The planner (suite m3-card-final-planner)
+
+The planner's fixed cost a MoE layer (`--layer-us`) held, besides the round trip, what the card's products took beyond
+85% of its bandwidth. Refitted to plain decoding with the Pascal products at 10 threads, it is 46 µs instead of 233.
+Plain decoding, p2, 128 tokens, 3 runs each, run as in section 11:
+
+| setting | runs (t/s) | mean | vs m3-planner | planner | planner vs measured |
+|---|---|---:|---:|---:|---:|
+| 10 threads, unpacked (fitted) | 30.06 / 29.30 / 29.73 | 29.70 | +22.1% | 29.7 | 0% |
+| 10 threads, ggml's kernels | 23.70 / 23.86 / 23.64 | 23.73 | +18.6% | 24.0 | +1% |
+| 5 threads, unpacked | 23.19 / 24.76 / 23.15 | 23.70 | +17.9% | 20.6 | −13% |
+| 5 threads, ggml's kernels | 17.44 / 17.42 / 17.80 | 17.55 | +25.9% | 15.9 | −9% |
+
+Every figure is within 15% of the measurement. The CPU's products ran at 2.13–2.27 GB/s a thread for gate and up and
+2.58–2.66 for down at 10 threads; the planner keeps section 11's rates.
+
 ## The data
 
 On the ML350, under `~/2gbvram/`:
@@ -932,11 +1105,11 @@ On the ML350, under `~/2gbvram/`:
 | Every run, one row each | `results/bench.db` (SQLite, table `runs`), `results/runs.jsonl`, `results/runs.csv` |
 | Means and spreads | `results/summary.csv` |
 | Each run's own output | `results/raw/<suite>-<test>-r<run>-<args hash>.{json,out,err,vram}`: llama-bench's JSON or the engine's answer and stderr, and the 50 ms VRAM samples |
-| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py`, `m2_check.py` and `m3_check.py` (sections 8, 9 and 11), and the drivers `night.sh` to `night11.sh`, `m2x.sh` to `m2x4.sh` (section 9's exploration) and `m3x.sh`, `m3x2.sh` (section 11's); `m3iq.sh`, `m3bench.sh` and `m3iq_table.py` (section 10) |
-| Logs and each driver's tables | `night/` to `night9/` and `m2x/` to `m2x4/`: `log.txt`, and `results.md` for the first four, `night8/` (section 8, both suites) and `night9/` (section 9, with the `nvprof` profile) and `night10/` (section 11); `m3x/`, `m3x2/` and `night11/` have their logs. `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
+| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py`, `m2_check.py`, `m3_check.py` and `m3card_check.py` (sections 8, 9, 11 and 12), `cmp_ans.py` (two answers' first differing token), and the drivers `night.sh` to `night13.sh`, `m2x.sh` to `m2x4.sh` (section 9's exploration) and `m3x.sh`, `m3x2.sh` (section 11's); `m3iq.sh`, `m3bench.sh` and `m3iq_table.py` (section 10); section 12's `prof1.sh`, `prof2.sh` and `trace_an.py` (the `nvprof` traces), `tbo.sh` (llama.cpp's `test-backend-ops`), `il_bench.sh` and `m4q.sh` |
+| Logs and each driver's tables | `night/` to `night9/` and `m2x/` to `m2x4/`: `log.txt`, and `results.md` for the first four, `night8/` (section 8, both suites) and `night9/` (section 9, with the `nvprof` profile) and `night10/` (section 11); `m3x/`, `m3x2/` and `night11/` have their logs. Section 12: `m4c/` (the `nvprof` traces `trace-*.csv` of M3's binary and `trace2-*.csv` of the first Pascal build, `il_bench.txt`, the first look's log), `night12/` (suite m3-card) and `night13/` (the final build's log, its tests' logs, `bench-r1.log` to `bench-r3.log`, and suites m3-card-final and m3-card-final-planner); the prototypes in `proto/`. `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
 | The first flash attention attempt | `fa-ub512/` (and suite `fa-ub512` in the database) |
 | Section 10 | `m3iq/`: `log.txt` and the bench's three runs `bench-r1.txt` to `bench-r3.txt`.  The branch's clone and build are in `iq/` (`iq/build-mmq/`), with `iq/bin/strata-fourgbvram.base` (base) and `iq/bin/strata-fourgbvram.unpack` (unpack) |
-| The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final), `bin/strata-fourgbvram.m2` (M2 with MMQ), `bin/strata-fourgbvram.m2-own` (M2 with Strata's own products) and `bin/strata-fourgbvram.m3` (M3 as merged, suites m3-final and m3-planner, also in `2gbVramStrata/build-sm61-mmq/`) |
+| The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final), `bin/strata-fourgbvram.m2` (M2 with MMQ), `bin/strata-fourgbvram.m2-own` (M2 with Strata's own products) `bin/strata-fourgbvram.m3` (M3 as merged, suites m3-final and m3-planner), `bin/strata-fourgbvram.m4c-a` (the first Pascal build, suite m3-card) and `bin/strata-fourgbvram.m3c` (M3 with the Pascal products as committed, suites m3-card-final and m3-card-final-planner, also in `2gbVramStrata/build-sm61-mmq/`) |
 
 The `runs` table has these columns:
 - `time suite tool test run exit tps peak_mib wall_ms threads flash_attn n_prompt n_gen n_depth governor model args

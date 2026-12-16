@@ -45,6 +45,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -3034,7 +3035,53 @@ int q8_inplace_min_out() {
 }
 #if !defined(__HIPCC__)
 #include "q8_sm60.cuh"
+#include "pascal_mmvq.cuh"
 #endif
+
+// native_mmvq_set_pascal(): 0 off, 1 on a card of compute capability 6.1, 2 on any card.
+int g_pascal = 0;
+bool pascal_on() {
+#if defined(__HIPCC__)
+    return false;   // CUDA kernels with 32-lane warps
+#else
+    if (g_pascal == 0) return false;
+    if (g_pascal == 2) return true;
+    static std::atomic<int> ok[16];   // by device ordinal: 0 unknown, 1 sm_61, -1 another card
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) {
+        cudaGetLastError();
+        return false;
+    }
+    int v = ok[dev].load(std::memory_order_relaxed);
+    if (v == 0) {
+        int major = 0, minor = 0;
+        const bool got = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+                         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess;
+        if (!got) cudaGetLastError();
+        v = got && major == 6 && minor == 1 ? 1 : -1;
+        ok[dev].store(v, std::memory_order_relaxed);
+    }
+    return v > 0;
+#endif
+}
+// The Pascal products (pascal_mmvq.cuh) where they are on and take the matrix: true when they were launched.
+bool pascal_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
+                 void* stream) {
+#if defined(__HIPCC__)
+    (void) ggml_type, (void) weights, (void) x_q8_1, (void) y, (void) n_in, (void) n_out, (void) ncols, (void) stream;
+    return false;
+#else
+    if (!pascal_on() || !pmv::takes(ggml_type, weights, x_q8_1, n_in, n_out, ncols)) return false;
+    validate_pointer(weights);
+    validate_pointer(x_q8_1);
+    validate_pointer(y);
+    validate_stream(stream);
+    strata::dispatch::kernel(strata::dispatch::kDense, 40, ggml_type, n_in, n_out, ncols);   // BW-MEASURE: Pascal's
+    pmv::run(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, static_cast<cudaStream_t>(stream));
+    launch_check();
+    return true;
+#endif
+}
 
 // ============================ STRATA_Q8_PACKED=1: the packed Q8_0 decode layout (opt-in) ============================
 //
@@ -3649,6 +3696,8 @@ void native_mmvq_set_multi_exact(bool exact) { g_multi_exact = exact; }
 bool native_mmvq_multi_exact() { return g_multi_exact; }
 void native_mmvq_set_b6_rows(int mode) { g_b6_rows = mode; }
 int native_mmvq_b6_rows() { return b6_rows_mode(); }
+void native_mmvq_set_pascal(int mode) { g_pascal = mode < 0 ? 0 : mode > 2 ? 2 : mode; }
+int native_mmvq_pascal() { return g_pascal; }
 
 std::size_t native_q8_1_bytes(int n_in, int ncols) {
     validate_shape(n_in, ncols);
@@ -4673,6 +4722,8 @@ static int dense_i8_tc_min_t() {
 
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
+    // A Pascal card's own kernels (native_mmvq_set_pascal), for every number of columns of the matrices they take
+    if (pascal_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;
     // Clean-room MIT coalesced INT8 Tensor Core path (sm_80+: RTX 3090 & RTX 5090):
     // Evaluates T >= min_t (default 3; STRATA_DENSE_I8_TC=0 disables; STRATA_DENSE_I8_TC_MIN_T overrides)
     // up to T=16 in a single coalesced smem-staged weight pass using mma.m16n8k32/k16.
@@ -5223,6 +5274,8 @@ bool native_mmvq_il_supported(int ggml_type, int ncols, int n_out) {
 
 void native_mmvq_il(int ggml_type, const void* weights, const void* x_q8_1, const void* x_il, float* y, int n_in,
                     int n_out, int ncols, void* stream) {
+    // the Pascal kernels where they take the matrix, so every path to it has their arithmetic (from the plain blocks)
+    if (pascal_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;
     if (!native_mmvq_il_supported(ggml_type, ncols, n_out)) {
         native_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream);
         return;

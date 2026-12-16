@@ -57,8 +57,10 @@ USER_AGENT = "gguf-header-planner/0.1"
 CPU_EXPERT_GBS = {"IQ2_XS": 2.09, "IQ3_XXS": 2.48}
 CPU_OTHER_GBS = 2.0
 # What a MoE layer of a plain decoded token costs beside its products: the router's scores to the host and back,
-# routing, waking the workers, the launches around it.  Fitted to the measured plain decoding (section 11).
-LAYER_US = 233.0
+# routing, waking the workers, the launches around it, and what the card's reads take beyond --gpu-eff.  Fitted to the
+# measured plain decoding with the card's Pascal products (section 12).  Before them it was 233 (section 11): the
+# card's products read at about half its bandwidth, and this fixed cost held the difference.
+LAYER_US = 46.0
 HF_BASE = "https://huggingface.co"
 
 # The files setup.py downloads, at the revisions it pins, with the sizes it checks.
@@ -756,7 +758,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     speed.add_argument("--gpu-gbs", type=float, default=105.4,
                        help="card read bandwidth (GTX 1050: 105.4 GB/s measured, of 112 on paper)")
     speed.add_argument("--gpu-eff", type=float, default=0.85,
-                       help="the share of it the weight kernels reach (an assumption)")
+                       help="the share of it the weight kernels reach (the GTX 1050's Pascal products: 0.84-0.97 "
+                            "on the large matrices, less on the small ones)")
     speed.add_argument("--cpu-gbs", type=float, default=57.0,
                        help="host read bandwidth (E5-2640 v4, 4 x DDR4-2133: 57.0 GB/s measured at 10 threads)")
     speed.add_argument("--cpu-eff", type=float, default=0.7,
