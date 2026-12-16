@@ -53,6 +53,24 @@ const DotKernel* dot_kernel(Type w, Arith a) noexcept;
 const DotX4Kernel* dot_x4_kernel(Type w, Arith a, Isa max_isa) noexcept;
 const DotX4Kernel* dot_x4_kernel(Type w, Arith a) noexcept;
 
+/// Every 4-row kernel the layer has for (w, a), whether or not this CPU can run it (tests, benches): the one dot_x4_kernel() takes
+/// first among those of one level, the others of that level after it.
+int dot_x4_kernels(Type w, Arith a, const DotX4Kernel** out, int cap) noexcept;
+
+/// (2gbVramStrata) Rows unpacked once, at load, into blocks whose values need no table lookups, for the formats whose dot
+/// products spend most of their time fetching grid words: IQ2_XS (106 bytes a block of 256 values, 74 packed) and IQ3_XXS (134,
+/// 98 packed).  unpack_rows() writes `rows` rows of n values of type w at src as unpacked rows at dst, unpacked_row_bytes(w, n)
+/// bytes each; unpacked_kernels() are the products of such a row with an activation row of w's format (one row, and four rows
+/// row_bytes apart), each value the bits dot_kernel(w, a)->fn gives for the packed row.  The Avx2 contract on an AVX2 CPU only:
+/// elsewhere unpacked_row_bytes() is 0, unpack_rows() false and the kernels null.
+size_t unpacked_row_bytes(Type w, int n) noexcept;
+bool unpack_rows(Type w, int n, const void* src, void* dst, int64_t rows) noexcept;
+struct UnpackedKernels {
+    DotFn dot = nullptr;
+    DotX4Fn x4 = nullptr;
+};
+UnpackedKernels unpacked_kernels(Type w, Arith a) noexcept;
+
 /// Every kernel the layer has for (w, a), best first, whether or not this CPU can run it or it is switched off (tests, benches, the
 /// oracle tool).
 int dot_kernels(Type w, Arith a, const DotKernel** out, int cap) noexcept;

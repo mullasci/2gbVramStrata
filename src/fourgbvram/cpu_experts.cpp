@@ -17,12 +17,14 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <shared_mutex>
 #include <utility>
 
 #ifdef __linux__
 #include <cstdio>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/mman.h>
 #endif
 
 namespace strata::fourgbvram {
@@ -257,7 +259,115 @@ int down_rows_per() {
     return per;
 }
 
+// (2gbVramStrata) The unpacked copies of experts' rows (cpu_unpack()), sorted by the packed rows' address.  Written at load,
+// read by every cpu_experts() call.
+struct Unpacked {
+    const void* owner;
+    const uint8_t* src;   // the packed rows
+    size_t src_bytes, src_row;
+    uint8_t* dst;         // their unpacked copy
+    size_t dst_bytes, dst_row;
+    int type;
+};
+std::shared_mutex unpacked_mu;
+std::vector<Unpacked> unpacked_list;
+
+uint8_t* unpacked_alloc(size_t bytes) {
+#ifdef __linux__
+    void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return nullptr;
+    madvise(p, bytes, MADV_HUGEPAGE);   // fewer faults while it is written, fewer TLB misses while it is read
+    return (uint8_t*) p;
+#else
+    return (uint8_t*) std::malloc(bytes);
+#endif
+}
+
+void unpacked_free(uint8_t* p, size_t bytes) {
+#ifdef __linux__
+    munmap(p, bytes);
+#else
+    (void) bytes;
+    std::free(p);
+#endif
+}
+
+// The copy that holds the rows at p, of `type`, or null.  Under unpacked_mu.
+const Unpacked* unpacked_at(const uint8_t* p, int type) {
+    auto it = std::upper_bound(unpacked_list.begin(), unpacked_list.end(), p,
+                               [](const uint8_t* q, const Unpacked& u) { return q < u.src; });
+    if (it == unpacked_list.begin()) return nullptr;
+    --it;
+    return p < it->src + it->src_bytes && it->type == type ? &*it : nullptr;
+}
+
+// The products of a type's unpacked rows (strata::quant::unpacked_kernels()): no dot where it has none.
+Rows rows_unpacked(int type) {
+    Rows r = rows_of(type);
+    const Q::TypeInfo* t = Q::type_info(type);
+    const Q::UnpackedKernels k = t && r.dot ? Q::unpacked_kernels(t->type, r.arith) : Q::UnpackedKernels{};
+    if (!k.dot) return Rows{};
+    r.dot = k.dot;
+    r.x4 = k.x4;
+    r.dots = nullptr;
+    return r;
+}
+
+// Where a run of uses of one expert reads its three matrices, and with which products.
+struct RunMats {
+    const uint8_t *gate, *up, *down;
+    const Rows *tg, *tu, *td;
+    size_t gu_row, u_row, d_row;
+};
+
 }  // namespace
+
+size_t cpu_unpacked_bytes(int type, int n, int64_t rows) {
+    const Q::TypeInfo* t = Q::type_info(type);
+    if (!t || rows <= 0 || !rows_unpacked(type).dot) return 0;
+    return Q::unpacked_row_bytes(t->type, n) * (size_t) rows;
+}
+
+bool cpu_unpack(Workers& workers, const void* owner, const uint8_t* src, int type, int n, int64_t rows) {
+    const size_t bytes = cpu_unpacked_bytes(type, n, rows);
+    if (bytes == 0) return false;
+    {
+        std::shared_lock<std::shared_mutex> l(unpacked_mu);
+        if (unpacked_at(src, type)) return true;
+    }
+    uint8_t* dst = unpacked_alloc(bytes);
+    if (!dst) return false;
+    const Q::Type t = Q::type_info(type)->type;
+    const size_t src_row = Q::row_bytes(type, n), dst_row = bytes / (size_t) rows;
+    constexpr int64_t kRows = 1024;   // rows a task
+    std::atomic<bool> ok{true};
+    workers.run((int) ((rows + kRows - 1) / kRows), [&](int i) {
+        const int64_t r0 = (int64_t) i * kRows, r1 = std::min(rows, r0 + kRows);
+        if (!Q::unpack_rows(t, n, src + (size_t) r0 * src_row, dst + (size_t) r0 * dst_row, r1 - r0)) ok = false;
+    });
+    if (!ok) {
+        unpacked_free(dst, bytes);
+        return false;
+    }
+    std::unique_lock<std::shared_mutex> l(unpacked_mu);
+    const Unpacked u{owner, src, src_row * (size_t) rows, src_row, dst, bytes, dst_row, type};
+    unpacked_list.insert(std::upper_bound(unpacked_list.begin(), unpacked_list.end(), src,
+                                          [](const uint8_t* q, const Unpacked& x) { return q < x.src; }),
+                         u);
+    return true;
+}
+
+void cpu_unpack_forget(const void* owner) {
+    std::unique_lock<std::shared_mutex> l(unpacked_mu);
+    for (auto it = unpacked_list.begin(); it != unpacked_list.end();) {
+        if (it->owner != owner) {
+            ++it;
+            continue;
+        }
+        unpacked_free(it->dst, it->dst_bytes);
+        it = unpacked_list.erase(it);
+    }
+}
 
 CpuDotX4 cpu_dot_x4(int type) {
     const Rows r = rows_of(type);
@@ -577,6 +687,35 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
     if (late)
         std::stable_partition(order.begin(), order.end(), [&](int u) { return !late[by[(size_t) run[(size_t) u]]]; });
 
+    // Each run's matrices: an expert that the call uses once reads the unpacked copy of its rows where there is one
+    // (cpu_unpack()), with the same bits.  Several uses read the GGUF's rows, whose products decode a weight row once for
+    // all of them (Rows::dots).
+    static thread_local std::vector<RunMats> mats;
+    mats.resize((size_t) n_run);
+    Rows tg_un, tu_un, td_un;
+    {
+        std::shared_lock<std::shared_mutex> l(unpacked_mu);
+        const bool any = !unpacked_list.empty();
+        if (any) tg_un = rows_unpacked(gu_type), tu_un = rows_unpacked(u_type), td_un = rows_unpacked(d_type);
+        const auto swap = [&](const uint8_t*& p, const Rows*& t, size_t& row, const Rows& un, int type) {
+            const Unpacked* q = un.dot ? unpacked_at(p, type) : nullptr;
+            if (!q || (size_t) (p - q->src) % q->src_row != 0) return;   // an expert's matrix starts on a row
+            p = q->dst + (size_t) (p - q->src) / q->src_row * q->dst_row;
+            t = &un;
+            row = q->dst_row;
+        };
+        for (int u = 0; u < n_run; ++u) {
+            const CpuExpert& e = experts[by[(size_t) run[(size_t) u]]];
+            RunMats& rm = mats[(size_t) u];
+            rm = {e.gate, e.up, e.down, &tg, &tu, &td, gu_row, u_row, d_row};
+            if (!any || run[(size_t) u + 1] - run[(size_t) u] != 1) continue;
+            swap(rm.gate, rm.tg, rm.gu_row, tg_un, gu_type);
+            swap(rm.up, rm.tu, rm.u_row, tu_un, u_type);
+            swap(rm.down, rm.td, rm.d_row, td_un, d_type);
+        }
+    }
+    const RunMats* matsp = mats.data();
+
     float* hp = h.data();
     const int* byp = by.data();
     const int* runp = run.data();
@@ -688,10 +827,11 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             // uses kUses at a time: where the format has a kernel for several activation rows (Rows::dots), a weight row
             // is decoded once for all of them.  Each product is the bits of its own.
             if (!handled_batched) {
+                const RunMats& rm = matsp[u];
                 for (int r = r0; r < r1;) {
                     const int nr = r + 4 <= r1 ? 4 : 1;
-                    const uint8_t* gate = e.gate + (size_t) r * gu_row;
-                    const uint8_t* up = e.up + (size_t) r * u_row;
+                    const uint8_t* gate = rm.gate + (size_t) r * rm.gu_row;
+                    const uint8_t* up = rm.up + (size_t) r * rm.u_row;
                     for (int i = i0; i < i1;) {
                         const int m = std::min(kUses, i1 - i);
                         float gs[4][kUses], us[4][kUses];
@@ -700,8 +840,8 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                             as[k] = actp + (size_t) experts[byp[i + k]].row * a_bytes;
                             aus[k] = actup + (size_t) experts[byp[i + k]].row * au_step;
                         }
-                        products(tg, n_embd, nr, m, gs, gate, gu_row, as);
-                        products(tu, n_embd, nr, m, us, up, u_row, aus);
+                        products(*rm.tg, n_embd, nr, m, gs, gate, rm.gu_row, as);
+                        products(*rm.tu, n_embd, nr, m, us, up, rm.u_row, aus);
                         for (int k = 0; k < m; ++k, ++i) {
                             const int j = byp[i];
                             for (int q = 0; q < nr; ++q)
@@ -749,7 +889,9 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             }
             while ((rstate = readyp[u].load(std::memory_order_acquire)) == 0) spin_pause();
             const int u0 = runp[u], u1 = runp[u + 1];
-            const uint8_t* down_base = experts[byp[u0]].down;
+            const uint8_t* down_base = matsp[u].down;
+            const Rows& tdu = *matsp[u].td;
+            const size_t drow = matsp[u].d_row;
             for (int i = u0; i < u1;) {
                 const int m = std::min(kUses, u1 - i);
                 if (q4_batched_on() && d_type == (int) Q::Type::Q4_0 && rstate == 2) {
@@ -774,23 +916,23 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                     for (int k = 0; k < m; ++k)
                         std::memcpy(blk + (size_t) byp[i + k] * (size_t) nr, dtmp.data() + (size_t) k * (size_t) nr,
                                     (size_t) nr * sizeof(float));
-                } else if (m == 1 && td.x4) {
+                } else if (m == 1 && tdu.x4) {
                     float* dst = blk + (size_t) byp[i] * (size_t) nr;
                     int r = r0;
-                    for (; r + 4 <= r1; r += 4) td.x4(n_ff, dst + (r - r0), down_base + (size_t) r * d_row, d_row, hqs[0]);
-                    for (; r < r1; ++r) td.dot(n_ff, dst + (r - r0), down_base + (size_t) r * d_row, hqs[0]);
-                } else if (m > 1 && td.dots) {
+                    for (; r + 4 <= r1; r += 4) tdu.x4(n_ff, dst + (r - r0), down_base + (size_t) r * drow, drow, hqs[0]);
+                    for (; r < r1; ++r) tdu.dot(n_ff, dst + (r - r0), down_base + (size_t) r * drow, hqs[0]);
+                } else if (m > 1 && tdu.dots) {
                     float tmp[kUses];
                     for (int r = r0; r < r1; ++r) {
-                        td.dots(n_ff, m, tmp, down_base + (size_t) r * d_row, hqs);
+                        tdu.dots(n_ff, m, tmp, down_base + (size_t) r * drow, hqs);
                         const int dr = r - r0;
                         for (int k = 0; k < m; ++k) blk[(size_t) byp[i + k] * (size_t) nr + dr] = tmp[k];
                     }
                 } else {
                     for (int r = r0; r < r1; ++r) {
-                        const uint8_t* down = down_base + (size_t) r * d_row;
+                        const uint8_t* down = down_base + (size_t) r * drow;
                         const int dr = r - r0;
-                        for (int k = 0; k < m; ++k) td.dot(n_ff, &blk[(size_t) byp[i + k] * (size_t) nr + dr], down, hqs[k]);
+                        for (int k = 0; k < m; ++k) tdu.dot(n_ff, &blk[(size_t) byp[i + k] * (size_t) nr + dr], down, hqs[k]);
                     }
                 }
                 i += m;

@@ -106,6 +106,42 @@ const DotX4Kernel* dot_x4_kernel(Type w, Arith a, Isa max_isa) noexcept {
 
 const DotX4Kernel* dot_x4_kernel(Type w, Arith a) noexcept { return dot_x4_kernel(w, a, best_isa()); }
 
+size_t unpacked_row_bytes(Type w, int n) noexcept {
+#ifdef STRATA_QUANT_X86_TIERS
+    if (isa_ok(Isa::Avx2)) return avx2_unpacked_row_bytes(w, n);
+#endif
+    (void) w, (void) n;
+    return 0;
+}
+
+bool unpack_rows(Type w, int n, const void* src, void* dst, int64_t rows) noexcept {
+#ifdef STRATA_QUANT_X86_TIERS
+    if (isa_ok(Isa::Avx2)) return avx2_unpack_rows(w, n, src, dst, rows);
+#endif
+    (void) w, (void) n, (void) src, (void) dst, (void) rows;
+    return false;
+}
+
+UnpackedKernels unpacked_kernels(Type w, Arith a) noexcept {
+#ifdef STRATA_QUANT_X86_TIERS
+    if (a == Arith::Avx2 && isa_ok(Isa::Avx2)) return avx2_unpacked_kernels(w);
+#endif
+    (void) w, (void) a;
+    return {};
+}
+
+int dot_x4_kernels(Type w, Arith a, const DotX4Kernel** out, int cap) noexcept {
+    int n = 0;
+#ifdef STRATA_QUANT_X86_TIERS
+    const DotX4Table tables[] = {avx512_dot_x4_table(), avx2_dot_x4_table()};
+    for (const DotX4Table& tb : tables)
+        for (int i = 0; i < tb.n; ++i)
+            if (tb.v[i].weight == w && tb.v[i].arith == a && n < cap) out[n++] = &tb.v[i];
+#endif
+    (void) w, (void) a, (void) out, (void) cap;
+    return n;
+}
+
 bool nvfp4_gu_rows(Arith a, const uint8_t* gate, size_t g_row, const uint8_t* up, size_t u_row, int n,
                    const void* const* act, int nt, float* g_out, float* u_out, int r0, int r1) noexcept {
 #ifdef STRATA_QUANT_X86_TIERS

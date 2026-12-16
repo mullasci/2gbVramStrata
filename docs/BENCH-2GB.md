@@ -1,7 +1,7 @@
 # Benchmarks on the GTX 1050: llama.cpp and strata-fourgbvram, Qwen3.6-35B-A3B UD-Q2_K_XL
 
 Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36; section 8 (M1) from 09:23 to 09:41, section 9
-(M2) from 09:59 to 10:54.
+(M2) from 09:59 to 10:54, section 10 (M3's CPU products) from 12:47 to 13:17.
 
 How every number here was taken:
 - **Three runs of every test.** Each run is its own process. The rounds are interleaved (all tests once, then all
@@ -650,6 +650,157 @@ The result:
 
 Both tables are also in `night9/results.md` on the ML350, and the profile in `night9/pb64.nvprof.txt`.
 
+## 10. M3: the CPU's IQ expert products (suite m3-iq)
+
+Measured on 16 December 2026 from 12:47 to 13:17, on the branch `m3-iq-kernels`.
+
+**The question.** With every routed expert on the CPU, the experts take 24–27 ms of each token (section 8).
+- 37 of the 40 layers are IQ2_XS for gate and up (rows of 2,048 values) and IQ3_XXS for down (rows of 512).
+- Layers 34 and 38 have IQ4_XS down. Layer 39 has IQ3_XXS gate and up, and IQ4_XS down. The draft block's are Q2_K and Q3_K.
+- A decode call is one activation row against about nine experts, so ggml's one-row kernels do the work.
+
+Two ways to make them faster were tried, cheapest first: four weight rows a call, then the rows repacked at load.
+
+**What the one-row kernels spend their time on.** `quant_bench`, one thread, rows of the bench's sizes:
+
+| kernel | from DRAM | from L2 | values a second (DRAM) |
+|---|---:|---:|---:|
+| IQ2_XS (74 bytes a block of 256 values) | 2.55 GB/s | 2.68 GB/s | 8.8 G |
+| IQ3_XXS (98 bytes) | 2.12 GB/s | 2.29 GB/s | 5.5 G |
+| IQ4_XS (136 bytes) | 6.44 GB/s | 7.26 GB/s | 12.1 G |
+
+- **Memory does not hold them up.** From L2 they are only 5–13% faster than from DRAM.
+- **IQ2_XS and IQ3_XXS spend most of their work fetching grid words.**
+  - A packed block gives each group of values as an index into a table of words: 8 values a 9-bit index for IQ2_XS, 4 values
+    an 8-bit one for IQ3_XXS.
+  - Each group of 8 values also has a 7-bit index of its signs.
+  - IQ4_XS's values are a 4-bit code each, and one pshufb turns 32 codes into values. It makes 1.4× IQ2_XS's values a second
+    and 2.2× IQ3_XXS's.
+
+**The bench.** `fourgbvram_expert_dot_bench` is new.
+- **The rows:** the model's own experts, here layers 4–7, 984 MiB of IQ2_XS and IQ3_XXS.
+- **The work:** each thread takes experts at random and multiplies all the rows of one by one activation row, as decode does.
+  The threads start together and run 3 s.
+- **A thread's rate:** the packed bytes it multiplied over its own time. The tables give the mean of the threads.
+- **Cycles:** after its run each thread times its clock with a chain of adds, which gives the cycles a block of 256 values took.
+  Alone, the clock read anywhere from 1.75 to 3.38 GHz, so cycles are given at 10 threads only, where it read 2.52–2.59.
+- **Bits:** `--check 16` compares every value of 16 experts' rows with the engine's kernel's, bit for bit.
+
+### Four weight rows a call: no
+
+One run each, 2 s a measurement. The kernels are in commit 26ebaeb8; commit 735874e2 takes them out of the build again.
+
+| kernel | bits | 1 thread GB/s | 10 threads, GB/s a thread | vs one row, 10 threads |
+|---|---|---:|---:|---:|
+| IQ2_XS, one row (ggml's, the engine's) | = | 2.070 | 1.760 | = |
+| IQ2_XS, four rows, grid words by broadcast loads and blends | the same | 2.194 | 1.744 | 0.99× |
+| IQ2_XS, four rows, grid words by gathers | the same | 2.022 | 1.629 | 0.93× |
+| IQ3_XXS, one row (ggml's) | = | 2.152 | 1.682 | = |
+| IQ3_XXS, four rows, broadcast loads and blends | the same | 1.854 | 1.705 | 1.01× |
+| IQ3_XXS, four rows, gathers | the same | 1.992 | 1.578 | 0.94× |
+| IQ4_XS, one row (ggml's), layers 34–39 | = | 6.466 | 4.861 | = |
+| IQ4_XS, four rows (the kernel already in the tree, not used on AVX2) | the same | 6.102 | 4.501 | 0.93× |
+
+- **A four-row kernel shares only the activation row's loads among the rows.** Here they are a small part of the work: each
+  row's grid words are its own.
+- **My guess about the cause was wrong.** I took the kernels to be held up by the core's one shuffle port, where ggml builds
+  each grid vector with vpinsrq and vinserti128. The broadcast versions build it on other ports, and are no faster. Without
+  `perf` (blocked on the box) I could not see what does hold them up.
+
+### Rows unpacked at load: yes
+
+**The change.**
+- **At load, each IQ2_XS and IQ3_XXS expert tensor is unpacked once into a copy** (`strata::quant::unpack_rows()`,
+  `cpu_unpack()`). The CPU's products then read the copy:
+  - IQ2_XS: each value's 2-bit level and its sign bit, in two planes, with the block's scales and d. 106 bytes a block, against
+    74.
+  - IQ3_XXS: a nibble a value, holding its 3-bit level and its sign. 134 bytes, against 98.
+- **A value then needs no table lookup.** A pshufb finds 32 of them at a time, as IQ4_XS's kernel does.
+- **The products are ggml's, bit for bit.**
+  - ggml's kernels sum a block's products in eight int32 lanes: lane j gets values 4j..4j+3 of each sub-block of 32.
+  - Here each value is the same grid byte, each product the same maddubs of it by the same signed q8, each scale the same,
+    in the same lane.
+  - Integer sums are exact, so the lanes are the same, and the float steps after them are the same.
+- **This is not ik_llama.cpp's `_R4` layout.** `_R4` interleaves four rows and sums their products in other lanes, so its sums
+  are not ggml's. Here the gain comes from the lookups, and each row keeps ggml's order.
+- **Which kernels the engine takes:**
+  - IQ2_XS: one row a call. A four-row kernel of the unpacked blocks read 2.0 GB/s a thread at 10 threads, against 3.1 for one
+    row a call: four rows 848 bytes apart, a block at a time, are not a stream the core's prefetchers follow.
+  - IQ3_XXS: four rows a call, 3% faster than one. Its rows are only two blocks long.
+  - An expert that several of a call's rows use keeps the packed rows and ggml's several-rows kernels. Those decode a row once
+    for all of the rows.
+- **When the engine makes the copy** (`Engine::unpack_cpu_experts()`):
+  - every routed expert is on the CPU and read through the mapping, as in the small card's own setting
+  - and the RAM has the copy and 4 GiB more
+  - `STRATA_CPU_UNPACK=0` never makes it, and `=1` makes it whatever the experts' place.
+
+**The bench:** 3 runs, each its own process, 3 s a measurement. GB/s are counted in packed bytes, so every line
+of a format is the same work.
+
+| kernel | 1 thread: runs | mean | spread | 10 threads, a thread: runs | mean | spread | all threads | cycles a block | vs ggml's at 10 threads |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|
+| IQ2_XS, ggml's one row | 2.082 / 1.788 / 2.192 | 2.021 | 20.0% | 1.735 / 1.776 / 1.726 | 1.746 | 2.9% | 17.46 | 109.0 | = |
+| IQ2_XS, unpacked, one row | 4.093 / 4.112 / 3.952 | 4.052 | 3.9% | 3.169 / 3.166 / 3.168 | 3.168 | 0.1% | 31.68 | 60.1 | 1.81× |
+| IQ3_XXS, ggml's one row | 2.086 / 2.122 / 2.138 | 2.115 | 2.5% | 1.649 / 1.654 / 1.683 | 1.662 | 2.0% | 16.62 | 152.6 | = |
+| IQ3_XXS, unpacked, four rows | 4.526 / 4.684 / 4.435 | 4.548 | 5.5% | 3.538 / 3.531 / 3.524 | 3.531 | 0.4% | 35.31 | 71.7 | 2.12× |
+
+- **Every value had the engine kernel's bits:** in each run, 8,192 of IQ2_XS and 32,768 of IQ3_XXS. `cpu_x4_test` checks the
+  same on random blocks with real scales, rows of 256 to 4,096 values.
+- **At 10 threads the copies are read at 45.4 and 48.3 GB/s.** That is 80–85% of what the host reads (56.6 GB/s, section 3), so
+  faster products of these rows would soon be held up by memory.
+- **The copy is 13.2 GiB for this model.**
+  - Unpacking it takes 2.4–2.5 s on the 10 workers, so the engine loads in 2.9–3.1 s instead of 0.5–0.7 s.
+  - The engine's peak RSS goes from 10.7 to 23.9 GiB (`/usr/bin/time`, p1).
+
+### Decode (suite m3-iq)
+
+How it was run:
+- No settings flag, `--max-new 128`.
+- **base:** M2's engine as this branch builds it before its kernels (`iq/bin/strata-fourgbvram.base`).
+- **unpack:** the branch.
+- **unpack-off:** the branch with `STRATA_CPU_UNPACK=0`.
+- Three rounds, interleaved.
+
+| test | decode runs (t/s) | mean | spread | vs base | CPU experts ms/token (each run) | router wait ms/token (each run) | prompt t/s (each run) | guesses right | peak VRAM MiB | answers alike across runs | answer equal to base |
+|---|---|---:|---:|---:|---|---|---|---|---|---|---|
+| p1/base | 26.14 / 25.30 / 26.13 | 25.86 | 3.2% | = | 26.3, 27.5, 26.2 | 7.4, 8.2, 7.5 | 23.4 / 21.9 / 24.0 | 22/26 / 22/26 / 22/26 | 1912, 1912, 1912 | yes | = |
+| p1/unpack | 27.14 / 27.34 / 27.15 | 27.21 | 0.7% | +5.2% | 20.6, 20.4, 20.4 | 10.7, 10.6, 10.8 | 26.8 / 27.2 / 26.7 | 22/26 / 22/26 / 22/26 | 1912, 1912, 1912 | yes | yes |
+| p1/unpack-off | 25.37 / 25.18 / 25.49 | 25.35 | 1.2% | -2.0% | 27.2, 27.4, 27.2 | 7.4, 7.2, 7.3 | 23.2 / 23.1 / 23.3 | 22/26 / 22/26 / 22/26 | 1912, 1912, 1912 | yes | yes |
+| p2/base | 29.86 / 29.81 / 29.67 | 29.78 | 0.6% | = | 24.3, 24.5, 24.4 | 5.0, 4.9, 5.1 | 23.9 / 24.0 / 23.9 | 62/64 / 62/64 / 62/64 | 1912, 1912, 1912 | yes | = |
+| p2/unpack | 31.02 / 30.93 / 30.83 | 30.93 | 0.6% | +3.9% | 18.3, 18.8, 18.1 | 8.9, 8.7, 9.3 | 28.8 / 27.1 / 28.5 | 62/64 / 62/64 / 62/64 | 1912, 1912, 1912 | yes | yes |
+| p2/unpack-off | 29.47 / 29.95 / 29.70 | 29.71 | 1.6% | -0.2% | 24.9, 24.3, 24.4 | 4.8, 5.1, 5.0 | 23.9 / 23.6 / 24.2 | 62/64 / 62/64 / 62/64 | 1912, 1912, 1912 | yes | yes |
+| p3/base | 28.76 / 28.36 / 28.28 | 28.47 | 1.7% | = | 25.0, 25.4, 25.7 | 5.1, 5.0, 4.8 | 23.2 / 22.8 / 23.2 | 59/67 / 59/67 / 59/67 | 1912, 1912, 1912 | yes | = |
+| p3/unpack | 29.78 / 29.50 / 29.49 | 29.59 | 1.0% | +3.9% | 19.0, 19.1, 19.1 | 9.2, 9.5, 9.3 | 27.8 / 26.4 / 27.7 | 59/67 / 59/67 / 59/67 | 1912, 1912, 1912 | yes | yes |
+| p3/unpack-off | 28.62 / 28.66 / 28.43 | 28.57 | 0.8% | +0.4% | 25.4, 25.1, 25.3 | 4.9, 5.0, 5.0 | 23.4 / 23.0 / 23.0 | 59/67 / 59/67 / 59/67 | 1912, 1912, 1912 | yes | yes |
+| plong/base | 25.64 / 25.69 / 25.31 | 25.55 | 1.5% | = | 1.3, 1.3, 1.3 | 0.3, 0.3, 0.3 | 140.0 / 140.3 / 139.8 | 55/69 / 55/69 / 55/69 | 1914, 1914, 1914 | yes | = |
+| plong/unpack | 26.20 / 26.06 / 26.17 | 26.14 | 0.5% | +2.3% | 1.0, 1.0, 1.0 | 0.5, 0.5, 0.6 | 140.1 / 139.9 / 139.8 | 55/69 / 55/69 / 55/69 | 1914, 1914, 1914 | yes | yes |
+
+The result:
+- **The CPU's experts take 23–25% less time a token, and decode is 3.9–5.2% faster** on p1–p3, and 2.3% faster after the long
+  prompt.
+- **Every answer is base's, token for token, and so are the guesses.** With `STRATA_CPU_UNPACK=0` the branch decodes as base,
+  within 2%.
+- **The CPU now waits for the card.**
+  - Router wait is the CPU's wait for the card to route the next layer. It goes from 5.0–7.7 to 9.0–10.7 ms a token.
+  - That is most of what the experts gained: a token takes 1.3–1.9 ms less, where the experts take 6.0–6.3 ms less.
+  - What holds decode up now is the card's side of each layer and the fixed part of each layer's round trip (section 3), not the
+    CPU's products.
+- **Short prompts read 16–18% faster** (23.1–23.9 to 26.9–28.1 tok/s): their experts are computed on the CPU too. The long
+  prompt reads at 140 tok/s either way: its products are the card's.
+- **M3's target is not reached by the products alone.** The target is +20% decode over the best of section 6. The rest has to
+  come from the round trip and the card's side.
+
+What it leaves:
+- **Whether the copy is worth its RAM is your call.** It is 13.2 GiB beside the 12.6 GB model file, on a box with 64 GB, and it
+  is on by default where every expert is on the CPU. `STRATA_CPU_UNPACK=0` turns it off.
+- **Only measured on Broadwell.** The unpacked kernels are AVX2. A CPU with AVX-512 takes them too, untested. The packed AVX2
+  kernels stay as they were.
+- **Other formats are untested.** IQ2_XXS, IQ2_S and IQ3_S have grids too, and could be unpacked the same way. This model has none
+  of them on the CPU.
+
+Every run is in `results/bench.db` (suite `m3-iq`), the bench's output in `m3iq/bench-r1.txt` to `bench-r3.txt`, and the table
+above came from `bench/m3iq_table.py`.
+
 ## The data
 
 On the ML350, under `~/2gbvram/`:
@@ -659,9 +810,10 @@ On the ML350, under `~/2gbvram/`:
 | Every run, one row each | `results/bench.db` (SQLite, table `runs`), `results/runs.jsonl`, `results/runs.csv` |
 | Means and spreads | `results/summary.csv` |
 | Each run's own output | `results/raw/<suite>-<test>-r<run>-<args hash>.{json,out,err,vram}`: llama-bench's JSON or the engine's answer and stderr, and the 50 ms VRAM samples |
-| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py` and `m2_check.py` (sections 8 and 9), and the drivers `night.sh` to `night9.sh` and `m2x.sh` to `m2x4.sh` (section 9's exploration) |
+| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py` and `m2_check.py` (sections 8 and 9), and the drivers `night.sh` to `night9.sh` and `m2x.sh` to `m2x4.sh` (section 9's exploration); `m3iq.sh`, `m3bench.sh` and `m3iq_table.py` (section 10) |
 | Logs and each driver's tables | `night/` to `night9/` and `m2x/` to `m2x4/`: `log.txt`, and `results.md` for the first four, `night8/` (section 8, both suites) and `night9/` (section 9, with the `nvprof` profile). `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
 | The first flash attention attempt | `fa-ub512/` (and suite `fa-ub512` in the database) |
+| Section 10 | `m3iq/`: `log.txt` and the bench's three runs `bench-r1.txt` to `bench-r3.txt`.  The branch's clone and build are in `iq/` (`iq/build-mmq/`), with `iq/bin/strata-fourgbvram.base` (base) and `iq/bin/strata-fourgbvram.unpack` (unpack) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final), and `bin/strata-fourgbvram.m2` (M2 with MMQ, also in `2gbVramStrata/build-sm61-mmq/`) and `bin/strata-fourgbvram.m2-own` (M2 with Strata's own products, also in `2gbVramStrata/build-sm61/`) |
 
 The `runs` table has these columns:

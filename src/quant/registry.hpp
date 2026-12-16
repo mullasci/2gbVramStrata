@@ -38,6 +38,10 @@ DotTable avx512vbmi_dot_table() noexcept;   // x86/dot_avx512vbmi.cpp (Arith::Av
 DotTable avxvnni_dot_table() noexcept;   // x86/dot_avxvnni.cpp  (Arith::Avx2 bits with AVX-VNNI, Isa::AvxVnni), with STRATA_QUANT_AVXVNNI
 DotRowsFn avx2_dot_rows(Type w) noexcept;   // x86/dot_avx2.cpp: dot_rows_kernel() of the Avx2 contract, or nullptr
 DotX4Table avx512_dot_x4_table() noexcept; // x86/dot_avx512.cpp (4-row shared-activation VPDPBUSD/VPDPWSSD kernels)
+// x86/dot_avx2.cpp (iq_repack_avx2.inc): the unpacked rows of IQ2_XS and IQ3_XXS, their bytes and their Avx2 products
+size_t avx2_unpacked_row_bytes(Type w, int n) noexcept;
+bool avx2_unpack_rows(Type w, int n, const void* src, void* dst, int64_t rows) noexcept;
+UnpackedKernels avx2_unpacked_kernels(Type w) noexcept;
 bool avx2_nvfp4_gu_rows(const uint8_t* gate, size_t g_row, const uint8_t* up, size_t u_row, int n,
                         const void* const* act, int nt, float* g_out, float* u_out, int r0, int r1) noexcept;
 bool avx2_nvfp4_down_rows(const uint8_t* down, size_t d_row, int n,
