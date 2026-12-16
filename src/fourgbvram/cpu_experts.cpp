@@ -9,7 +9,9 @@
 #include "spin.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -33,7 +35,76 @@ constexpr int kRowsStep = 4;   // a gate and up task's rows are a multiple of th
 constexpr int kRowsPerDownTask = 16;
 constexpr int kMaxDownRows = 256;
 constexpr int kRowsOnCaller = 4;   // up to this many rows' activations are quantized by the caller's thread
-constexpr int kSpinsBeforeSleep = 20000;   // about a millisecond of pause instructions
+// An idle thread's spin before it sleeps, by the clock: STRATA_SPIN_US microseconds, 1,000 by default.  A count of
+// pause instructions is no time: PAUSE takes about 140 cycles on Skylake and later and about 10 on Broadwell, where
+// the 20,000 that were "about a millisecond" lasted about 80 us on a Xeon E5-2640 v4.  That is less than the card's
+// part of a layer in a decode step (about 0.4 ms on a GTX 1050), so the workers slept at every layer and each layer
+// woke them again.
+std::chrono::microseconds idle_spin() {
+    static const std::chrono::microseconds us = [] {
+        const char* v = std::getenv("STRATA_SPIN_US");
+        return std::chrono::microseconds(v ? std::clamp(std::atoi(v), 0, 100000) : 1000);
+    }();
+    return us;
+}
+
+// STRATA_CPU_PROF=1: where cpu_experts()' time goes, summed over the run and printed when the process ends.  The
+// task times are the workers' own: thread-time, against the call's wall time times the threads.
+struct CpuProf {
+    std::atomic<int64_t> calls{0}, experts{0}, runs{0}, rows{0}, threads{0};
+    std::atomic<int64_t> wall_ns{0}, quant_ns{0}, run_ns{0}, gu_ns{0}, down_ns{0}, wait_ns{0}, sum_ns{0};
+    std::atomic<int64_t> gu_bytes{0}, down_bytes{0};
+    ~CpuProf() {
+        const double c = (double) calls.load();
+        if (c == 0) return;
+        const double t = (double) threads.load() / c, run = (double) run_ns.load();
+        const double gu = (double) gu_ns.load(), dn = (double) down_ns.load(), wt = (double) wait_ns.load(),
+                     sm = (double) sum_ns.load();
+        std::fprintf(stderr,
+                     "strata-fourgbvram: STRATA_CPU_PROF: %.0f calls; a call: %.1f experts of %.1f rows, %.1f distinct; "
+                     "%.1f us wall, %.1f us quantizing on the caller, %.1f us in the workers' run (%.0f threads); "
+                     "thread-time a call: gate/up %.1f us, down %.1f us, waiting for gate/up %.1f us, sums %.1f us, "
+                     "idle %.1f us; gate/up %.2f GB/s a thread, down %.2f GB/s a thread\n",
+                     c, experts.load() / c, rows.load() / c, runs.load() / c, wall_ns.load() / c / 1e3,
+                     quant_ns.load() / c / 1e3, run / c / 1e3, t, gu / c / 1e3, dn / c / 1e3, wt / c / 1e3, sm / c / 1e3,
+                     (run * t - gu - dn - wt - sm) / c / 1e3, gu > 0 ? gu_bytes.load() / gu : 0.0,
+                     dn > 0 ? down_bytes.load() / dn : 0.0);
+    }
+};
+
+bool cpu_prof_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_CPU_PROF");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
+CpuProf& cpu_prof() {
+    static CpuProf p;
+    return p;
+}
+
+inline int64_t ns_now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+class IdleSpin {
+public:
+    void reset() { n_ = 0; }
+    /// Pauses once and returns true, or returns false once the thread has spun idle_spin() since reset().
+    bool more() {
+        if (n_++ == 0) since_ = std::chrono::steady_clock::now();
+        else if ((n_ & 63) == 0 && std::chrono::steady_clock::now() - since_ >= idle_spin()) return false;
+        spin_pause();
+        return true;
+    }
+
+private:
+    uint32_t n_ = 0;
+    std::chrono::steady_clock::time_point since_;
+};
 
 struct alignas(32) Chunk32 {
     uint8_t b[32];
@@ -300,7 +371,7 @@ bool Workers::drain(Batch& b) {
 // their time slices, every batch.
 void Workers::loop(int i) {
     std::atomic<int>& busy = busy_[(size_t) i].on;
-    int idle = 0;
+    IdleSpin spin;
     uint32_t seen = posted_.load() - 1;   // the count at which this worker last found nothing to do
     while (!quit_.load(std::memory_order_relaxed)) {
         const uint32_t now = posted_.load(std::memory_order_acquire);
@@ -314,20 +385,17 @@ void Workers::loop(int i) {
                 busy.store(0, std::memory_order_release);
             }
             if (ran) {
-                idle = 0;
+                spin.reset();
                 continue;
             }
             seen = now;
         }
-        if (++idle < kSpinsBeforeSleep) {
-            spin_pause();
-            continue;
-        }
+        if (spin.more()) continue;
         // run() counts posted_ up before it reads sleepers_, and wait() returns at once when posted_ has moved
         sleepers_.fetch_add(1);
         if (!quit_.load()) posted_.wait(seen);
         sleepers_.fetch_sub(1);
-        idle = 0;
+        spin.reset();
     }
 }
 
@@ -367,7 +435,7 @@ Aside::~Aside() {
 // few hundred microseconds after the last while a model answers.
 void Aside::loop() {
     uint32_t seen = 0;
-    int idle = 0;
+    IdleSpin spin;
     while (true) {
         const uint32_t now = posted_.load(std::memory_order_acquire);
         if (quit_.load(std::memory_order_relaxed)) return;
@@ -379,18 +447,15 @@ void Aside::loop() {
                 failed_ = std::current_exception();
             }
             done_.store(now, std::memory_order_release);
-            idle = 0;
+            spin.reset();
             continue;
         }
-        if (++idle < kSpinsBeforeSleep) {
-            spin_pause();
-            continue;
-        }
+        if (spin.more()) continue;
         // start() counts posted_ up before it reads sleeping_, and wait() returns at once when posted_ has moved
         sleeping_.store(true);
         posted_.wait(seen);
         sleeping_.store(false);
-        idle = 0;
+        spin.reset();
     }
 }
 
@@ -457,6 +522,8 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                  int n_embd, int n_ff, const float* x, float limit, bool gelu, float* out,
                  const std::function<void()>* meanwhile, const uint8_t* late, const std::function<void(int)>* wait,
                  float situ_beta, float situ_lb, const PreQuantAct* prequant) {
+    const bool prof = cpu_prof_on();
+    const int64_t t_in = prof ? ns_now() : 0;
     const Rows tg = rows_of(gu_type), tu = rows_of(u_type), td = rows_of(d_type);
     const size_t gu_row = Q::row_bytes(gu_type, n_embd);
     const size_t u_row = Q::row_bytes(u_type, n_embd);
@@ -486,7 +553,9 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
         // a round of the workers, more than the rows.  Many rows on one thread kept the others waiting.
         uint8_t* mut_act = act.data();
         uint8_t* mut_actu = own_act ? act_u.data() : mut_act;
+        const int64_t tq = prof ? ns_now() : 0;
         quantize_act_rows(workers, rows, tg.act, tu.act, own_act, n_embd, a_bytes, au_bytes, x, mut_act, mut_actu);
+        if (prof) cpu_prof().quant_ns += ns_now() - tq;
         actp = mut_act;
         actup = mut_actu;
     }
@@ -566,9 +635,11 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
         try_down_prep = true;
     }
     const int first = meanwhile ? 1 : 0;   // task 0, so it is taken at once
+    const int64_t t_run = prof ? ns_now() : 0;
     workers.run(first + gu_total + d_tasks, [&](int t) {
         if (t < first) return (*meanwhile)();
         t -= first;
+        const int64_t t_task = prof ? ns_now() : 0;
         if (t < gu_total) {
             const int u = orderp[t / gu_tasks], i0 = runp[u], i1 = runp[u + 1];
             if (late && late[byp[i0]]) (*wait)(byp[i0]);
@@ -655,6 +726,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                 }
                 readyp[u].store(down_ok ? 2 : 1, std::memory_order_release);
             }
+            if (prof) cpu_prof().gu_ns += ns_now() - t_task;
             return;
         }
 
@@ -666,9 +738,15 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
         block.resize((size_t) n * (size_t) nr);
         dtmp.resize((size_t) kUses * (size_t) nr);
         float* blk = block.data();
+        int64_t waited = 0;
         for (int ou = 0; ou < n_run; ++ou) {
             const int u = orderp[ou];
             uint8_t rstate;
+            if (prof && readyp[u].load(std::memory_order_acquire) == 0) {
+                const int64_t tw = ns_now();
+                while ((rstate = readyp[u].load(std::memory_order_acquire)) == 0) spin_pause();
+                waited += ns_now() - tw;
+            }
             while ((rstate = readyp[u].load(std::memory_order_acquire)) == 0) spin_pause();
             const int u0 = runp[u], u1 = runp[u + 1];
             const uint8_t* down_base = experts[byp[u0]].down;
@@ -719,6 +797,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             }
         }
         // a token's sum in the order its experts were given: the order it has in a call of its own
+        const int64_t t_sum = prof ? ns_now() : 0;
         int j0 = 0;
         for (int row = 0; row < rows; ++row) {
             int j1 = j0;
@@ -733,7 +812,26 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             for (int dr = 0; dr < nr; ++dr) dst[dr] = acc[dr];
             j0 = j1;
         }
+        if (prof) {
+            const int64_t t_end = ns_now();
+            cpu_prof().sum_ns += t_end - t_sum;
+            cpu_prof().wait_ns += waited;
+            cpu_prof().down_ns += t_sum - t_task - waited;
+        }
     });
+    if (prof) {
+        CpuProf& c = cpu_prof();
+        const int64_t t_out = ns_now();
+        c.run_ns += t_out - t_run;
+        c.wall_ns += t_out - t_in;
+        ++c.calls;
+        c.experts += n;
+        c.runs += n_run;
+        c.rows += rows;
+        c.threads += threads;
+        c.gu_bytes += (int64_t) n_run * n_ff * (int64_t) (gu_row + u_row);
+        c.down_bytes += (int64_t) n_run * n_embd * (int64_t) d_row;
+    }
 }
 
 }  // namespace strata::fourgbvram
