@@ -1,0 +1,517 @@
+# Benchmarks on the GTX 1050: llama.cpp and strata-fourgbvram, Qwen3.6-35B-A3B UD-Q2_K_XL
+
+Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36.
+
+How every number here was taken:
+- **Three runs of every test.** Each run is its own process. The rounds are interleaved (all tests once, then all
+  again), so a slow moment of the machine shows up as one odd run, not as one odd test. Every table shows each run,
+  then the mean and the spread, which is (max − min) / mean.
+- **One thing at a time.** The suites ran one after another from one driver script per group, with nothing else on
+  the card or the CPU. The only other load was the model download over the powerline link, about 1.2 MB/s.
+- **Peak VRAM.** The card's whole use, sampled every 50 ms with `nvidia-smi`, less its use just before the run.
+- **Tokens/s.**
+  - llama.cpp: `llama-bench`, one measured repetition after its warm-up.
+  - strata-fourgbvram: the rate the engine prints. Greedy decoding, real chat prompts of 19–23 tokens (p1–p3), or a
+    2,541-token prompt (plong: the fork's README with "Summarize the following document in three sentences.").
+
+## Summary
+
+1. **Both runtimes fit.**
+   - **llama.cpp** has to use a micro-batch of 128, `-ub 128`. Its default of 512 fails on this card with "failed to
+     create context", in every prompt test and in decode at depth 4096.
+   - **strata-fourgbvram** fits with five flags. Its defaults fill the card and stop.
+   - **Peaks:** llama.cpp 1600–1802 MiB over idle. The engine 1788 MiB, or 1678 MiB with every expert on the
+     CPU.
+2. **Decode: the engine with MTP is 1.8–2.1× llama.cpp.**
+   - The engine with the MTP draft and every routed expert on the CPU: 25.6 / 29.8 / 28.4 tok/s. That is the best
+     setting found (section 6).
+   - The engine with its default expert cache: 23.0–26.6 tok/s with the draft, 16.1–16.4 without it.
+   - llama.cpp: 14.4 tok/s with flash attention, at 10 threads.
+3. **Prompts: llama.cpp is about 3× the engine.**
+   - llama.cpp: 74–83 tok/s. The engine: 21–28 tok/s.
+   - A 2,541-token prompt takes the engine about 91 s. At its pp2048 rate, llama.cpp would read it in about 33 s
+     (an estimate).
+   - This is the engine's biggest gap on this card.
+4. **MTP is lossless. The draft is accepted 85–97% of the time on the short prompts at window 2, and 71–74% on the
+   long one.** With every expert on the CPU, the answers with and without
+   the draft are the same tokens, all of them, on all three prompts. That holds with the split frozen
+   (`--reproducible`) and without it.
+5. **Flash attention on Pascal works and helps decode at depth.**
+   - llama.cpp's kernel passes all 145 `FLASH_ATTN_EXT` cases of `test-backend-ops` with heads of 256.
+   - It decodes 23% faster at depth 4096 (14.36 against 11.70 tok/s) with 90 MiB less VRAM.
+   - Prompt rates are the same within 2%.
+   - My earlier note, that flash attention would buy mostly VRAM and not speed on the 1050, was inferred from
+     documentation. For decode at depth it was wrong.
+6. **Threads: the CPU path is not limited by memory bandwidth.** At every thread count from 2 to 18, decode reads
+   the experts at a small share of what the host can read at the same thread count:
+   - llama.cpp: 8–10% (2.4–4.9 GB/s).
+   - The engine: 16–22% (3.9–11.7 GB/s, an upper bound).
+
+   What limits decode instead:
+   - **A part of each token that threads do not shrink:** about 58 of llama.cpp's 72 ms at 10 threads, and about 14
+     ms of the engine's CPU expert time.
+   - **The expert kernels' arithmetic:** about 2.1–2.4 GB/s of quantized weights per thread, where one thread can
+     read 13 GB/s.
+
+   15 and 18 threads add 0–8% for llama.cpp and 1–3% for the engine. Section 3 has the details.
+7. **The reserve floor change does not pay.**
+   - Lowering the engine's VRAM reserve from 256 to 128, 96 or 64 MiB fits 240, 273 or 305 experts on the card
+     instead of 111.
+   - Every prompt then decodes 6–14% slower, in every run.
+   - The change is safe: no run failed, with peaks up to 1974 MiB over idle. But the room it frees is worth nothing
+     as more experts.
+8. **The expert cache on the card slows decode with the draft, and turning it off is the best setting found.**
+   With every routed expert on the CPU (`--no-gpu-experts`), the MTP draft:
+   - decodes 12–19% faster than with 111 experts cached
+   - uses 110 MiB less VRAM
+   - gives exactly the no-draft answers, token for token, without `--reproducible`
+   - gains 71–98% over no draft in the same setting
+
+   Without the draft, the cache does help a little: +7–8% with 212 experts.
+
+## Setup
+
+| | |
+|---|---|
+| Machine | HPE ML350 Gen9, one Xeon E5-2640 v4 (10 cores, 20 threads, AVX2), 64 GB DDR4-2133 on 4 channels, governor `schedutil` |
+| Card | GTX 1050 2 GB (Pascal, `sm_61`), 1992 MiB visible to CUDA, headless; driver 580, CUDA 12.4 |
+| Model | `Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf` (unsloth, Qwen3.6-35B-A3B-MTP-GGUF), 12.6 GB, SHA-256 checked |
+| llama.cpp | 3cf0325, built for `sm_61`. Every run: `llama-bench -m MODEL -ngl 99 -ot exps=CPU -r 1 -o json -ub 128 -t T -fa on/off`, plus `-p N -n 0` for prompts and `-p 0 -n N [-d DEPTH]` for decode |
+| strata-fourgbvram | this fork, `planner-2gb` at 61bd7ef7 (M0: upstream's engine built for `sm_61`), built 15 December 22:02. Every run: `--threads T --max-context 4096 --prompt-batch 16 --stage-mib 32 --kv q8_0` plus `--window 2` (the MTP draft) or `--no-draft --window 1`. Sections 4 and 6 add `--no-gpu-experts`, and `--reproducible` where named |
+| Reserve suite | the same engine with `reserve_floor_mib()`: the least reserve is 64 MiB on a card under 3 GiB. Dropped after these runs, never committed; its binary is kept as `bin/strata-fourgbvram.reserve-floor` |
+
+What the engine's five flags do on this card:
+- **With its defaults it fills the card.** The window, the most tokens that go through the model at once, is 4 when
+  every guess keeps its own copy of the recurrent state. For Qwen3.6 that is about 450 MiB. The first run failed with
+  "no VRAM for a prompt's buffers (26 MiB more)".
+- **`--window 2`** keeps two copies.
+- **`--max-context 4096 --kv q8_0`** makes the KV cache 48 MiB on the card.
+- **`--prompt-batch 16 --stage-mib 32`** keep the prompt and staging buffers small. A prompt batch of 64 also fits,
+  but it leaves room for 30 experts instead of 111 and decodes slower (section 2).
+- **Where the VRAM goes**, from the engine's own dump with the MTP draft (`STRATA_VRAM_DUMP=1`):
+  - 1368 MiB: dense weights, output head and MTP block, all of them on the card.
+  - 48 MiB: the KV cache.
+  - 109 MiB: 111 routed experts.
+  - About 4 MiB: scratch.
+  - 255 MiB free: the reserve.
+
+## 1. Flash attention in llama.cpp, off against on
+
+Micro-batch 128 and 10 threads. Before the runs, `test-backend-ops -o FLASH_ATTN_EXT` checked the CUDA kernel against
+the CPU for heads of 256: 145 of 145 cases passed (131 with F16 K, 10 with q8_0 and 4 with q4_0), none failed, and none
+were unsupported.
+
+| test | FA | runs (t/s) | mean | spread | peak VRAM MiB | on vs off |
+|---|---|---|---:|---:|---|---:|
+| pp512 | off | 82.81 / 82.61 / 82.71 | 82.71 | 0.2% | 1634, 1634, 1634 |  |
+| pp512 | on | 82.49 / 82.49 / 82.78 | 82.59 | 0.3% | 1634, 1634, 1634 | -0.2% |
+| pp2048 | off | 78.86 / 78.57 / 78.76 | 78.73 | 0.4% | 1666, 1666, 1666 |  |
+| pp2048 | on | 78.35 / 78.33 / 78.28 | 78.32 | 0.1% | 1664, 1664, 1664 | -0.5% |
+| pp8192 | off | 74.51 / 74.72 / 74.96 | 74.73 | 0.6% | 1796, 1796, 1796 |  |
+| pp8192 | on | 73.31 / 73.05 / 73.59 | 73.32 | 0.7% | 1788, 1788, 1788 | -1.9% |
+| tg32@d0 | off | 13.69 / 12.81 / 13.70 | 13.40 | 6.6% | 1600, 1600, 1600 |  |
+| tg32@d0 | on | 14.60 / 14.89 / 13.74 | 14.41 | 8.0% | 1600, 1600, 1600 | +7.5% |
+| tg32@d4096 | off | 11.78 / 11.78 / 11.54 | 11.70 | 2.0% | 1802, 1802, 1802 |  |
+| tg32@d4096 | on | 14.18 / 14.58 / 14.31 | 14.36 | 2.8% | 1712, 1712, 1712 | +22.7% |
+
+The result:
+- **Prompts:** the same within 2%. Flash attention is slightly slower at pp8192 (−1.9%), which is past the noise.
+- **Decode at depth 4096:** +22.7%, with less VRAM (1712 against 1802 MiB).
+- **Decode at depth 0:** +7.5%, but the runs spread 6.6–8%, so that difference is within the noise.
+
+The threads suite therefore ran with flash attention on.
+
+### The first attempt: llama.cpp's default micro-batch of 512
+
+These runs are kept as suite `fa-ub512`. Every prompt test and decode at depth 4096 failed to create a context. At a
+micro-batch of 512, the output buffer for the 248,320-token vocabulary alone is about 485 MiB.
+
+| test | runs | exits | first error |
+|---|---:|---|---|
+| pp512 | 6 | 1, 1, 1, 1, 1, 1 | no result; llama-bench: error: failed to create context |
+| pp2048 | 6 | 1, 1, 1, 1, 1, 1 | no result; llama-bench: error: failed to create context |
+| pp8192 | 6 | 1, 1, 1, 1, 1, 1 | no result; llama-bench: error: failed to create context |
+| tg32@d0 | 6 | 0, 0, 0, 0, 0, 0 |  |
+| tg32@d4096 | 6 | 1, 1, 1, 1, 1, 1 | no result; llama-bench: error: failed to create context |
+
+## 2. strata-fourgbvram, the baseline (suite m1)
+
+10 threads, 128 new tokens; the long prompt 64.
+
+| test | decode runs (t/s) | mean | spread | prompt t/s (each run) | guesses right | experts in VRAM | expert use from VRAM | peak VRAM MiB | answers alike |
+|---|---|---:|---:|---|---|---:|---|---|---|
+| p1/draft-w2 | 23.11 / 23.08 / 22.91 | 23.03 | 0.9% | 21.8 / 23.0 / 22.6 | 23/27, 23/27, 23/27 | 111, 111, 111 | 9.6%, 9.6%, 9.6% | 1788, 1788, 1788 | yes |
+| p1/no-draft | 16.03 / 16.23 / 15.99 | 16.08 | 1.5% | 22.8 / 22.4 / 22.6 | -, -, - | 212, 212, 212 | 14.4%, 14.4%, 14.4% | 1738, 1738, 1738 | yes |
+| p2/draft-w2 | 26.55 / 26.60 / 26.66 | 26.60 | 0.4% | 23.1 / 23.5 / 23.2 | 62/64, 62/64, 62/64 | 111, 111, 111 | 10.6%, 10.6%, 10.6% | 1788, 1788, 1788 | yes |
+| p2/no-draft | 16.06 / 16.10 / 16.05 | 16.07 | 0.3% | 23.0 / 23.0 / 22.5 | -, -, - | 212, 212, 212 | 16.2%, 16.2%, 16.2% | 1738, 1738, 1738 | yes |
+| p3/draft-w2 | 23.82 / 23.89 / 23.78 | 23.83 | 0.5% | 21.7 / 21.7 / 21.7 | 58/66, 58/66, 58/65 | 111, 111, 111 | 14.5%, 14.5%, 14.4% | 1788, 1788, 1788 | yes |
+| p3/no-draft | 16.60 / 16.26 / 16.30 | 16.39 | 2.1% | 21.2 / 21.9 / 22.1 | -, -, - | 212, 212, 212 | 20.5%, 20.5%, 20.5% | 1738, 1738, 1738 | yes |
+| plong/draft-w2-pb16 | 22.07 / 21.99 / 22.10 | 22.05 | 0.5% | 27.8 / 27.8 / 27.7 | 26/35, 26/35, 26/35 | 111, 111, 111 | 1.4%, 1.4%, 1.4% | 1788, 1788, 1788 | yes |
+| plong/draft-w2-pb64 | 18.37 / 18.43 / 18.77 | 18.52 | 2.2% | 25.1 / 25.2 / 25.2 | 24/32, 24/32, 25/33 | 30, 30, 30 | 45.9%, 45.9%, 45.8% | 1810, 1810, 1810 | yes |
+
+Notes:
+- **"Expert use from VRAM"** counts every expert the engine ran, prompt tokens included. So for plong it mostly
+  describes the prompt: at a prompt batch of 64 the engine streams experts to the card through its staging buffer,
+  and at 16 it does not.
+- **The experts cached** are those the engine keeps on the card after loading. The draft takes room, so there are
+  111 with the draft and 212 without it.
+- **Every configuration gave the same answer in all three runs.**
+
+### Draft against no draft: the answers
+
+- p1: the first 13 of 48 tokens agree
+- p2: the first 17 of 128 tokens agree
+- p3: the first 92 of 128 tokens agree
+
+The two configurations hold different experts on the card (111 against 212). Where the card and the CPU compute the
+same expert, the sums differ in the last bits, and at a near-tie greedy decoding then picks another token. The
+engine's own documentation says answers match with and without guesses only when every expert is on the CPU. Section
+4 tests exactly that. All six answers read as correct. For example, p1 with the draft: "Sunlight reaches Earth's
+atmosphere and is scattered in all directions by all the gases and particles in the air. Blue light is scattered more
+than other colors because it travels as shorter, smaller waves…"; without the draft, the same answer without "all
+the".
+
+### Against llama.cpp
+
+Both at 10 threads.
+
+| | strata-fourgbvram, MTP draft, every expert on the CPU (section 6) | strata-fourgbvram, MTP draft, expert cache | strata-fourgbvram, no draft, expert cache | llama.cpp, flash attention on |
+|---|---:|---:|---:|---:|
+| Decode tok/s | 25.59 / 29.80 / 28.39 (p1 / p2 / p3) | 23.03 / 26.60 / 23.83 | 16.08 / 16.07 / 16.39 | 14.41 (tg32@d0), 13.96 (tg64@d0), 14.36 (tg32@d4096) |
+| Against llama.cpp at 14.41 | +78% / +107% / +97% | +60% / +85% / +65% | +12% / +12% / +14% | = |
+| Prompt tok/s | 23.0–24.7 (19–23 tokens), 26.3–26.6 (2,541 tokens) | 21.7–23.5, 27.6–27.8 | 21.2–23.0 | 82.6 (pp512), 78.3 (pp2048), 73.3 (pp8192) |
+| Peak VRAM over idle, MiB | 1678 | 1788 | 1738 | 1600 (d0), 1712 (d4096), 1634–1788 (prompts) |
+
+The two are not measured identically:
+- `llama-bench` decodes from synthetic tokens at a set depth.
+- The engine decodes a real answer after a 19–23-token prompt, so its decode is closest to tg@d0.
+- `llama-bench` measures no speculative decoding, so in this comparison the draft's gain is the engine's alone.
+
+## 3. Threads: does the CPU path run out of memory bandwidth?
+
+The question: once the CPU does real work, is reading the experts from RAM still the limit? If decode were
+memory-bound, more threads would add nothing, and the rate at which a decode reads the experts would be close to what
+the host can read.
+
+How to read the tables:
+- **llama.cpp's implied read rate** is tok/s × 312.6 MiB. That is the routed experts' bytes per token for this model
+  (10,002 MiB of experts, 8 of 256 used in each of 40 layers), and llama.cpp keeps all of them on the CPU.
+- **The engine's implied read rate** is (1 − its share from VRAM) × 312.6 MiB / its CPU experts' time per token. The
+  engine counts that time over every token it runs, drafted ones included, and a verify batch's tokens share some
+  experts. So this rate is an upper bound.
+- **Both are estimates, and say so.** The reads were not counted.
+- **Thread counts:** 10, 15 and 18 threads are the ones you asked for. 2, 4, 6 and 8 (suite threads-low) were added,
+  because all of 10, 15 and 18 fill the 10 cores and so cannot separate a memory limit from a core limit; fewer
+  threads can.
+
+### llama.cpp
+
+| test | threads | runs (t/s) | mean | spread | vs 10 threads | implied host read GB/s (estimate) |
+|---|---:|---|---:|---:|---:|---:|
+| pp512 | 10 | 82.53 / 82.61 / 83.00 | 82.71 | 0.6% | = |  |
+| pp512 | 15 | 82.60 / 81.29 / 82.29 | 82.06 | 1.6% | -0.8% |  |
+| pp512 | 18 | 82.46 / 82.09 / 82.25 | 82.27 | 0.4% | -0.5% |  |
+| tg64@d0 | 2 | 7.40 / 7.90 / 7.06 | 7.45 | 11.2% | -46.6% | 2.4 |
+| tg64@d0 | 4 | 9.69 / 10.20 / 9.42 | 9.77 | 8.0% | -30.0% | 3.2 |
+| tg64@d0 | 6 | 11.86 / 11.70 / 12.50 | 12.02 | 6.6% | -13.9% | 3.9 |
+| tg64@d0 | 8 | 12.61 / 13.76 / 12.89 | 13.09 | 8.8% | -6.2% | 4.3 |
+| tg64@d0 | 10 | 13.51 / 13.94 / 14.42 | 13.96 | 6.6% | = | 4.6 |
+| tg64@d0 | 15 | 13.89 / 13.89 / 13.88 | 13.89 | 0.1% | -0.5% | 4.6 |
+| tg64@d0 | 18 | 15.08 / 15.04 / 14.99 | 15.04 | 0.6% | +7.8% | 4.9 |
+| tg64@d4096 | 10 | 14.33 / 13.98 / 13.43 | 13.91 | 6.5% | = | 4.6 |
+| tg64@d4096 | 15 | 14.65 / 13.12 / 13.13 | 13.63 | 11.2% | -2.0% | 4.5 |
+| tg64@d4096 | 18 | 15.66 / 15.03 / 14.49 | 15.06 | 7.8% | +8.2% | 4.9 |
+
+### strata-fourgbvram (MTP draft, window 2)
+
+| test | threads | decode runs (t/s) | mean | spread | vs 10 threads | CPU experts ms/token (each run) | implied host read GB/s (estimate) |
+|---|---:|---|---:|---:|---:|---|---:|
+| p1/draft-w2 | 2 | 10.43 / 11.24 / 11.64 | 11.10 | 10.9% | -51.2% | 79.8, 74.8, 70.8 | 4.0 |
+| p1/draft-w2 | 4 | 17.45 / 17.15 / 17.20 | 17.27 | 1.7% | -24.1% | 44.1, 45.1, 44.8 | 6.6 |
+| p1/draft-w2 | 6 | 20.70 / 20.26 / 20.55 | 20.50 | 2.1% | -9.9% | 34.9, 34.8, 34.4 | 8.5 |
+| p1/draft-w2 | 8 | 22.10 / 22.38 / 22.16 | 22.21 | 1.3% | -2.4% | 30.2, 29.8, 30.6 | 9.8 |
+| p1/draft-w2 | 10 | 22.59 / 22.83 / 22.83 | 22.75 | 1.1% | = | 29.1, 28.4, 28.7 | 10.3 |
+| p1/draft-w2 | 15 | 23.42 / 23.29 / 23.17 | 23.29 | 1.1% | +2.4% | 27.2, 26.8, 26.9 | 11.0 |
+| p1/draft-w2 | 18 | 23.47 / 23.31 / 23.42 | 23.40 | 0.7% | +2.9% | 25.9, 26.3, 26.6 | 11.3 |
+| p2/draft-w2 | 2 | 12.39 / 12.68 / 12.54 | 12.54 | 2.3% | -52.9% | 71.3, 70.1, 70.6 | 4.1 |
+| p2/draft-w2 | 4 | 18.85 / 19.22 / 18.66 | 18.91 | 3.0% | -28.9% | 44.1, 43.2, 44.1 | 6.7 |
+| p2/draft-w2 | 6 | 23.76 / 23.69 / 23.59 | 23.68 | 0.7% | -11.0% | 31.7, 31.8, 31.9 | 9.2 |
+| p2/draft-w2 | 8 | 25.94 / 25.71 / 25.82 | 25.82 | 0.9% | -2.9% | 26.6, 27.0, 26.9 | 10.9 |
+| p2/draft-w2 | 10 | 26.66 / 26.61 / 26.54 | 26.60 | 0.5% | = | 24.6, 25.0, 25.1 | 11.8 |
+| p2/draft-w2 | 15 | 26.93 / 26.81 / 26.94 | 26.89 | 0.5% | +1.1% | 23.9, 23.9, 23.7 | 12.3 |
+| p2/draft-w2 | 18 | 27.11 / 27.00 / 27.08 | 27.06 | 0.4% | +1.7% | 23.0, 23.3, 23.1 | 12.7 |
+| p3/draft-w2 | 2 | 11.43 / 11.20 / 12.40 | 11.68 | 10.3% | -51.1% | 77.2, 78.8, 71.3 | 3.7 |
+| p3/draft-w2 | 4 | 18.41 / 18.23 / 18.46 | 18.37 | 1.3% | -23.1% | 43.9, 44.2, 43.4 | 6.4 |
+| p3/draft-w2 | 6 | 21.62 / 22.34 / 21.92 | 21.96 | 3.3% | -8.1% | 33.7, 31.6, 32.8 | 8.6 |
+| p3/draft-w2 | 8 | 23.47 / 23.46 / 23.43 | 23.45 | 0.2% | -1.8% | 28.8, 28.4, 28.2 | 9.8 |
+| p3/draft-w2 | 10 | 23.89 / 23.90 / 23.87 | 23.89 | 0.1% | = | 26.9, 26.8, 26.9 | 10.4 |
+| p3/draft-w2 | 15 | 24.22 / 24.31 / 24.38 | 24.30 | 0.7% | +1.7% | 25.6, 25.6, 25.4 | 11.0 |
+| p3/draft-w2 | 18 | 24.40 / 24.36 / 24.43 | 24.40 | 0.3% | +2.1% | 24.9, 24.8, 25.2 | 11.2 |
+
+### What the host can read (`host_bw`, 4 GiB buffer)
+
+| threads | runs (GB/s) | mean | spread |
+|---:|---|---:|---:|
+| 1 | 13.0 / 13.2 / 13.0 | 13.07 | 1.5% |
+| 2 | 23.8 / 24.3 / 23.7 | 23.93 | 2.5% |
+| 4 | 41.4 / 40.7 / 40.2 / 43.2 / 41.7 / 40.8 | 41.33 | 7.3% |
+| 6 | 51.9 / 51.5 / 52.2 | 51.87 | 1.3% |
+| 8 | 57.5 / 56.2 / 56.3 | 56.67 | 2.3% |
+| 10 | 56.7 / 56.5 / 56.5 | 56.57 | 0.4% |
+| 15 | 54.0 / 53.6 / 53.2 | 53.60 | 1.5% |
+| 18 | 54.0 / 54.6 / 54.2 | 54.27 | 1.1% |
+
+The 4-thread row has six runs:
+- `night3.sh` meant to measure 2 threads, but `host_bw` always measures 1, 2 and 4 threads, and the script kept its
+  last line, which was the 4-thread one.
+- Those three rows are relabelled in the database, with a note.
+- 1 and 2 threads were measured afterwards, from `host_bw`'s own lines for them.
+
+### The verdict
+
+**No. Neither runtime's decode is held up by the memory bus, at any thread count tested.**
+
+| threads | host_bw GB/s | llama.cpp tg64@d0, implied GB/s | share of host_bw | strata-fourgbvram, implied GB/s (upper bound) | share of host_bw |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 23.9 | 2.4 | 10% | 3.9 | 16% |
+| 4 | 41.3 | 3.2 | 8% | 6.6 | 16% |
+| 6 | 51.9 | 3.9 | 8% | 8.8 | 17% |
+| 8 | 56.7 | 4.3 | 8% | 10.2 | 18% |
+| 10 | 56.6 | 4.6 | 8% | 10.8 | 19% |
+| 15 | 53.6 | 4.6 | 8% | 11.4 | 21% |
+| 18 | 54.3 | 4.9 | 9% | 11.7 | 22% |
+
+The evidence:
+
+1. **The decode reads a small share of what the host reads at the same thread count:** 8–10% for llama.cpp and
+   16–22% for the engine. That holds at 2 threads, where the bus is far from full, just as at 18. A memory-bound
+   decode would come close to the host's rate somewhere along the sweep. These do not come close anywhere.
+
+2. **A model with a fixed part and a part split over the threads fits both runtimes, from 2 to 10 threads.**
+
+   | | Fit: time per token | Fixed part at 10 threads | Fit against measured, 2–10 threads |
+   |---|---|---|---|
+   | llama.cpp, per token | 58 ms + 156 ms / threads | 58 of 72 ms | within 6% |
+   | The engine's CPU expert time | 14 ms + 120 ms / threads | 14 of 27 ms | within 4% |
+
+   - **The split part runs at about 2.1 GB/s per thread (llama.cpp) and 2.4 GB/s per thread (the engine).** That is
+     310 MiB, or 90% of it for the engine, over those ms·thread. One thread alone reads 13.1 GB/s (`host_bw`, 1
+     thread). So the kernels use about a sixth of what a thread could read.
+   - **That rate is arithmetic.** The AVX2 kernels unpack IQ2_XS, IQ3_XXS and IQ4_XS blocks (lookup grids, signs,
+     scales) and multiply.
+
+3. **Past the 10 cores, the second thread of each core adds 0–8%.** The two threads share the core's vector units,
+   which is what compute-bound code shows. A memory-bound kernel would also gain nothing, but it would read near the
+   bus's rate (point 1).
+
+**What holds the decode up instead.** These are not profiled yet; what the timings say:
+- **llama.cpp, about 58 ms a token that threads do not shrink.** The card's part is in it: about 1.37 GB of dense
+  weights, attention and head a token, at least 13 ms at the card's measured 105 GB/s. So is the round trip between
+  card and CPU twice in each of the 40 layers, each one a synchronisation of llama.cpp's graph scheduler.
+- **The engine, about 14 ms a token of its CPU expert time that threads do not shrink.** That is about 0.35 ms per
+  layer, most likely for waking the threads, waiting for the router's result and gathering inputs.
+
+**What this means for the fork:**
+- **The planner's CPU model is wrong for this box.** It takes host bandwidth × 0.7 as the ceiling for experts on
+  the CPU. The kernels reach about a fifth of the bandwidth. Its `--cpu-eff` should be about 0.2 here, or better, a
+  rate per thread for each quant type.
+- **The levers are arithmetic and fixed costs, not bytes:**
+  - faster AVX2 kernels for IQ quants
+  - experts in a quant that is cheaper to unpack (K quants), tested on the Q3_K_M download
+  - fewer synchronisation points per token
+  - the CPU governor: `performance` in place of `schedutil`. Untested; it needs sudo.
+
+## 4. MTP is lossless: draft against no draft with every expert on the CPU (suite parity)
+
+The M0 build, 10 threads, `--no-gpu-experts --reproducible`. Every routed expert is on the CPU and the split is
+frozen. This is the case where the engine promises the same greedy answer with and without guesses.
+
+| test | decode runs (t/s) | mean | spread | guesses right | CPU experts ms/token | peak VRAM MiB | answers alike | answer |
+|---|---|---:|---:|---|---|---|---|---|
+| p1/draft-w2 | 17.18 / 17.09 / 17.40 | 17.22 | 1.8% | 22/26, 22/26, 22/26 | 33.6, 33.9, 33.3 | 1644, 1644, 1644 | yes | d15de2984a |
+| p1/no-draft | 15.24 / 15.23 / 15.10 | 15.19 | 0.9% | -, -, - | 35.0, 35.0, 35.7 | 1528, 1528, 1528 | yes | d15de2984a |
+| p2/draft-w2 | 17.98 / 18.07 / 18.12 | 18.06 | 0.8% | 62/64, 62/64, 62/64 | 33.8, 33.9, 33.7 | 1644, 1644, 1644 | yes | a8c577aff3 |
+| p2/no-draft | 15.10 / 14.99 / 15.05 | 15.05 | 0.7% | -, -, - | 37.4, 37.8, 37.7 | 1528, 1528, 1528 | yes | a8c577aff3 |
+| p3/draft-w2 | 18.03 / 17.98 / 17.92 | 17.98 | 0.6% | 59/62, 59/62, 59/63 | 33.8, 34.0, 34.0 | 1644, 1644, 1644 | yes | b8f2d56e03 |
+| p3/no-draft | 15.03 / 15.17 / 15.10 | 15.10 | 0.9% | -, -, - | 38.0, 37.6, 37.9 | 1528, 1528, 1528 | yes | b8f2d56e03 |
+
+- p1: draft and no draft agree on 51 of 51 tokens (the whole answer)
+- p2: draft and no draft agree on 128 of 128 tokens (the whole answer)
+- p3: draft and no draft agree on 128 of 128 tokens (the whole answer)
+
+The promise holds:
+- **The answers are the same tokens, all of them,** on all three prompts and in all three runs.
+- **Acceptance** is 85%, 97% and 94–95% (22 of 26, 62 of 64, and 59 of 62 or 63). With the cache it was 85%, 97% and
+  88%.
+- **The draft's gain** is smaller here: +13–20%, against +43–66% in the m1 suite. That is the cost of
+  `--reproducible`, not of the CPU:
+  - It costs the draft 23–32% and costs no draft nothing (section 6).
+  - With every expert on the CPU and nothing frozen, the draft gains 71–98%. The answers are still the same tokens
+    as here (section 6).
+
+## 5. The reserve floor (suite reserve)
+
+The engine always keeps at least 256 MiB of the card free, whatever `--vram-reserve-mib` asks. On this card that is an
+eighth of it. The change under test lowers that floor to 64 MiB on cards under 3 GiB (`reserve_floor_mib()` in
+`engine.cpp`; dropped after these runs, never committed). The default reserve stays 256 MiB.
+
+The runs: MTP draft (window 2), 10 threads, `--vram-reserve-mib` 256 / 128 / 96 / 64.
+
+| test | reserve MiB | decode runs (t/s) | mean | spread | vs 256 | prompt t/s (each run) | experts in VRAM | expert use from VRAM | swapped in | free after load MiB | peak VRAM MiB | guesses right |
+|---|---:|---|---:|---:|---:|---|---:|---|---|---:|---|---|
+| p1 | 256 | 22.91 / 23.09 / 22.96 | 22.99 | 0.8% | = | 21.7 / 22.4 / 21.9 | 111, 111, 111 | 9.6%, 9.6%, 9.6% | 196, 196, 196 | 255, 255, 255 | 1788, 1788, 1788 | 23/27, 23/27, 23/27 |
+| p1 | 128 | 21.13 / 21.05 / 21.00 | 21.06 | 0.6% | -8.4% | 23.2 / 23.0 / 22.7 | 240, 240, 240 | 17.0%, 17.0%, 17.0% | 317, 317, 317 | 127, 127, 127 | 1916, 1916, 1916 | 23/27, 23/27, 23/27 |
+| p1 | 96 | 20.88 / 20.63 / 20.71 | 20.74 | 1.2% | -9.8% | 22.1 / 23.2 / 22.6 | 273, 273, 273 | 19.0%, 19.0%, 18.9% | 324, 324, 324 | 95, 95, 95 | 1948, 1948, 1948 | 23/26, 23/26, 23/27 |
+| p1 | 64 | 20.42 / 20.52 / 20.57 | 20.50 | 0.7% | -10.8% | 22.6 / 22.3 / 23.3 | 305, 305, 305 | 19.5%, 19.5%, 19.5% | 358, 358, 358 | 63, 63, 63 | 1974, 1974, 1974 | 22/26, 22/26, 22/26 |
+| p2 | 256 | 26.52 / 26.68 / 26.66 | 26.62 | 0.6% | = | 23.2 / 23.3 / 22.2 | 111, 111, 111 | 10.6%, 10.6%, 10.6% | 167, 167, 167 | 255, 255, 255 | 1788, 1788, 1788 | 62/64, 62/64, 62/64 |
+| p2 | 128 | 24.22 / 24.14 / 24.11 | 24.16 | 0.5% | -9.3% | 23.3 / 22.7 / 22.4 | 240, 240, 240 | 16.6%, 16.5%, 16.6% | 335, 333, 335 | 127, 127, 127 | 1916, 1916, 1916 | 61/65, 61/64, 61/65 |
+| p2 | 96 | 24.14 / 24.42 / 24.62 | 24.39 | 2.0% | -8.4% | 22.5 / 23.2 / 23.2 | 273, 273, 273 | 18.2%, 17.7%, 17.7% | 366, 364, 364 | 95, 95, 95 | 1948, 1948, 1948 | 62/63, 62/63, 62/63 |
+| p2 | 64 | 23.96 / 23.91 / 23.66 | 23.84 | 1.3% | -10.4% | 23.0 / 23.2 / 23.0 | 305, 305, 305 | 19.4%, 19.3%, 19.3% | 406, 406, 406 | 63, 63, 63 | 1974, 1974, 1974 | 62/63, 62/64, 62/64 |
+| p3 | 256 | 23.86 / 23.71 / 23.92 | 23.83 | 0.9% | = | 21.2 / 22.2 / 21.7 | 111, 111, 111 | 14.5%, 14.5%, 14.5% | 206, 206, 206 | 255, 255, 255 | 1788, 1788, 1788 | 58/66, 58/66, 58/66 |
+| p3 | 128 | 22.33 / 22.38 / 22.29 | 22.33 | 0.4% | -6.3% | 21.5 / 21.7 / 22.5 | 240, 240, 240 | 21.5%, 21.5%, 21.5% | 378, 378, 378 | 127, 127, 127 | 1916, 1916, 1916 | 59/64, 59/64, 59/64 |
+| p3 | 96 | 21.94 / 21.96 / 21.80 | 21.90 | 0.7% | -8.1% | 22.1 / 22.1 / 21.6 | 273, 273, 273 | 22.9%, 22.9%, 22.9% | 414, 414, 414 | 95, 95, 95 | 1948, 1948, 1948 | 59/64, 59/64, 59/64 |
+| p3 | 64 | 21.32 / 20.59 / 20.66 | 20.86 | 3.5% | -12.5% | 22.1 / 20.9 / 21.8 | 305, 305, 305 | 24.6%, 24.7%, 24.7% | 450, 458, 458 | 63, 63, 63 | 1974, 1974, 1974 | 56/62, 55/64, 55/64 |
+| plong | 256 | 22.16 / 22.06 / 22.11 | 22.11 | 0.5% | = | 27.8 / 27.8 / 27.6 | 111, 111, 111 | 1.4%, 1.4%, 1.4% | 106, 106, 106 | 255, 255, 255 | 1788, 1788, 1788 | 26/35, 26/35, 26/35 |
+| plong | 128 | 20.53 / 20.40 / 20.63 | 20.52 | 1.1% | -7.2% | 28.0 / 28.0 / 27.8 | 240, 240, 240 | 2.6%, 2.6%, 2.6% | 222, 222, 222 | 127, 127, 127 | 1916, 1916, 1916 | 27/33, 27/33, 27/33 |
+| plong | 96 | 19.12 / 19.10 / 19.00 | 19.07 | 0.6% | -13.7% | 28.0 / 28.1 / 27.9 | 273, 273, 273 | 3.0%, 3.0%, 3.0% | 251, 251, 251 | 95, 95, 95 | 1948, 1948, 1948 | 24/36, 24/36, 24/36 |
+| plong | 64 | 20.71 / 20.73 / 20.86 | 20.77 | 0.7% | -6.1% | 28.0 / 28.1 / 28.0 | 305, 305, 305 | 3.2%, 3.2%, 3.2% | 282, 282, 282 | 63, 63, 63 | 1974, 1974, 1974 | 27/32, 27/32, 27/32 |
+
+The result:
+- **Every lower reserve decodes slower,** on every prompt and in every run: −6% to −14%.
+- **Prompt rates do not change.**
+- **The cache fills as expected:** 240, 273 and 305 experts.
+- **The share of expert uses from VRAM** only rises from 10–15% to 17–25%.
+- **More experts are swapped in** during the answer: 196 to 358–458 for p1–p3.
+- **No run failed.** The highest peak is 1974 MiB over idle.
+
+Keeping more experts on this card costs more than it saves; section 6 asks why. With the cache off, the setting
+section 6 recommends, the reserve has nothing to hold back, so the floor change has no use.
+
+## 6. What the expert cache on the card is worth (suite cache)
+
+The M0 build, 10 threads. The first three settings use the MTP draft at window 2:
+- **cache-on:** as the m1 suite ran, with 111 experts on the card.
+- **cache-frozen:** the same, with the split frozen (`--reproducible`). This is what that flag alone costs.
+- **cache-off:** every routed expert on the CPU (`--no-gpu-experts`), not frozen.
+
+After those, still with every expert on the CPU:
+- **no-draft-off:** no draft. This gives the draft's gain with no cache on either side.
+- **draft-w3-off:** the draft at window 3, in the room the cache left.
+- **plong/draft-w2-off:** the long prompt.
+
+"vs cache-on" compares each row with the same prompt's cache-on row.
+
+| test | decode runs (t/s) | mean | spread | vs cache-on | prompt t/s (each run) | experts in VRAM | expert use from VRAM | CPU experts ms/token | router wait ms/token | guesses right | peak VRAM MiB |
+|---|---|---:|---:|---:|---|---:|---|---|---|---|---|
+| p1/cache-on | 22.91 / 22.94 / 22.65 | 22.83 | 1.3% | = | 22.4 / 22.3 / 22.7 | 111, 111, 111 | 9.6%, 9.6%, 9.6% | 28.3, 28.2, 28.8 | 9.7, 9.8, 9.6 | 23/27, 23/27, 23/27 | 1788, 1788, 1788 |
+| p1/cache-frozen | 17.48 / 17.48 / 17.68 | 17.55 | 1.1% | -23.2% | 22.4 / 22.8 / 22.1 | 111, 111, 111 | 1.2%, 1.2%, 1.2% | 33.5, 33.5, 33.3 | 13.5, 13.5, 13.5 | 22/26, 22/26, 22/26 | 1754, 1754, 1754 |
+| p1/cache-off | 25.11 / 25.87 / 25.80 | 25.59 | 3.0% | +12.1% | 23.6 / 24.7 / 23.9 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 27.6, 26.3, 26.7 | 6.9, 7.3, 7.2 | 22/26, 22/26, 22/26 | 1678, 1678, 1678 |
+| p2/cache-on | 26.45 / 26.53 / 26.62 | 26.53 | 0.6% | = | 22.6 / 22.9 / 22.7 | 111, 111, 111 | 10.6%, 10.6%, 10.6% | 25.1, 24.9, 25.0 | 8.0, 8.1, 8.0 | 62/64, 62/64, 62/64 | 1788, 1788, 1788 |
+| p2/cache-frozen | 18.02 / 17.79 / 18.11 | 17.97 | 1.8% | -32.3% | 23.2 / 23.1 / 22.8 | 111, 111, 111 | 1.7%, 1.7%, 1.7% | 34.0, 34.5, 33.8 | 13.5, 13.5, 13.6 | 60/64, 60/64, 60/64 | 1754, 1754, 1754 |
+| p2/cache-off | 29.92 / 29.64 / 29.85 | 29.80 | 0.9% | +12.3% | 23.6 / 24.1 / 24.2 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 24.2, 24.3, 24.3 | 5.1, 5.1, 5.0 | 62/64, 62/64, 62/64 | 1678, 1678, 1678 |
+| p3/cache-on | 24.01 / 23.86 / 23.49 | 23.79 | 2.2% | = | 21.5 / 21.7 / 21.7 | 111, 111, 111 | 14.4%, 14.5%, 14.5% | 27.0, 27.2, 27.5 | 9.4, 9.3, 9.2 | 58/65, 58/66, 58/66 | 1788, 1788, 1788 |
+| p3/cache-frozen | 17.71 / 17.99 / 17.77 | 17.82 | 1.6% | -25.1% | 21.5 / 21.9 / 22.1 | 111, 111, 111 | 1.0%, 1.0%, 1.0% | 34.9, 34.2, 34.6 | 13.9, 13.8, 13.8 | 59/65, 59/62, 59/62 | 1754, 1754, 1754 |
+| p3/cache-off | 28.25 / 28.61 / 28.31 | 28.39 | 1.3% | +19.4% | 23.0 / 23.0 / 23.0 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 25.5, 25.2, 25.6 | 4.9, 5.0, 4.9 | 59/67, 59/67, 59/67 | 1678, 1678, 1678 |
+| p1/no-draft-off | 15.05 / 15.07 / 14.87 | 15.00 | 1.3% | -34.3% | 24.1 / 23.8 / 24.9 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 35.5, 35.6, 35.7 | 17.3, 17.1, 17.2 | -, -, - | 1528, 1528, 1528 |
+| p1/draft-w3-off | 23.78 / 24.00 / 24.03 | 23.94 | 1.0% | +4.8% | 24.3 / 23.3 / 23.9 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 28.0, 28.1, 27.9 | 7.6, 7.6, 7.7 | 24/30, 24/30, 24/30 | 1796, 1796, 1796 |
+| p2/no-draft-off | 15.22 / 14.91 / 14.94 | 15.02 | 2.1% | -43.4% | 24.8 / 24.0 / 24.3 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 37.0, 38.2, 38.0 | 18.7, 18.7, 18.7 | -, -, - | 1528, 1528, 1528 |
+| p2/draft-w3-off | 29.06 / 29.11 / 29.22 | 29.13 | 0.5% | +9.8% | 23.9 / 24.6 / 23.9 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 24.2, 24.0, 24.0 | 5.7, 5.7, 5.7 | 82/84, 82/84, 82/84 | 1760, 1760, 1760 |
+| p3/no-draft-off | 15.21 / 15.18 / 15.10 | 15.16 | 0.7% | -36.3% | 23.6 / 23.2 / 23.7 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 37.5, 37.7, 37.9 | 18.9, 18.9, 19.0 | -, -, - | 1528, 1528, 1528 |
+| p3/draft-w3-off | 24.89 / 25.17 / 25.51 | 25.19 | 2.5% | +5.9% | 22.6 / 22.6 / 23.0 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 27.3, 27.0, 26.6 | 6.6, 6.6, 6.6 | 72/90, 72/90, 72/88 | 1814, 1814, 1814 |
+| plong/draft-w2-off | 23.73 / 23.73 / 23.80 | 23.75 | 0.3% | - | 26.6 / 26.3 / 26.4 | 0, 0, 0 | 0.0%, 0.0%, 0.0% | 25.5, 25.7, 25.5 | 11.5, 11.7, 11.7 | 25/35, 25/35, 25/35 | 1678, 1678, 1678 |
+
+The result:
+
+1. **With the draft, the cache costs speed.**
+   - With every expert on the CPU, decode is +12.1%, +12.3% and +19.4% on p1–p3, and +7.7% on the long prompt
+     (23.75 against 22.05 tok/s in m1).
+   - The CPU then computes every expert instead of 85–90% of them, yet takes no longer per token: 24–28 against 25–29
+     ms.
+   - The router wait falls from 8–10 to 5–7 ms per token.
+   - So the card's share of the experts makes the card's path longer than the CPU time it saves. Swapping experts in
+     and the split's coordination also land on the critical path.
+   - Not profiled. The Pascal card's IQ-quant expert kernels and the swaps are the first things to look at.
+2. **Without the draft, the cache helps a little.** The m1 suite's no-draft runs, with 212 experts cached, decoded
+   16.08 / 16.07 / 16.39 tok/s, against 15.00 / 15.02 / 15.16 here: +7–8%. A plausible reason, not yet checked: a token
+   alone meets 8 experts per layer, and the card's part of it is short. A verify batch of 2–3 tokens meets up to 24
+   different experts, and few of them are cached.
+3. **`--reproducible` costs the draft 23–32% and costs no draft nothing** (parity's no-draft runs: 15.19 / 15.05 /
+   15.10). Most likely it runs a verify batch's tokens one at a time, for answers that cannot depend on the batch. With
+   every expert on the CPU it is not needed: cache-off and no-draft-off give the parity answers token for token.
+4. **The draft with every expert on the CPU gains 71% / 98% / 87% over no draft** (25.59 / 29.80 / 28.39 against
+   15.00 / 15.02 / 15.16 tok/s). The answers are the same tokens: all 51, 128 and 128.
+5. **Window 3 fits once the cache is off** (peak 1760–1814 MiB) **but is slower than window 2**: −6%, −2% and −11%.
+   Acceptance on p1 and p3 falls from 85–88% to 80%. Window 2 stays the setting.
+6. **The prompt rate barely moves.** It is 23–25 against 21–23 tok/s on the short prompts, and 26.4 against 27.8 on
+   the long one. That leaves prefill as the gap to close (section 2).
+
+**The setting this report recommends for the GTX 1050:**
+
+```
+--no-gpu-experts --window 2 --kv q8_0 --max-context 4096 --prompt-batch 16 --stage-mib 32 --threads 10
+```
+
+This uses 1678 MiB over idle, decodes at 25.6–29.8 tok/s, and gives answers identical to plain greedy decoding. About
+300 MiB of the card is unused, and could hold a larger prompt batch or a longer context.
+
+## 7. What this changes in the plan
+
+The proposal below is for you to decide. `docs/PLAN-2GB.md` is unchanged.
+
+What the night showed against `docs/PLAN-2GB.md`:
+- **M1, the planner's placement, is mostly done by the stock engine for Q2_K_XL.**
+  - It already puts every dense weight, the head and the MTP block on the card (1368 MiB).
+  - `--no-gpu-experts` already gives "no expert cache".
+  - "Decodes in under 1.8 GB" is met: 1678 MiB.
+  - The planner's rule, experts last, is now measured as well as reasoned: with the draft, experts on this card cost
+    decode speed.
+- **M4, MTP for Qwen3.6, works in the stock engine.** It is accepted 85–97% of the time on the short prompts (71–74%
+  on the long one), gains 71–98% in decode, and gives exact answers.
+- **The real gaps are elsewhere:**
+  - prompt processing, about 3× behind llama.cpp
+  - the CPU expert path, a fixed ~14 ms a token plus slow arithmetic
+  - settings that fit the card only with flags picked by hand
+  - a planner whose CPU model assumes bandwidth where the box is held up by arithmetic
+
+The milestones I would propose instead:
+
+| | Scope | Done when |
+|---|---|---|
+| M1 | **A 2 GB profile.** On a card under 3 GiB the engine picks this report's settings itself: experts on the CPU when drafting, MTP window 2, KV q8_0, prompt and staging buffers sized to the free VRAM. The reserve floor change is dropped | `strata-fourgbvram --model M` with no flags fits and decodes at this report's cache-off rates, answers equal to plain greedy |
+| M2 | **Prefill.** Spend the ~300 MiB the cache left on large prompt batches, with experts streamed through the card a layer at a time (the old M2; llama.cpp's `-ub 128` path shows the rate is there) | the 2,541-token prompt at llama.cpp's rate or better: 78 tok/s at `-ub 128` |
+| M3 | **The CPU expert path.** Profile it (`--trace-dir`), cut the fixed cost per token, and speed up the AVX2 kernels for IQ quants. The planner's CPU model becomes a compute rate per thread for each quant type | decode +20% over this report; planner ceilings within 15% of measured |
+| M4 | **Qwen3.6 UD-Q3_K_M** (downloading) with dense requantized at load, the old M3, behind the quality gate. It also shows whether K-quant experts unpack faster on AVX2 | gate passed; tok/s against Q2_K_XL |
+| M5–M6 | Qwen4, unchanged | as now |
+
+Kept as a standing gate on every change: MTP acceptance ≥ 80% on p1–p3, and the cache-off answers identical with
+and without the draft.
+
+The benchmark reference stays llama.cpp at `-ngl 99 -ot exps=CPU -ub 128 -fa on`: decode 14.4 tok/s, prompts 74–83
+tok/s.
+
+## The data
+
+On the ML350, under `~/2gbvram/`:
+
+| What | Where |
+|---|---|
+| Every run, one row each | `results/bench.db` (SQLite, table `runs`), `results/runs.jsonl`, `results/runs.csv` |
+| Means and spreads | `results/summary.csv` |
+| Each run's own output | `results/raw/<suite>-<test>-r<run>-<args hash>.{json,out,err,vram}`: llama-bench's JSON or the engine's answer and stderr, and the 50 ms VRAM samples |
+| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, and the drivers `night.sh` to `night6.sh` |
+| Logs and each driver's tables | `night/` to `night6/`: `log.txt`, and `results.md` for the first four. `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
+| The first flash attention attempt | `fa-ub512/` (and suite `fa-ub512` in the database) |
+| The binaries | `bin/strata-fourgbvram.m0` (M0, also back in `2gbVramStrata/build-sm61/`) and `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build) |
+
+The `runs` table has these columns:
+- `time suite tool test run exit tps peak_mib wall_ms threads flash_attn n_prompt n_gen n_depth governor model args
+  error`
+- `extra`, a JSON object holding the engine's prompt rate, guesses, experts cached, VRAM dump, answer ids and their
+  hash.
+
+To query it:
+
+```bash
+python3 -c "import sqlite3; [print(r) for r in sqlite3.connect('results/bench.db').execute(
+  \"SELECT suite, test, threads, run, tps, peak_mib FROM runs WHERE suite='threads' ORDER BY test, threads, run\")]"
+```
