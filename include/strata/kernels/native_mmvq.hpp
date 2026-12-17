@@ -39,8 +39,9 @@ bool native_mmvq_multi_exact();
 void native_mmvq_set_b6_rows(int mode);
 int native_mmvq_b6_rows();
 // Pascal's decode products (src/kernels/cuda/pascal_mmvq.cuh): a warp a row, the activation in registers, a grid of
-// as many blocks as the card holds.  Q4_K, Q5_K and Q6_K matrices of 2048 or 4096 inputs, any columns (two a launch),
-// in native_mmvq() and native_mmvq_il().  On a GTX 1050 they read the large matrices at 90-103 GB/s where the exact
+// as many blocks as the card holds.  Q4_K, Q5_K and Q6_K matrices of 512 to 4096 inputs, any columns (two a launch),
+// in native_mmvq(), native_mmvq_il() and (two matrices on one input, from one column) native_mmvq_pair().  On a GTX
+// 1050 they read the large matrices at 90-103 GB/s where the exact
 // kernels read 44-70.  Not bitwise the exact kernels' outputs (the float sums go in another order); every column of a
 // call is bitwise the one-column call's.  0 (default): off; 1: on a card of compute capability 6.1; 2: on any CUDA
 // card.  Set before graph capture.
@@ -216,7 +217,7 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
                  int n_in, int n_out, int ncols, void* stream);
 /// S26 STRATA_LFUSE: native_mmvq(w1 -> y1) and native_mmvq(w2 -> y2), same type / input, in ONE launch, bitwise
 /// the two calls; w2 has n_out2 rows (0: n_out). Returns false (nothing launched) where that is not the case (Q8_0,
-/// 2-8 columns only).
+/// 2-8 columns only; with native_mmvq_set_pascal() on, also one column of the K-quants those products take).
 bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
                       int n_in, int n_out, int ncols, void* stream, int n_out2 = 0);
 /// native_mmvq() of 1 to 8 matrices of one type and width, one column each, every one on a q8_1 input of its own, in

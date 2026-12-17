@@ -407,8 +407,9 @@ def requantize_dense(model: Model, target: str) -> tuple[Model, int, int]:
     before = after = 0
     tensors = []
     for t in model.tensors:
+        # the engine's rule (Engine::upload_as, kDenseMat): an 8- or 16-bit matrix only; a K-quant stays as it is
         if (t.kind in ("dense", "mtp_dense") and len(t.shape) == 2 and t.shape[0] % 256 == 0
-                and BYTES_PER_ELEM.get(t.type_name, 0) > want):
+                and t.type_name in ("Q8_0", "F16", "BF16") and BYTES_PER_ELEM[t.type_name] > want):
             n = t.shape[0] * t.shape[1] // 256 * round(want * 256)
             tensors.append(dataclasses.replace(t, nbytes=n, type_name=f"{t.type_name}>{target}"))
         else:

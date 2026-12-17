@@ -2,7 +2,10 @@
 
 Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36; section 8 (M1) from 09:23 to 09:41, section 9
 (M2) from 09:59 to 10:54, section 10 (M3's CPU products) from 12:47 to 13:17, section 11 (M3) from 11:28 to 15:01,
-section 12 (M3, the card's side) from 16:41 to 18:08.
+section 12 (M3, the card's side) from 16:41 to 18:08, section 13 (more of the card's side) from 21:30 to 23:31,
+section 14 (M4) from 23:06 to 23:42 and on 17 December from 07:15 to 08:56 (the quality gate), and section 15 (M5,
+Qwen4) on 17 December from 07:40 to 09:20. Sections 13 to 15 ran under the `performance` governor, with the cores
+held to 1.3–2.3 GHz (section 13); every earlier section under `schedutil`.
 
 How every number here was taken:
 - **Three runs of every test.** Each run is its own process. The rounds are interleaved (all tests once, then all
@@ -33,6 +36,14 @@ How every number here was taken:
    - Since M3 (section 11), with no flags: 29.6 / 32.3 / 31.1 tok/s, 2.1–2.2× llama.cpp, and plain decoding 24.4.
    - With the card's own Pascal products (section 12): 39.2 / 42.7 / 40.2 tok/s, 2.7–3.0× llama.cpp, and plain
      decoding 29.9–30.1.
+   - More of the card's kernels (section 13) cut its time a token by 10%. Under the `performance` governor the CPU
+     set the pace: +0–2% drafted, +4% plain, +5% on the long prompt's reading against section 12's binary run beside
+     them; single runs under `schedutil` gave +6–9%.
+   - UD-Q4_K_M with its dense part in Q5_K (`--dense-type q5_k`, section 14) fits and decodes within 0–5% of
+     UD-Q2_K_XL, with a KL to the reference of 0.019 against 0.108, and passes the quality gate, 22 of 22 prompts
+     every attempt (UD-Q3_K_M with q5_k 21 of 22).
+   - Qwen4-35B-A3B UD-IQ2_XS runs (section 15): the output's rows split between the card and the CPU, 18.7 tok/s
+     without guesses (its block that guesses is M6's); p2's 128 tokens are llama.cpp's, p1 and p3 part at near-ties.
 3. **Prompts: llama.cpp is about 3× the engine.**
    - llama.cpp: 74–83 tok/s. The engine: 21–28 tok/s.
    - A 2,541-token prompt takes the engine about 91 s. At its pp2048 rate, llama.cpp would read it in about 33 s
@@ -1096,6 +1107,383 @@ Plain decoding, p2, 128 tokens, 3 runs each, run as in section 11:
 Every figure is within 15% of the measurement. The CPU's products ran at 2.13–2.27 GB/s a thread for gate and up and
 2.58–2.66 for down at 10 threads; the planner keeps section 11's rates.
 
+## 13. The card's side, continued (suites m3-card2 and m3-card2-planner)
+
+Measured on 16 December 2026 from 21:30 to 23:31. The suites ran under the `performance` governor, which the box had
+from about 22:35 (see "The governor" below); every suite before this one ran under `schedutil`.
+
+After section 12 the card still spent about 7 ms of a 47 ms drafted step on four things: the gated delta net's state
+update, the F32 router, the shared expert's down product (512 inputs, still on the exact kernel at 25 GB/s) and about
+1,000 launches of small kernels.
+
+### What changed
+
+- **The delta net's state update, four columns a warp.** A block of 32 warps, a column each, was one block an SM on
+  the 1050: each wave waited on its reads in turn. Now a warp takes four columns, all their reads issued before the
+  first sum, in blocks of two warps. A column's arithmetic is the same code, so the state, the output and the kept
+  state are the same bits.
+- **The F32 products, R warps an output.** `gemv_kernel` (the router, the shared expert's gate) and `gemv_pair_kernel`
+  (the gates' alpha and beta) gave an output a block of 512 threads, each reading four floats and summing behind two
+  barriers. Now R warps take an output, each playing two of the block's warps: every thread's terms, each warp's
+  butterfly (two at once, each lane keeping half of its values) and the warps' sum in order are the old kernels', so
+  the bits are.
+- **Pascal products for rows of 512 and 1024 inputs.** Such a row is 2 or 4 super-blocks, 8 or 16 lanes, so a warp
+  takes 4 or 2 rows side by side with the same activation. This takes the shared expert's down product, Q6_K 512 x
+  2048, off the exact kernel.
+- **Two matrices on one input in one launch** (`native_mmvq_pair()`, one column): the shared expert's gate and up,
+  the recurrent layers' qkv and output gate. Each row's arithmetic is its own call's. `Engine::lin_pair()` now asks
+  for a pair from one token on.
+- **The bit-identical launches are on for compute capability 6.1** (`pascal_launches()` in the fourgbvram kernels;
+  `STRATA_PASCAL_LAUNCHES=0` turns them off, `=2` on any card). The products stay under `STRATA_PASCAL_MMVQ`.
+
+One lesson on the way: written as one template with the rows a warp (G) and the pair (P), the one-row one-matrix kernels
+lost registers. ptxas gave the Q6_K kernel of 4096 inputs 96 registers in place of 122, and it took 87–97 µs in place
+of 76–84, whatever the template's G = 1 expressions were made to look like. Those kernels are section 12's code again
+(`k45_one`, `k6_one`); the template takes the narrow rows and the pairs.
+
+The kernels, 3 runs each (`pascal_mmvq_parity --bench`, `fourgbvram_pascal_launches_test --bench`):
+
+| call | before (µs) | after (µs) | bits |
+|---|---|---|---|
+| Q6_K shared expert down, 512 x 2048, 1 column | 28.6 / 28.6 / 28.7 | 14.1 / 14.1 / 14.1 | Pascal's (2e-7) |
+| Q6_K shared expert down, 2 columns | 37.5 / 37.5 / 37.6 | 15.4 / 15.4 / 15.5 | Pascal's |
+| Q5_K shared expert gate + up, 2 x 512 rows | 23.2 / 23.4 / 23.5 (two calls) | 18.2 / 18.4 / 18.3 (pair) | the same |
+| Q5_K qkv + output gate, 8192 + 4096 rows | 176.8 / 176.8 / 177.1 (two calls) | 171.0 / 171.0 / 171.0 (pair) | the same |
+| F32 router, 2048 x 256, 1 token | 39.0 / 38.9 / 38.9 | 23.4 / 23.4 / 23.4 | the same |
+| F32 router, 2 tokens | 52.0 / 51.9 / 51.9 | 28.0 / 27.9 / 27.9 | the same |
+| F32 alpha + beta, 2048 x (32 + 32) | 10.5 / 10.4 / 10.4 | 7.9 / 7.9 / 7.9 | the same |
+| F32 shared expert gate, 2048 x 1 | 2.6 / 2.5 / 2.5 | 2.6 / 2.5 / 2.5 | the same |
+| delta net step, 32 heads of 128, 1 token | 76.2 / 75.9 / 76.2 | 54.4 / 54.4 / 54.3 | the same |
+| the same, its state kept | 85.2 / 85.1 / 85.1 | 72.1 / 72.0 / 72.0 | the same |
+| the same, 2 tokens | 110.9 / 110.8 / 110.7 | 59.6 / 59.5 / 59.5 | the same |
+
+The section 12 kernels kept their times: Q6_K 4096 x 2048 76.4 µs, Q5_K 2048 x 8192 116.3 µs, the head at two columns
+2847–2851 µs.
+
+Tests, on the final build:
+- `fourgbvram_pascal_launches_test` (new): 16 F32 / BF16 products (1 to 17 tokens, 128 to 5000 inputs, pairs,
+  rows_per_x) and 5 delta net steps (1 to 5 tokens, kept states), every output the same to the bit.
+- `pascal_mmvq_parity`: 18 cases now (rows of 512 and 1024 inputs, odd counts among them), worst difference 1.4e-7
+  to 2.2e-7 of a column's largest; every column of 2–8 bitwise its one-column call; the pair bitwise the one call,
+  and declined from two columns.
+- `mmvq_multi_parity`, `mmvq_il_parity`, `quant_selftest`, `fourgbvram_cpu_x4_test`, `fourgbvram_workers_test`: pass.
+
+`nvprof`, p2 drafted, 64 tokens: the card's kernels take 17.9 ms a token. Section 12's first Pascal build took 20.5
+(its window measured the same way), about 19.9 with the final build's Q6_K kernel: 2 ms a token less, 10%.
+
+### The governor
+
+At about 22:35 the box's governor went from `schedutil` to `performance`. From then on its cores ran slower, not
+faster:
+- **The clock:** a chain of dependent adds a core (`proto/ghz`) ran at 2.13–2.29 GHz on one core, 1.95 on five and
+  1.41 on ten, against the E5-2640 v4's 2.4 GHz base and 3.4 GHz turbo. At 23:31: 1.56, 1.78 and 1.34.
+- **No thermal limit:** the throttle counters stayed at 0, the package at 24 °C. `energy_perf_bias` is 15 (the most
+  power saving) and the kernel honours the firmware's limits (`ignore_ppc` 0): the likely cause is the platform's power
+  setting (HPE Power Regulator or a power cap in the iLO), which I cannot read without root.
+- **The CPU's products:** at 10 threads 1.55 GB/s a thread for gate and up and 1.83 for down, against 2.27 and 2.62
+  in section 12: 30% less, at 5 threads too.
+- **The same binary:** section 12's `m3c` decodes 33.8 / 36.9 / 35.1 tok/s tonight against 39.2 / 42.7 / 40.2 in
+  section 12, 14% less, with the CPU's experts at 22 ms a token instead of 14.
+
+So in this suite the CPU sets the pace and the card waits: in the profile the card is busy 62% of a step.
+
+### Decode (suite m3-card2)
+
+The final binary (`c2`, `bin/strata-fourgbvram.c2f`), 3 runs each:
+- **pN/c2:** as the engine now runs.
+- **pN/c2-nodraft:** plain decoding. Its answers must be pN/c2's.
+- **pN/c2-nolaunch:** `STRATA_PASCAL_LAUNCHES=0`. Its answers must be pN/c2's to the bit.
+- **pN/m3c:** section 12's binary in the same rounds, under the same governor: the control.
+
+| test | decode runs (t/s) | mean | spread | vs m3c tonight | CPU experts ms/token | card wait ms/token | guesses right | answers alike | answer equal to |
+|---|---|---:|---:|---:|---|---|---|---|---|
+| p1/c2 | 34.50 / 32.97 / 33.37 | 33.61 | 4.6% | −0.4% | 21.8 / 22.9 / 22.0 | 4.3 / 4.3 / 4.4 | 22 / 22 / 22 | yes | plain: yes; launches off: yes |
+| p1/c2-nodraft | 25.73 / 25.43 / 26.05 | 25.74 | 2.4% | - | 20.7 / 22.2 / 20.2 | 11.9 / 12.0 / 11.9 | - | yes | p1/c2: yes |
+| p1/c2-nolaunch | 31.16 / 32.38 / 31.27 | 31.60 | 3.9% | −6.4% | 23.1 / 22.8 / 23.3 | 4.7 / 4.8 / 4.7 | 22 / 22 / 22 | yes | p1/c2: yes |
+| p1/m3c | 34.34 / 33.81 / 33.14 | 33.76 | 3.6% | - | 22.2 / 22.4 / 22.7 | 4.5 / 4.6 / 4.5 | 22 / 22 / 22 | yes | section 12's: yes |
+| p2/c2 | 37.05 / 37.44 / 37.72 | 37.40 | 1.8% | +1.5% | 22.1 / 21.7 / 21.3 | 2.7 / 2.7 / 2.5 | 62 / 62 / 62 | yes | plain: yes; launches off: yes |
+| p2/c2-nodraft | 26.03 / 26.21 / 25.68 | 25.97 | 2.0% | - | 20.2 / 19.8 / 20.4 | 13.1 / 13.1 / 13.1 | - | yes | p2/c2: yes |
+| p2/c2-nolaunch | 36.87 / 36.05 / 36.90 | 36.61 | 2.3% | −0.7% | 21.6 / 22.2 / 21.6 | 2.7 / 3.0 / 2.7 | 62 / 62 / 62 | yes | p2/c2: yes |
+| p2/m3c | 36.96 / 36.08 / 37.51 | 36.85 | 3.9% | - | 21.7 / 22.6 / 21.1 | 2.8 / 2.7 / 2.8 | 62 / 62 / 62 | yes | section 12's: yes |
+| p3/c2 | 35.51 / 36.38 / 35.65 | 35.85 | 2.4% | +2.1% | 22.8 / 22.3 / 22.6 | 2.4 / 2.5 / 2.4 | 60 / 60 / 60 | yes | plain: yes; launches off: yes |
+| p3/c2-nodraft | 26.25 / 27.08 / 25.82 | 26.38 | 4.8% | - | 19.9 / 18.8 / 20.4 | 13.2 / 13.2 / 13.3 | - | yes | p3/c2: yes |
+| p3/c2-nolaunch | 35.96 / 35.82 / 36.53 | 36.10 | 2.0% | +2.8% | 22.2 / 22.3 / 21.7 | 2.8 / 2.7 / 2.6 | 60 / 60 / 60 | yes | p3/c2: yes |
+| p3/m3c | 34.25 / 35.10 / 35.96 | 35.10 | 4.9% | - | 23.0 / 22.8 / 22.1 | 2.6 / 2.6 / 2.9 | 59 / 59 / 59 | yes | section 12's: yes |
+
+The long prompt: c2 reads it at 148.4 / 147.8 / 146.5 tok/s against m3c's 140.2 / 140.1 / 139.9 (+5.4%); decode after
+it 30.49 against 30.52.
+
+Plain decoding for the planner (m3-card2-planner, p2, 3 runs; section 12's under `schedutil` beside it):
+
+| setting | runs (t/s) | mean | section 12 |
+|---|---|---:|---|
+| 10 threads, unpacked | 26.55 / 26.08 / 25.33 | 25.99 | 30.06 / 29.30 / 29.73 |
+| 10 threads, ggml's kernels | 19.18 / 18.93 / 18.70 | 18.94 | 23.70 / 23.86 / 23.64 |
+| 5 threads, unpacked | 21.64 / 18.86 / 20.51 | 20.34 | 23.19 / 24.76 / 23.15 |
+| 5 threads, ggml's kernels | 15.63 / 17.86 / 16.02 | 16.50 | 17.44 / 17.42 / 17.80 |
+| 10 threads, unpacked, m3c | 25.40 / 24.90 / 24.51 | 24.94 | - |
+
+The planner was not refitted: its CPU rates are section 11's, under `schedutil`, and tonight's 30% lower rates are the
+box's power setting, not the engine.
+
+The result:
+- **The card's kernels take 2 ms a token less (10%).** Under tonight's clocks the CPU's experts set the pace, so
+  drafted decode moves −0.4 / +1.5 / +2.1% against section 12's binary run beside it, plain decoding +4.2%, the long
+  prompt's reading +5.4%.
+- **Under `schedutil`, before the governor changed,** single runs of p2 with the intermediate builds gave 45.2–46.3
+  tok/s against m3c's 42.5 the same evening (+6–9%). The suite should be run again under `schedutil` to measure it.
+- **The answers:** drafted decoding gives plain decoding's answers on every prompt and run; with the launches off,
+  every answer is the same to the bit. Against section 12's answers p3 is the same; p2 is M3's original again
+  ("Return the n-th Fibonacci number"); p1 differs at token 32, a near-tie (the shared expert's down product now
+  rounds as Pascal's products do).
+- **p1/c2-nolaunch −6.4%** is the one odd row: its answers are c2's to the bit, and p2's and p3's show no such gap.
+
+Builds: ccache and mold (installed tonight) are on in both build directories. The MMQ engine after the own build now
+compiles in 30–64 s (ccache hits for the kernel library both share) instead of about 290 s.
+
+## 14. M4, a first look: Qwen3.6 UD-Q3_K_M and UD-Q4_K_M on the card (suite m4-explore)
+
+Measured on 16 December 2026 from 23:06 to 23:42, under the `performance` governor (section 13), with the working
+tree's engine (`bin/strata-fourgbvram.m4a`, section 13's code plus `--dense-type`).
+
+### `--dense-type`
+
+Unsloth keeps the dense matrices of the Q3 and Q4 sizes in Q8_0: 1424 MiB, which with the Q6_K head is more than the
+card holds. `--dense-type q5_k|q6_k` quantizes the layers' Q8_0, F16 and BF16 projections and shared experts again at
+load (the path Inkling 2's `--attn-requant` takes; `kDenseMat` in `upload_as()`); F32 tensors, the routers, the gates'
+alpha and beta and every K-quant stay as the file has them. Qwen3.6 only.
+
+| model | dense | fits? |
+|---|---|---|
+| UD-Q3_K_M as the file has it | Q8_0 1424 + F32 100 MiB, head Q6_K 398 | no: "no VRAM for the dense weights (1961 MiB)" |
+| UD-Q3_K_M, q6_k | 1099 + 100 MiB | no: 90 MiB short at prompt batches of 256, out of memory at 192 and 128 |
+| UD-Q3_K_M, q5_k | 921 + 100 MiB | yes, 1948 MiB peak |
+| UD-Q4_K_M, q5_k | 921 + 100 MiB | yes, 1948 MiB peak |
+
+q6_k would need the head's rows split between the card and the CPU, which the engine does not do.
+
+### Speed (3 runs each; Q2_K_XL with the same binary)
+
+| test | decode runs (t/s) | mean | CPU experts ms/token | guesses right | prompt tok/s |
+|---|---|---:|---|---|---|
+| p1/q2 | 33.04 / 32.61 / 33.54 | 33.06 | 22.6 / 22.4 / 22.5 | 22 of 26 | 30.7 / 31.8 / 30.3 |
+| p1/q3-q5k | 26.23 / 26.72 / 26.81 | 26.59 | 27.9 / 27.8 / 27.6 | 22 of 25 | 28.3 / 28.9 / 28.1 |
+| p1/q4km-q5k | 24.06 / 34.11 / 33.94 | 30.70 | 34.6 / 21.1 / 21.8 | 23 of 26 | 19.2 / 30.6 / 29.4 |
+| p2/q2 | 38.17 / 37.47 / 37.11 | 37.58 | 21.1 / 21.3 / 21.7 | 62 of 64 | 31.7 / 32.2 / 30.8 |
+| p2/q3-q5k | 28.64 / 28.47 / 28.43 | 28.51 | 27.8 / 28.1 / 28.2 | 63 of 63 | 29.9 / 29.0 / 27.8 |
+| p2/q4km-q5k | 37.12 / 35.45 / 35.34 | 35.97 | 20.7 / 21.9 / 22.0 | 63 of 63 | 30.6 / 30.7 / 30.0 |
+| p3/q2 | 36.07 / 36.04 / 36.14 | 36.08 | 22.4 / 22.4 / 22.3 | 60 of 66 | 29.7 / 29.8 / 30.4 |
+| p3/q3-q5k | 27.66 / 27.57 / 27.49 | 27.57 | 29.0 / 29.0 / 29.3 | 61 of 65 | 24.2 / 27.4 / 26.3 |
+| p3/q4km-q5k | 32.84 / 35.20 / 34.81 | 34.28 | 23.5 / 22.1 / 22.4 | 60 of 66 | 29.4 / 27.9 / 27.8 |
+| p2/q2, plain | 26.41 / 26.84 / 25.22 | 26.16 | 19.7 / 19.1 / 21.3 | - | 31.9 / 31.9 / 31.0 |
+| p2/q3-q5k, plain | 20.87 / 20.82 / 20.56 | 20.75 | 28.0 / 28.0 / 28.5 | - | 28.4 / 28.1 / 28.0 |
+| p2/q4km-q5k, plain | 24.93 / 25.42 / 25.44 | 25.26 | 21.0 / 20.4 / 20.2 | - | 29.8 / 29.1 / 30.6 |
+| plong/q2 | 30.49 / 29.95 / 30.02 | 30.15 | - | 27 of 35 | 146.7 / 148.4 / 148.3 |
+| plong/q3-q5k | 22.83 / 22.65 / 22.55 | 22.68 | - | 30 of 32 | 134.0 / 134.7 / 135.0 |
+| plong/q4km-q5k | 26.05 / 26.78 / 26.42 | 26.42 | - | 29 of 33 | 116.0 / 116.5 / 116.6 |
+
+- **p1/q4km-q5k's first run was the file's first read** (24.06 tok/s, the experts 34.6 ms); its other two are Q2_K_XL's
+  rate.
+- **Q3_K_M is 20–25% slower than Q2_K_XL:** its experts are IQ3_XXS (unpacked at load, 10.2 GiB), IQ4_XS and Q6_K,
+  and the CPU takes 28 ms a token over them against 22.
+- **Q4_K_M is within 0–5% of Q2_K_XL warm:** its experts are Q4_K, Q5_K and Q6_K, 18.7 GB, 1.9× Q2_K_XL's bytes, but
+  the CPU's K-quant kernels compute them as fast as Q2_K_XL's IQ2_XS and IQ3_XXS. It reads the long prompt 21% slower
+  (116 against 148 tok/s): more experts' bytes cross PCIe.
+- **Drafting stays lossless:** on p2 every variant's drafted answer is its plain decoding's. Q3_K_M's and Q4_K_M's are
+  the same answer, Q2_K_XL's another. Acceptance is as high as Q2_K_XL's.
+
+### Quality: logits against llama.cpp
+
+1,625 tokens of code (the planner's first 2,400 characters of Python and 2,400 of `pascal_mmvq.cuh`), every position's
+logits: llama.cpp 3cf0325 on the CPU for Q3_K_M and Q4_K_M as the files have them (the references, `m4/llref`), the
+engine one token at a time (`fourgbvram_logits_dump`, now with the small card's settings and `--dense-type`). KL is
+KL(reference || engine) a position; the perplexity is on the text's next tokens.
+
+| engine | reference | KL mean | median | p99 | top-1 same | perplexity, reference → engine |
+|---|---|---:|---:|---:|---:|---|
+| Q3_K_M, q5_k | llama.cpp Q3_K_M | 0.0189 | 0.0085 | 0.165 | 93.5% | 6.395 → 6.444 |
+| Q2_K_XL | llama.cpp Q3_K_M | 0.1044 | 0.0523 | 0.856 | 86.5% | 6.395 → 6.678 |
+| Q4_K_M, q5_k | llama.cpp Q4_K_M | 0.0188 | 0.0081 | 0.134 | 94.3% | 6.281 → 6.330 |
+| Q3_K_M, q5_k | llama.cpp Q4_K_M | 0.0452 | 0.0214 | 0.296 | 91.1% | 6.281 → 6.444 |
+| Q2_K_XL | llama.cpp Q4_K_M | 0.1082 | 0.0528 | 0.879 | 86.8% | 6.281 → 6.678 |
+| (llama.cpp Q3_K_M) | llama.cpp Q4_K_M | 0.0413 | 0.0189 | 0.355 | 91.5% | 6.281 → 6.395 |
+
+- **The requantization costs little:** against its own file in llama.cpp, each q5_k model is at KL 0.019 and
+  perplexity +0.8% (the Q5_K matrices and the engine's own arithmetic together).
+- **Q4_K_M on the card is the closest to the best reference:** KL 0.019 against Q2_K_XL's 0.108, the same top token
+  94% of the time against 87%, perplexity 6.33 against 6.68.
+- One text of 1,625 tokens: a first measure, not the quality gate. The gate (`bench/quality/run.py`, through the
+  server) executes the model's Python on the box, so it was not run unattended.
+
+The result: **UD-Q4_K_M with `--dense-type q5_k` fits the 2 GB card, decodes about as fast as UD-Q2_K_XL warm, and
+is much closer to the reference.**
+
+### The quality gate (suite m4-gate)
+
+Measured on 17 December 2026 from 07:15, under the `performance` governor, with `bin/strata-fourgbvram.m4a`. The repo's
+gate (`bench/quality/run.py`: 22 prompts in nine domains, greedy, pass or fail; `docs/QUALITY-4GB.md`) through
+`serve/server.py`, each prompt asked 3 times (`--repeat 3`; the 4 GB results asked twice). The server ran the engine
+with `--max-context 24576 --threads 10` and the 2 GB card's own settings; the tokenizer is `tools/strata_tokenizer.py`'s
+from the GGUF. One prompt, `code_runs`, executes the model's Python in the runner's process.
+
+| model | passed every attempt | passed at least once | time |
+|---|---:|---:|---:|
+| UD-Q4_K_M, `--dense-type q5_k` | **22 / 22** | 22 / 22 | 24 min |
+| UD-Q3_K_M, `--dense-type q5_k` | 21 / 22 | 21 / 22 | 28 min |
+| UD-Q2_K_XL | **22 / 22** | 22 / 22 | 21 min |
+
+- **UD-Q4_K_M with q5_k passes the gate, all 66 attempts**, the long-context prompt included: 13,722 tokens, its three
+  facts found at 15%, 50% and 85% (160 s the first time, 47 s the next two, the server's prompt cache taking the
+  document).
+- **UD-Q3_K_M with q5_k misses `tool_loop`, 0 of 3:** the same answer each time, `grep` then `write_file`, the
+  `read_file` step between them left out (the plan has three calls, in order) - the way Gemma 4 misses it on 4 GB
+  (`docs/QUALITY-4GB.md`). Its other 21 prompts pass every attempt.
+- **UD-Q2_K_XL passes every prompt** too, all 66 attempts.
+- So of M4's two larger files, **UD-Q4_K_M with q5_k is the one to use**: it passes the gate, decodes within 0–5% of
+  UD-Q2_K_XL and is the closest to the reference (KL 0.019 against 0.108).
+
+### The planner's `--dense-type` against these measurements
+
+- **One rule was wrong:** the planner requantized every dense matrix above the target type, the Q6_K ones
+  included, where the engine (`upload_as()`, `kDenseMat`) takes only Q8_0, F16 and BF16. For UD-Q2_K_XL with Q5_K it
+  counted 222 MiB of Q6_K as Q5_K. Fixed (`requantize_dense()`); the planner's 17 tests pass.
+- **The card's total, without guesses:** the planner's sum is within 36 MiB of the engine's peak (Q2_K_XL 1713 MiB
+  modelled against 1744 measured; Q3_K_M with q5_k 1790 against 1826). With windows of 2 the engine fills the card
+  to 1910–1948 MiB (the recurrent states' copies come out of what is free), so a peak is not the measure of a fit
+  there.
+- **q6_k:** the planner keeps 220,279 of the head's 248,320 rows on the card, the rest on the CPU. The engine now
+  splits the head (`--head-rows`, section 15), so q6_k is a candidate again; not measured yet.
+
+Still open for M4: a longer and more varied text, q6_k with the head split, and the runs under `schedutil`.
+
+## 15. M5: Qwen4-35B-A3B UD-IQ2_XS on the card
+
+Measured on 17 December 2026 from 07:40, under the `performance` governor, with the working tree's engine.
+
+### What it took
+
+Qwen4 (llama.cpp architecture `qwen4exp`) is Qwen3.6's layers with four things more, so it is a variant of the
+engine's `Qwen35` class (`qwen4_`), as Clover is, not an engine of its own:
+- **Hyper-connections:** four residual streams in place of one, and in place of the norms a read before the mixer, the
+  FFN and the output (each stream RMS-normed with its weights, a low-rank gate `silu(down / 4) -> up`, the streams
+  gated by its sigmoid and averaged) and a write after each block (every stream adds the block's output times
+  `2 * sigmoid(inject / 4)`). The engine already carried several streams for DeepSeek V4 (`streams()`); the kernels are
+  new (`kernels_qwen4.cu`: `hc_norm`, `hc_lo`, `hc_mix`, `hc_combine`).
+- **The n-gram layer (PLE), layer 1:** each token hashes itself and the two tokens before it (an EOS or the start
+  cuts the window) into 16 rows of an 11 GiB IQ4_NL table, which stays in the mapped file. The CPU gathers and
+  dequantizes the rows (8 KiB a token), the card does the rest: key and value products (BF16), a gate a stream, and a
+  causal convolution (kernel 4, dilation 3) whose last 9 inputs join the recurrent state. A call is refused if it
+  does not follow the tokens the layer saw last (a draft's rollback is M6's).
+- **The delta net's output gate** is a sigmoid where Qwen3.6's is a SiLU (`gdn_sigmoid_gate()`).
+- **The sparse attention's indexer:** past 2,051 positions each query attends to the 512 blocks of 4 positions the
+  indexer scores highest, and its own incomplete block (below).
+
+Unsloth's file merges tensors (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`); the engine reads their parts as
+views of their rows (`Engine::row_view()`), in llama.cpp's order (`tools/qwen4_split_gguf.py`). Qwen4's block that
+guesses ahead (`blk.40`) is not run yet: M6.
+
+### It does not fit as Unsloth stores it: the head split
+
+The dense weights as the file has them are 1,492 MiB (Q6_K 541, Q5_K 495, Q8_0 304, F32 87, BF16 65), the head Q6_K
+398 MiB: with the recurrent state the load stopped at "no VRAM for the recurrent state (63 MiB)", the card at 1943 MiB.
+The engine now splits the output matrix (`--head-rows N`, `Engine::head_logits()`): the first N rows on the card (the
+vocabulary's common tokens come first), the rest computed by the CPU's threads from the mapped file with the quant
+layer's dot product of the head's type, ggml-cpu's bits; their logits join the card's in the same row, so sampling,
+the likeliest token and `finish_logits()` see a whole row. The host waits for the card there, so the step's last
+launches are not a recorded graph when the head is split.
+
+With `--head-rows 65536 --prompt-batch 64` Qwen4 loads, peaks at 1835 MiB and answers. With 131,072 rows and the
+default batches of 384 the prompt's buffers are 168 MiB short.
+
+### Against llama.cpp: the same tokens on p2, near-ties on p1 and p3
+
+The reference is llama.cpp 3cf0325 on the CPU, from one GGUF made of Unsloth's two (`bench/q4split.py`: the merged
+tensors split by rows into byte-exact slices, the MTP block left out; this llama.cpp predates the merged layout and
+does not know the `qwen4` pre-tokenizer, which only its own tokenizing reads). The prompts are p1–p3 in Qwen4's
+template with thinking off, tokenized once by `tools/strata_tokenizer.py`, the same ids for both. 128 greedy tokens;
+then the engine's logits at each of llama.cpp's steps (`fourgbvram_logits_dump`).
+
+| prompt | tokens as llama.cpp's | KL mean | median | max | top-1 same | perplexity, llama.cpp → engine |
+|---|---:|---:|---:|---:|---:|---|
+| p1 | 5 of 128 | 0.0308 | 0.0080 | 0.371 | 90.6% | 1.507 → 1.596 |
+| p2 | **128 of 128** | 0.0020 | 0.00003 | 0.040 | 100% | 1.063 → 1.062 |
+| p3 | 14 of 128 | 0.0132 | 0.0015 | 0.282 | 97.7% | 1.175 → 1.193 |
+| *Qwen3.6 UD-Q2_K_XL, p1* | | 0.0210 | 0.0018 | 0.463 | 100% | 1.188 → 1.190 |
+| *Qwen3.6 UD-Q2_K_XL, p2* | | 0.0007 | 0.0000 | 0.030 | 98.4% | 1.025 → 1.027 |
+| *Qwen3.6 UD-Q2_K_XL, p3* | | 0.0043 | 0.0003 | 0.050 | 98.4% | 1.202 → 1.203 |
+
+- **p2 is llama.cpp's answer token for token.** p1 and p3 part at one token each, where llama.cpp's own
+  probabilities were close: p1's sixth token " air" 0.320 against the engine's " sunlight" 0.294; p3's fifteenth
+  0.615 against 0.384. Both answers go on correct.
+- **The distance is mostly llama.cpp's own rounding.** Layer by layer (the 4th token, every stage's row whole:
+  `bench/llcb.cpp` with ggml's graph callback, the engine's `--dump-layers` with `STRATA_DUMP_DIR`) the embedding, the
+  n-gram rows and every stream norm are identical; the first difference is the hyper-connections' low-rank gate, 1.7%,
+  and it grows to 13% at the output. Computed exactly from the file's weights (float64, `bench/gate_exact.py`), layer
+  0's gate is 0.55% from the engine's and 1.98% from llama.cpp's: on the CPU llama.cpp quantizes the gate's 256
+  activations for Q6_K's dot product in one Q8_K block with one scale, and they reach 22 against a typical 1.9; the
+  engine's 32-value blocks lose less. Qwen3.6 has no such product, which is why its numbers are closer.
+
+### The sparse attention past 2,051 positions
+
+Each of Qwen4's ten attention layers attends, past 2,051 positions, to 2,048 cells the indexer picks and the query's
+own incomplete block (llama.cpp's `build_qsa_top_k`, `build_attn_qsa`). The engine keeps every position's raw indexer
+key (fp16, 256 bytes a layer, saved and restored with the caches' rows); a call past the budget pools the whole
+blocks' keys (the mean of 4, normed, turned at the block's first position), scores them against each query
+(`sum over 4 heads of relu(q . k)`), picks the best 512 blocks a query (`qsa_select`: a binary search for the 512th
+score on its bits, the earlier block of equal ones), gathers those cells' K and V rows and runs the unchanged
+`attend()` over them alone (the keys were turned when stored, so the result is the attention restricted to the
+cells). Each query's count is known on the host, so nothing waits for the card. A layer past the budget is not a
+recorded graph. `STRATA_QSA=0` keeps the attention dense, for comparison.
+
+Checked against llama.cpp at the long prompt's last token (position 2,538, 634 whole blocks), each attention layer:
+
+| layer | the indexer's query | the blocks' scores | blocks only one of the two picks (of 512) |
+|---:|---|---|---:|
+| 3 | rel L2 0.019, cos 0.99982 | rel L2 0.016, cos 0.99994 | 3 |
+| 7 | 0.033, 0.99945 | 0.015, 0.99992 | 3 |
+| 11 / 15 / 19 / 23 / 27 / 31 | | | 4 / 7 / 9 / 10 / 12 / 9 |
+| 35 | | | 22 |
+| 39 | 0.082, 0.99661 | 0.086, 0.99658 | 18 |
+
+**Every block the two disagree on is at the cut:** in layer 3 the engine's three extra blocks score 26.98–27.15 in
+llama.cpp, whose 512th best is 27.19, and the three it left out 27.19–27.88. The disagreements grow with the layer as
+the residual's difference does (section 15's 2–9%).
+
+Over the 64 tokens after the long prompt (`m5f.sh`):
+
+| engine | KL to llama.cpp, mean / median / max | top-1 same | perplexity, llama.cpp → engine |
+|---|---|---:|---|
+| with the indexer | 0.0068 / 0.00001 / 0.127 | 98.4% | 1.090 → 1.104 |
+| dense (`STRATA_QSA=0`) | 0.0064 / 0.00001 / 0.112 | 98.4% | 1.090 → 1.101 |
+| with the indexer against dense | 0.0012 | 96.9% | |
+
+On this prompt the selection changes little (the two engines differ less than each differs from llama.cpp); it is
+the picks above that check it.
+
+### Speed: the head's rows against the prompt's batch (suites m5-grid-*)
+
+One run each, no guesses (Qwen4's block is M6's), every routed expert on the CPU, `--max-context 4096`, under the
+capped clocks (the cores at 1.34 GHz on average while busy). p1–p3: 128 tokens (p1's answer ends at 55); long: the
+2,538-token prompt, then 64 tokens, past the indexer's budget.
+
+| head rows on the card | prompt batch | decode p1 / p2 / p3 (tok/s) | long: prompt read | long: decode | peak |
+|---:|---:|---|---:|---:|---:|
+| 65,536 | 64 | 12.81 / 14.34 / 13.63 | 57.8 | 11.58 | 1863 MiB |
+| 32,768 | 384 | 18.46 / 18.72 / 18.81 | **101.3** | 11.64 | **1991 MiB** |
+| 98,304 | 128 | 17.38 / 16.85 / 17.68 | 73.6 | 12.79 | 1959 MiB |
+| **65,536** | **128** | **18.56 / 18.71 / 18.69** | 73.7 | 13.42 | 1905 MiB |
+
+- **Batches of 64 decode a quarter slower** whatever the head; from 128 on the head's split hardly moves decode in
+  this range (the CPU's rows take a few milliseconds of a 53 ms token).
+- **Batches of 384 read the long prompt 1.4× faster but take the whole card** at 2,600 tokens of context, which
+  leaves the attention caches no room to grow. **The 2 GB card's own settings for Qwen4 are now 65,536 rows and batches
+  of 128** (`small_card_settings()`, and every routed expert on the CPU: the card has no room for a cache of them).
+- **Decode is 18.7 tok/s on short prompts and 13.4 past the indexer's budget.** Against Qwen3.6 UD-Q2_K_XL's 26 without
+  guesses: the dense part read for every token is 1,492 MiB against 1,065, the head's rows on the CPU, and the n-gram
+  layer and (past the budget) the attention layers are not recorded graphs. Past the budget each attention layer
+  pools every block, scores, selects and gathers 2,051 rows a token: 21 ms of the token at 2,600 positions, which a
+  cache of the blocks' keys and recorded launches would cut.
+
 ## The data
 
 On the ML350, under `~/2gbvram/`:
@@ -1105,11 +1493,11 @@ On the ML350, under `~/2gbvram/`:
 | Every run, one row each | `results/bench.db` (SQLite, table `runs`), `results/runs.jsonl`, `results/runs.csv` |
 | Means and spreads | `results/summary.csv` |
 | Each run's own output | `results/raw/<suite>-<test>-r<run>-<args hash>.{json,out,err,vram}`: llama-bench's JSON or the engine's answer and stderr, and the 50 ms VRAM samples |
-| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py`, `m2_check.py`, `m3_check.py` and `m3card_check.py` (sections 8, 9, 11 and 12), `cmp_ans.py` (two answers' first differing token), and the drivers `night.sh` to `night13.sh`, `m2x.sh` to `m2x4.sh` (section 9's exploration) and `m3x.sh`, `m3x2.sh` (section 11's); `m3iq.sh`, `m3bench.sh` and `m3iq_table.py` (section 10); section 12's `prof1.sh`, `prof2.sh` and `trace_an.py` (the `nvprof` traces), `tbo.sh` (llama.cpp's `test-backend-ops`), `il_bench.sh` and `m4q.sh` |
-| Logs and each driver's tables | `night/` to `night9/` and `m2x/` to `m2x4/`: `log.txt`, and `results.md` for the first four, `night8/` (section 8, both suites) and `night9/` (section 9, with the `nvprof` profile) and `night10/` (section 11); `m3x/`, `m3x2/` and `night11/` have their logs. Section 12: `m4c/` (the `nvprof` traces `trace-*.csv` of M3's binary and `trace2-*.csv` of the first Pascal build, `il_bench.txt`, the first look's log), `night12/` (suite m3-card) and `night13/` (the final build's log, its tests' logs, `bench-r1.log` to `bench-r3.log`, and suites m3-card-final and m3-card-final-planner); the prototypes in `proto/`. `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
+| The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py`, `m2_check.py`, `m3_check.py`, `m3card_check.py`, `m3card2_check.py` and `m4_table.py` (sections 8, 9, 11, 12, 13 and 14), `cmp_ans.py` (two answers' first differing token), and the drivers `night.sh` to `night14.sh`, `m2x.sh` to `m2x4.sh` (section 9's exploration) and `m3x.sh`, `m3x2.sh` (section 11's); `m3iq.sh`, `m3bench.sh` and `m3iq_table.py` (section 10); section 12's `prof1.sh`, `prof2.sh` and `trace_an.py` (the `nvprof` traces), `tbo.sh` (llama.cpp's `test-backend-ops`), `il_bench.sh` and `m4q.sh`; section 13's `c2build.sh`, `c2build2.sh`, `c2b.sh` and `c2prof.sh` (the builds and profiles on the way), `kshape.py` and `kseq.py` (a trace's kernels by shape, in order); section 14's `m4a.sh` to `m4d.sh`, `gate.sh`, `gate2.sh`, `gate3.sh` (the quality gate's runs) and `gate_record.py` (its rows in the database); section 15's `q4split.py` (llama.cpp's GGUF of Qwen4), `llgen.cpp` (llama.cpp's greedy reference), `llcb.cpp` (llama.cpp's tensors through ggml's graph callback), `gate_exact.py` (layer 0's gate in float64), `picks_why.py`, `m5a.sh`, `m5a2.sh`, `m5b.sh` to `m5f.sh`, `m5h.sh`, `m5i.sh`, `m5s.sh`, `m5z.sh`, `m5build.sh`, `night15.sh` and `night16.sh` |
+| Logs and each driver's tables | `night/` to `night9/` and `m2x/` to `m2x4/`: `log.txt`, and `results.md` for the first four, `night8/` (section 8, both suites) and `night9/` (section 9, with the `nvprof` profile) and `night10/` (section 11); `m3x/`, `m3x2/` and `night11/` have their logs. Section 12: `m4c/` (the `nvprof` traces `trace-*.csv` of M3's binary and `trace2-*.csv` of the first Pascal build, `il_bench.txt`, the first look's log), `night12/` (suite m3-card) and `night13/` (the final build's log, its tests' logs, `bench-r1.log` to `bench-r3.log`, and suites m3-card-final and m3-card-final-planner); the prototypes in `proto/`. Section 13: `c2/` (the intermediate builds' tests, benches and profiles) and `night14/` (the final build's log, tests, `bench-*-r1.log` to `-r3.log`, `prof.txt` and the trace, the suites); `proto/gdn.cu`, `proto/gv.cu` and `proto/ghz.c` (the clock probe). Section 14: `m4/` (log, the loads' output, `llref.cpp` and `klcmp.cpp`, `code.txt` and `code.ids`, the references `ref-Q3_K_M.f32` and `ref-Q4_K_M.f32`, the engine's dumps' logs) and `gate/` (the gate's log, each model's run config, server log, `run.py`'s JSON and text). Section 15: `m5/` (`log.txt`; the prompts `p1.ids` to `p3.ids` and `long/plong.ids`; llama.cpp's references `ref-p1.ids` to `ref-p3.f32` and `long/ref.*`; each check's directory; `vec-*` and `stages-*`, `picks-*` (the rows and picks of both); `q36/`, the Qwen3.6 baseline), and llama.cpp's GGUF of Qwen4 in `models/Qwen4-35B-A3B-UD-IQ2_XS-llama.gguf`. `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
 | The first flash attention attempt | `fa-ub512/` (and suite `fa-ub512` in the database) |
 | Section 10 | `m3iq/`: `log.txt` and the bench's three runs `bench-r1.txt` to `bench-r3.txt`.  The branch's clone and build are in `iq/` (`iq/build-mmq/`), with `iq/bin/strata-fourgbvram.base` (base) and `iq/bin/strata-fourgbvram.unpack` (unpack) |
-| The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final), `bin/strata-fourgbvram.m2` (M2 with MMQ), `bin/strata-fourgbvram.m2-own` (M2 with Strata's own products) `bin/strata-fourgbvram.m3` (M3 as merged, suites m3-final and m3-planner), `bin/strata-fourgbvram.m4c-a` (the first Pascal build, suite m3-card) and `bin/strata-fourgbvram.m3c` (M3 with the Pascal products as committed, suites m3-card-final and m3-card-final-planner, also in `2gbVramStrata/build-sm61-mmq/`) |
+| The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final), `bin/strata-fourgbvram.m2` (M2 with MMQ), `bin/strata-fourgbvram.m2-own` (M2 with Strata's own products) `bin/strata-fourgbvram.m3` (M3 as merged, suites m3-final and m3-planner), `bin/strata-fourgbvram.m4c-a` (the first Pascal build, suite m3-card) `bin/strata-fourgbvram.m3c` (M3 with the Pascal products as committed, suites m3-card-final and m3-card-final-planner, and the control of m3-card2), `bin/strata-fourgbvram.c2a` to `.c2e` (section 13's intermediate builds), `bin/strata-fourgbvram.c2f` (section 13's final build, suites m3-card2 and m3-card2-planner), `bin/strata-fourgbvram.m4a` (with `--dense-type`, suites m4-explore and m4-gate), and section 15's builds on the way, `bin/strata-fourgbvram.m5-*` (`m5-g`: the grid; `m5-z`: the closing checks) |
 
 The `runs` table has these columns:
 - `time suite tool test run exit tps peak_mib wall_ms threads flash_attn n_prompt n_gen n_depth governor model args

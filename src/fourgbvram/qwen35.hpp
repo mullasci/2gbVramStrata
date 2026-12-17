@@ -5,6 +5,10 @@
 // attention over the keys and values of every token so far, with a rotary embedding and a gate on its output.
 // Every layer's FFN is routed experts with a gated shared one.  One more block after the model's, with the plain
 // attention, guesses a token ahead.
+//
+// Qwen4 (llama.cpp architecture "qwen4exp") is the same layers with four residual streams joined by low-rank
+// hyper-connections in place of the norms, a sigmoid where Qwen3.6's delta net gates its output with a SiLU, and one
+// layer that adds an embedding of the last three tokens, gathered from an n-gram table that stays in host RAM.
 #pragma once
 
 #include "engine.hpp"
@@ -38,9 +42,11 @@ protected:
     bool scratch_layouts() const override { return true; }
 #endif
     int widest() const override;
-    int streams() const override { return 1; }
+    int streams() const override { return hc_; }
     void layer_head(Layer& L, int il, int n) override;
     void layer_tail(Layer& L, int il, int n) override;
+    void shift_rows(ptrdiff_t by) override;
+    bool output_norm() const override { return !qwen4_; }
     void prefetch_layer(int il, int n) override;
     void output_rows(int first, int rows, float* h) override;
     void route(int il, const float* logits, int32_t token, int* ids, float* w, float* tmp) const override;
@@ -97,6 +103,17 @@ private:
         block_q4_0* h_v_q4     = nullptr;
         int next_attn = -1;   ///< for a layer: the next attention layer (kv-resident's prefetch target), or -1
         Dev sh_gate_inp;   ///< the shared expert's gate
+        // Qwen4: the hyper-connections before the token mixer and before the FFN, each its streams' norm weights
+        // (hc * n_embd), its down projection with the inject rows after it (hc_lr + hc outputs) and its up one
+        Dev hc_attn_norm, hc_attn_di, hc_attn_up, hc_ffn_norm, hc_ffn_di, hc_ffn_up;
+        // Qwen4's n-gram layer: its key and value projections, the three grouped norms' weights, the convolution's
+        // taps, and in state_ the convolution's history ((kern - 1) * n-gram rows of hc * n_embd, oldest first)
+        Dev ple_key, ple_value, ple_nk, ple_nq, ple_nc, ple_conv;
+        float* ple_hist = nullptr;
+        // Qwen4's indexer (an attention layer's): its query and key projections and their norms, and every
+        // position's raw key, fp16 (as llama.cpp's indexer cache), which travels with the layer's cache rows
+        Dev idx_q, idx_k, idx_qn, idx_kn;
+        uint16_t* idx_raw = nullptr;
     };
 
     /// Rows per staging buffer for the cold rows of a streamed cache (kv_stage_rows() takes at most this many).
@@ -137,7 +154,58 @@ private:
     void turn_of(int64_t row, int32_t* thw) const;
     const int32_t* turns(int64_t pos, int n, int64_t* first);
 
+    // Qwen4
+    /// The streams' read before a token mixer, an FFN or the output (llama.cpp's build_hc_mix): each stream normed
+    /// with its weights (hx_), the low-rank gate (di_out gets down | inject, `stride` a token; hlo_, hg_), and the
+    /// streams gated and averaged into out.
+    void hc_in(const Dev& norm, const Dev& di, const Dev& up, float* di_out, int stride, const float* r, float* out,
+               int n);
+    void ple(Block& B, int n);
+    size_t ple_hist_floats() const;
+    /// Qwen4's sparse attention for n tokens from position pos, past qsa_budget() positions (llama.cpp's
+    /// build_qsa_top_k and build_attn_qsa): each query's cells by the indexer, their cache rows gathered, attend() on
+    /// those alone.  q_ holds the queries; att_ gets the attention.
+    void qsa_attend(Block& B, int64_t pos, int n, int64_t first, const int32_t* axes);
+    /// The positions a query attends to at most: the indexer's whole blocks and its own incomplete one.
+    int qsa_budget() const { return idx_top_k_ + idx_ratio_ - 1; }
+    /// The cells query position p attends to (qsa_select()'s count).
+    int qsa_cells(int64_t p) const {
+        const int64_t whole = (p + 1) / idx_ratio_;
+        return (int) (std::min<int64_t>(whole, idx_top_k_ / idx_ratio_) * idx_ratio_ + (p + 1 - whole * idx_ratio_));
+    }
+    size_t idx_row_bytes() const { return idx_heads_ > 0 ? (size_t) n_attn_ * idx_dim_ * sizeof(uint16_t) : 0; }
+
     std::vector<Block> blocks_;   ///< one a layer of layers_
+    bool qwen4_ = false;          ///< architecture qwen4exp
+    int hc_ = 1, hc_lr_ = 0;      ///< Qwen4: residual streams, and the hyper-connections' rank
+    Dev hc_head_norm_, hc_head_down_, hc_head_up_;   ///< Qwen4: the output's read of the streams
+    int ple_layer_ = -1;          ///< Qwen4: the layer with the n-gram embeddings, or -1
+    int ple_ngram_ = 0, ple_per_ = 0, ple_kern_ = 0, ple_dim_ = 0, ple_heads_ = 0;
+    int32_t ple_eos_ = 0;
+    std::vector<uint64_t> ple_mult_;
+    std::vector<uint32_t> ple_off_, ple_size_;
+    const uint8_t* ple_table_ = nullptr;   ///< the n-gram table in the mapped file, a row ple_row_ bytes
+    size_t ple_row_ = 0;
+    uint32_t ple_type_ = 0;
+    /// The tokens the n-gram layer took, by position modulo kPleRing: a call's predecessors are the last ones.
+    static constexpr int kPleRing = 64;
+    int32_t ple_tok_[kPleRing] = {};
+    int64_t ple_tok_at_[kPleRing] = {};
+    // Qwen4 scratch: the streams normed, the gates, the low-rank activations, the attention's and the FFN's
+    // down|inject rows (hdf_ from layer_head() to layer_tail()), the n-gram layer's embeddings (and their pinned
+    // copy), values and gates
+    float *hx_ = nullptr, *hg_ = nullptr, *hlo_ = nullptr, *hda_ = nullptr, *hdf_ = nullptr;
+    float *emb_ = nullptr, *pval_ = nullptr, *pg_ = nullptr, *h_emb_ = nullptr;
+    void* ple_ev_ = nullptr;   ///< the last copy out of h_emb_ is through
+    // Qwen4's indexer: heads, key length, the whole blocks a query keeps (top_k / ratio) and the positions a block
+    int idx_heads_ = 0, idx_dim_ = 0, idx_top_k_ = 0, idx_ratio_ = 0;
+    static constexpr int kQsaGroup = 4;   ///< the queries whose rows are gathered at a time
+    float *iq_ = nullptr, *iqn_ = nullptr, *ikr_ = nullptr;   ///< a call's indexer queries (raw, normed and turned), keys
+    float *ipool_ = nullptr, *ikb_ = nullptr;   ///< every whole block's pooled key, then normed and turned
+    int32_t* blk_axes_ = nullptr;               ///< a block's position on the three axes: its first
+    int32_t* icells_ = nullptr;                 ///< kQsaGroup queries' cells, qsa_budget() a query
+    int* icount_ = nullptr;
+    uint8_t* igather_ = nullptr;   ///< their gathered rows: K (codes, scales) then V, or K then V in fp16
     bool clover_ = false;         ///< a Clover file (architecture clover_moe): text only, its ssm_a is A_log itself
     int mask_ = -1;               ///< Clover's mask token, which its block of guesses is filled with; -1: no block
     float coreset_ = 0.f;         ///< Clover: a block's tokens choose among the experts of this share of its weight

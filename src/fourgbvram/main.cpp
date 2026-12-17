@@ -2350,6 +2350,13 @@ void usage() {
                  "                         q5_0, q4_0 or iq4_nl) at load: fewer bytes a token, and the answers move\n"
                  "                         a little (default: the file's types; setup gives an 8 GB card q5_k); off\n"
                  "                         or none says the default (the last --attn-requant counts)\n"
+                 "  --dense-type TYPE      Qwen3.6: its layers' Q8_0, F16 and BF16 projections and shared experts\n"
+                 "                         quantized again to TYPE (q5_k or q6_k) at load: fewer bytes on the card,\n"
+                 "                         and the answers move a little (default: the file's types); off or none\n"
+                 "                         says the default (the last --dense-type counts)\n"
+                 "  --head-rows N          the output matrix's first N rows on the card and the others' products on\n"
+                 "                         the CPU's threads: less VRAM, and a token waits for the CPU's rows\n"
+                 "                         (default: every row on the card)\n"
                  "  --loop-bf16            Inkling 2: its loop controllers' matrices in BF16, not F32;\n"
                  "                         --no-loop-bf16 says the default (F32; the last one counts)\n"
                  "  --prompt-int8          Inkling 2 on an RTX 20 (Turing): its prompt products on the int8 tensor\n"
@@ -2415,9 +2422,10 @@ int main(int argc, char** argv) {
             std::vector<std::string> flags = {
                 "--any-node", "--attn-requant", "--batch", "--batch-mtp", "--cache-bias", "--check-batch",
                 "--conversation-cache-min-free-mib", "--conversation-cache-min-tokens", "--conversation-cache-mib",
-                "--conversation-cache-slots", "--cpu-share", "--draft-model", "--draft-vocab", "--dump-layers",
+                "--conversation-cache-slots", "--cpu-share", "--dense-type", "--draft-model", "--draft-vocab",
+                "--dump-layers",
                 "--eos-ids", "--expert-gpu", "--expert-gpu-reserve-mib", "--expert-profile", "--expert-swaps",
-                "--follow", "--gap-warn-ms", "--gap-warnings", "--help", "--image-pad", "--images", "--kv",
+                "--follow", "--gap-warn-ms", "--gap-warnings", "--head-rows", "--help", "--image-pad", "--images", "--kv",
                 "--kv-policy", "--kv-resident", "--kv-vram-min-experts-mib", "--kv-whole", "--layer-split",
                 "--list-flags", "--lock-experts", "--lookup", "--loop-bf16", "--max-context", "--max-new",
                 "--min-p", "--metal-memory", "--metal-optimize", "--model", "--no-draft", "--no-gpu-experts",
@@ -2605,6 +2613,15 @@ int main(int argc, char** argv) {
             std::string t = val(), low = t;
             for (char& c : low) c = (char) std::tolower((unsigned char) c);
             o.attn_requant = (low == "off" || low == "none") ? std::string() : t;
+        }
+        else if (a == "--dense-type") {
+            std::string t = val();
+            for (char& c : t) c = (char) std::tolower((unsigned char) c);
+            o.dense_type = (t == "off" || t == "none") ? std::string() : t;
+        }
+        else if (a == "--head-rows") {
+            o.head_rows = std::atoi(val());
+            o.given |= strata::fourgbvram::kGivenHeadRows;
         }
         else if (a == "--loop-bf16") o.loop_bf16 = true;
         else if (a == "--no-loop-bf16") o.loop_bf16 = false;

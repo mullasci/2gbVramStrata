@@ -207,7 +207,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_executable(fourgbvram_gdn_mma_state_test src/fourgbvram/gdn_mma_state_test.cpp src/fourgbvram/engine.cpp src/fourgbvram/expert_card.cpp src/fourgbvram/glm5next.cpp
                    src/fourgbvram/qwen35.cpp src/fourgbvram/gemma4.cpp src/fourgbvram/deepseek4.cpp src/fourgbvram/lfm2moe.cpp
                    src/fourgbvram/flint.cpp src/fourgbvram/hy_v3.cpp src/fourgbvram/kolibri1.cpp src/fourgbvram/laguna.cpp src/fourgbvram/inkling2.cpp src/fourgbvram/inkling2_pictures.cpp src/fourgbvram/inkling2.cu src/fourgbvram/cpu_experts.cpp src/fourgbvram/kernels.cu
-                   src/fourgbvram/kernels_dsv4.cu src/core/conversation_memory.cpp)
+                   src/fourgbvram/kernels_dsv4.cu src/fourgbvram/kernels_qwen4.cu src/core/conversation_memory.cpp)
     target_include_directories(fourgbvram_gdn_mma_state_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
     target_link_libraries(fourgbvram_gdn_mma_state_test PRIVATE strata_fourgbvram_mmq strata_kernels strata_spec strata_quant
                          ${_strata_gpu_blas_target} ${_strata_gpu_runtime_target} CUDA::cuda_driver Threads::Threads)
@@ -215,7 +215,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
 
   add_executable(strata-fourgbvram src/fourgbvram/main.cpp src/fourgbvram/engine.cpp src/fourgbvram/expert_card.cpp src/fourgbvram/glm5next.cpp src/fourgbvram/qwen35.cpp
                             src/fourgbvram/gemma4.cpp src/fourgbvram/deepseek4.cpp src/fourgbvram/lfm2moe.cpp src/fourgbvram/flint.cpp src/fourgbvram/hy_v3.cpp
-                            src/fourgbvram/kolibri1.cpp src/fourgbvram/laguna.cpp src/fourgbvram/inkling2.cpp src/fourgbvram/inkling2_pictures.cpp src/fourgbvram/inkling2.cu src/fourgbvram/cpu_experts.cpp src/fourgbvram/kernels.cu src/fourgbvram/kernels_dsv4.cu
+                            src/fourgbvram/kolibri1.cpp src/fourgbvram/laguna.cpp src/fourgbvram/inkling2.cpp src/fourgbvram/inkling2_pictures.cpp src/fourgbvram/inkling2.cu src/fourgbvram/cpu_experts.cpp src/fourgbvram/kernels.cu src/fourgbvram/kernels_dsv4.cu src/fourgbvram/kernels_qwen4.cu
                             src/fourgbvram/spill.cpp src/core/conversation_memory.cpp src/core/conversation_file.cpp)
   target_include_directories(strata-fourgbvram PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
   # the driver's virtual memory calls: the attention caches grow with the conversation; on HIP they are HIP's
@@ -241,7 +241,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   add_executable(fourgbvram_draft_race_test src/fourgbvram/draft_race_test.cpp src/fourgbvram/engine.cpp src/fourgbvram/expert_card.cpp src/fourgbvram/glm5next.cpp
                                       src/fourgbvram/qwen35.cpp src/fourgbvram/gemma4.cpp src/fourgbvram/deepseek4.cpp
                                       src/fourgbvram/lfm2moe.cpp src/fourgbvram/flint.cpp src/fourgbvram/hy_v3.cpp src/fourgbvram/kolibri1.cpp src/fourgbvram/laguna.cpp src/fourgbvram/inkling2.cpp src/fourgbvram/inkling2_pictures.cpp src/fourgbvram/inkling2.cu
-                                      src/fourgbvram/cpu_experts.cpp src/fourgbvram/kernels.cu src/fourgbvram/kernels_dsv4.cu
+                                      src/fourgbvram/cpu_experts.cpp src/fourgbvram/kernels.cu src/fourgbvram/kernels_dsv4.cu src/fourgbvram/kernels_qwen4.cu
                                       src/core/conversation_memory.cpp)
   target_include_directories(fourgbvram_draft_race_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                          ${_strata_gpu_include_directories})
@@ -253,7 +253,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   add_executable(fourgbvram_logits_dump src/fourgbvram/logits_dump.cpp src/fourgbvram/engine.cpp src/fourgbvram/expert_card.cpp src/fourgbvram/glm5next.cpp
                                   src/fourgbvram/qwen35.cpp src/fourgbvram/gemma4.cpp src/fourgbvram/deepseek4.cpp
                                   src/fourgbvram/lfm2moe.cpp src/fourgbvram/flint.cpp src/fourgbvram/hy_v3.cpp src/fourgbvram/kolibri1.cpp src/fourgbvram/laguna.cpp src/fourgbvram/inkling2.cpp src/fourgbvram/inkling2_pictures.cpp src/fourgbvram/inkling2.cu
-                                  src/fourgbvram/cpu_experts.cpp src/fourgbvram/kernels.cu src/fourgbvram/kernels_dsv4.cu
+                                  src/fourgbvram/cpu_experts.cpp src/fourgbvram/kernels.cu src/fourgbvram/kernels_dsv4.cu src/fourgbvram/kernels_qwen4.cu
                                   src/core/conversation_memory.cpp)
   target_include_directories(fourgbvram_logits_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                      ${_strata_gpu_include_directories})
@@ -271,6 +271,12 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
                                                       ${_strata_gpu_include_directories})
   target_link_libraries(fourgbvram_norm_q8_test PRIVATE strata_kernels ${_strata_gpu_blas_target}
                                                   ${_strata_gpu_runtime_target})
+  # the Pascal launch shapes (pascal_launches()) against the usual ones, bit for bit; needs a card, run by hand
+  add_executable(fourgbvram_pascal_launches_test src/fourgbvram/pascal_launches_test.cu src/fourgbvram/kernels.cu)
+  target_include_directories(fourgbvram_pascal_launches_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                                              ${_strata_gpu_include_directories})
+  target_link_libraries(fourgbvram_pascal_launches_test PRIVATE strata_kernels ${_strata_gpu_blas_target}
+                                                          ${_strata_gpu_runtime_target})
   # a prompt batch's products with few outputs against the same sums on the host; needs a card, run by hand
   add_executable(fourgbvram_gemm_small_test src/fourgbvram/gemm_small_test.cu src/fourgbvram/kernels.cu)
   target_include_directories(fourgbvram_gemm_small_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include

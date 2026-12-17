@@ -38,6 +38,8 @@ const char* const kUsage =
     "  --kv fp16|fp8|q8_0     the attention caches' format, as strata-fourgbvram's\n"
     "  --threads N            the CPU experts' threads\n"
     "  --no-graphs            no recorded launches\n"
+    "  --dense-type q5_k|q6_k as strata-fourgbvram's: Qwen3.6's 8- and 16-bit projections quantized again\n"
+    "  --head-rows N          as strata-fourgbvram's: the output's first N rows on the card, the rest on the CPU\n"
     "  --no-gpu-experts       every routed expert on the CPU\n"
     "  --vram-reserve-mib N   VRAM left free after the expert cache is filled, as strata-fourgbvram's\n"
     "  --expert-profile FILE  the expert cache's order, as strata-fourgbvram's (read only: this tool never writes it)\n";
@@ -134,6 +136,9 @@ int main(int argc, char** argv) {
         strata::fourgbvram::Options o;
         o.model = argv[1];
         o.max_context = 4096;
+        // a card under 3 GiB takes strata-fourgbvram's own settings where no option says otherwise (M1): without
+        // them a 2 GB card has no room for Qwen3.6's recurrent state copies of the default window
+        o.small_card = true;
         std::vector<int32_t> prompt, decode;
         std::string out = ".";
         int vocab = 0, greedy = 0;
@@ -150,8 +155,11 @@ int main(int argc, char** argv) {
             else if (a == "--out") out = val();
             else if (a == "--vocab") vocab = number(a, val(), 0);
             else if (a == "--max-context") o.max_context = number(a, val(), 1);
-            else if (a == "--prompt-batch") o.prompt_batch = number(a, val(), 1);
-            else if (a == "--kv") {
+            else if (a == "--prompt-batch") {
+                o.prompt_batch = number(a, val(), 1);
+                o.given |= strata::fourgbvram::kGivenPromptBatch;
+            } else if (a == "--kv") {
+                o.given |= strata::fourgbvram::kGivenKv;
                 const std::string f = val();
                 if (f == "fp16") o.kv_format = strata::fourgbvram::KvFmt::kFp16;
                 else if (f == "fp8") o.kv_format = strata::fourgbvram::KvFmt::kFp8;
@@ -159,7 +167,15 @@ int main(int argc, char** argv) {
                 else throw std::runtime_error("--kv is fp16, fp8 or q8_0");
             } else if (a == "--threads") o.threads = number(a, val(), 0);
             else if (a == "--no-graphs") o.graphs = false;
-            else if (a == "--no-gpu-experts") o.gpu_experts = false;
+            else if (a == "--no-gpu-experts") {
+                o.gpu_experts = false;
+                o.given |= strata::fourgbvram::kGivenGpuExperts;
+            }
+            else if (a == "--dense-type") o.dense_type = val();
+            else if (a == "--head-rows") {
+                o.head_rows = number(a, val(), 0);
+                o.given |= strata::fourgbvram::kGivenHeadRows;
+            }
             else if (a == "--vram-reserve-mib") o.vram_reserve_mib = number(a, val(), 0);
             else if (a == "--expert-profile") o.profile = val();
             else throw std::runtime_error("unknown option " + a + "\n" + kUsage);

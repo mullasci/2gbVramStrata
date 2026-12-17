@@ -67,6 +67,7 @@ enum Given : unsigned {
     kGivenPromptBatch = 1u << 2,   ///< --prompt-batch
     kGivenStage = 1u << 3,         ///< --stage-mib
     kGivenGpuExperts = 1u << 4,    ///< --no-gpu-experts
+    kGivenHeadRows = 1u << 5,      ///< --head-rows
 };
 
 struct Options {
@@ -148,6 +149,11 @@ struct Options {
                                   ///< out (--skip-weight); 0: tail_skip decides
     std::string attn_requant;     ///< Inkling 2: its attention's six matrices quantized again to this type at load
                                   ///< (q4_0, q5_0, q5_k, q6_k or iq4_nl; --attn-requant); empty: the file's types
+    std::string dense_type;       ///< Qwen3.6: its layers' Q8_0, F16 and BF16 projections and shared experts
+                                  ///< quantized again to this type at load (q5_k or q6_k; --dense-type); empty: the
+                                  ///< file's types
+    int head_rows = 0;            ///< the output matrix's first this many rows on the card, the others' products on
+                                  ///< the CPU's threads (--head-rows); 0: every row on the card
     bool loop_bf16 = false;       ///< Inkling 2: its loop controllers' matrices in BF16, not the file's F32 (--loop-bf16)
     int prompt_int8 = -1;         ///< Inkling 2: on Turing its prompt products on the int8 tensor cores, as on Ampere
                                   ///< (gemm_iq_i8_turing()); -1: the default, off; 1: --prompt-int8; 0: --no-prompt-int8,
@@ -717,6 +723,9 @@ protected:
     /// The tokens of a window of t that leave the recurrent state as it is after them, a bit a token.
     unsigned snap_tokens(int t) const;
     /// The other names of a tensor or a metadata key in the files of this architecture, or null.
+    /// Whether the model has an output norm (output_norm.weight) for output_rows(): Qwen4's output reads its
+    /// residual streams with a norm of its own.
+    virtual bool output_norm() const { return true; }
     virtual const Names* tensor_alias(const char* name) const { (void) name; return nullptr; }
     virtual const Names* meta_alias(const char* key) const { (void) key; return nullptr; }
 
@@ -738,10 +747,13 @@ protected:
     /// attention's matrices so with --attn-requant: inkling2.cpp.)
     /// kExactBF16: an F32 tensor all of whose values are BF16 ones (exact_bf16()) goes to VRAM as BF16, the same
     /// values in half the bytes; any other as kAnyMat.
-    enum Want { kF32, kFloatMat, kAnyMat, kGuessMat, kExactBF16 };
+    /// kDenseMat: a layer's matrix that --dense-type quantizes again to dense_type_ where the file has it in Q8_0, F16
+    /// or BF16 (and its width is a whole number of super-blocks); as kAnyMat otherwise, and while dense_type_ is 0.
+    enum Want { kF32, kFloatMat, kAnyMat, kGuessMat, kExactBF16, kDenseMat };
     /// The tensor is F32 and every value of it is a BF16 one (its low 16 bits are zero).
     bool exact_bf16(const TensorInfo* t) const;
     uint32_t guess_type_ = 2;   ///< kTypeQ4_0
+    uint32_t dense_type_ = 0;   ///< kDenseMat's type (13 Q5_K, 14 Q6_K); 0: the file's types
     Dev upload(const TensorInfo* t, const std::string& name, int64_t n_in, int64_t n_out, Want want,
                float (*fix)(float) = nullptr);
     Dev upload_as(const TensorInfo* t, const std::string& name, int64_t n_in, int64_t n_out, Want want,
@@ -749,6 +761,20 @@ protected:
     float global_scale(const TensorInfo& t) const;
     const TensorInfo* tensor(int il, const char* name) const;
     const Shards& home(const TensorInfo& t) const;
+    /// Rows [first, first + count) of a matrix's tensor as a tensor of its own: same name and file, its offset moved on
+    /// (a merged tensor's part, or the output's rows that go to the card).  home() knows it as gg_'s.
+    const TensorInfo* row_view(const TensorInfo* t, int64_t first, int64_t count);
+    std::vector<std::unique_ptr<TensorInfo>> tensor_views_;   ///< row_view()'s
+    /// The logits of m rows of normed outputs h (n_embd_ a row) into dst (n_vocab_ a row): output_'s rows on the card,
+    /// with --head-rows the others' on the CPU's threads from the mapped file (head_card_ < n_vocab_).
+    void head_logits(const float* h, float* dst, int m);
+    int head_card_ = 0;                  ///< the output's rows on the card: n_vocab_ unless --head-rows
+    const uint8_t* head_host_ = nullptr; ///< the others, in the mapped file, head_row_ bytes a row of type head_type_
+    size_t head_row_ = 0;
+    uint32_t head_type_ = 0;
+    float* h_head_ = nullptr;            ///< pinned: head_logits()' rows (n_embd_ each) and the CPU's logits
+    std::vector<uint8_t> head_act_;      ///< the rows quantized for the CPU's dot products
+    int head_cap_ = 0;                   ///< the rows h_head_ holds
     const MetaValue* meta_in(const Shards& g, const char* key) const;
     /// A number of the model's shape, which its file must have.
     int shape_i(const char* key) const;

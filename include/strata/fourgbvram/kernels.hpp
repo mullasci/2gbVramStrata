@@ -13,6 +13,13 @@
 
 namespace strata::fourgbvram {
 
+/// Launch shapes for a card whose blocks wait on their reads, the GTX 1050 of 2gbVramStrata (docs/BENCH-2GB.md,
+/// section 13): gdn_step()'s state update four columns a warp in blocks of two warps, and gemv_f32(), gemv_bf16() and
+/// gemv_pair() R warps an output where a block of V warps had it.  Each output's arithmetic is the same, so are its
+/// bits.  mode 0: off (the default); 1: on cards of compute capability 6.1; 2: on any card.  CUDA only.
+void pascal_launches(int mode);
+int pascal_launches();
+
 /// y[o] = sum_i w[o * n_in + i] * x[(o / rows_per_x) * n_in + i], o in [0, n_out).  With rows_per_x == n_out it is
 /// a plain matrix-vector product; a smaller value gives each group of rows its own input (the per-head MLA
 /// projections), so a token's x is n_in * n_out / rows_per_x long.
@@ -70,6 +77,48 @@ void hc_mean(const float* r, float* y, int n_embd, int rows, void* stream);
 /// rs the flat RMS norm's scale.  fn: hc rows of hc * n_embd.  mix: hc + 1 floats a token of scratch.
 void hc_head(const float* r, const float* fn, const float* scale, const float* base, float* mix, float* y,
              int n_embd, int rows, float norm_eps, float hc_eps, void* stream);
+
+// Qwen4's hyper-connections and n-gram embedding layer (kernels_qwen4.cu; llama.cpp's qwen4exp graph).  A token's
+// residual is hc streams of n_embd values, stream after stream.
+/// y[t, c] = x[t, c] / rms(x[t, c]) * w[c]: each stream normed over its own n_embd values, w[c] its n_embd weights.
+void hc_norm(const float* x, const float* w, float* y, int n_embd, int hc, int rows, float eps, void* stream);
+/// lo = silu(di * inv_hc) over the first lr values of each row of di, rows `stride` values apart.
+void hc_lo(const float* di, float* lo, int lr, int stride, float inv_hc, int rows, void* stream);
+/// out[t] = mean over c of xn[t, c] * sigmoid(gate[t, c]).
+void hc_mix(const float* xn, const float* gate, float* out, int n_embd, int hc, int rows, void* stream);
+/// r[t, c] += x[t] * 2 * sigmoid(inj[t * stride + c] / hc).
+void hc_combine(const float* x, const float* inj, int stride, float* r, int n_embd, int hc, int rows, void* stream);
+/// g[t, c] = sigmoid(sign(s) * sqrt(max(|s|, 1e-6))), s the dot product of key[t, c] and r[t, c] RMS-normed with
+/// wk[c] and wq[c], over sqrt(n_embd).
+void ple_gate(const float* key, const float* r, const float* wk, const float* wq, float* g, int n_embd, int hc,
+              int rows, float eps, void* stream);
+/// x[t, c] = value[t] * g[t, c] RMS-normed with wc[c]: the n-gram layer's convolution input.
+void ple_conv_in(const float* value, const float* g, const float* wc, float* x, int n_embd, int hc, int rows,
+                 float eps, void* stream);
+/// r[t, ch] += value[t, ch % n_embd] * g[t, ch / n_embd] + silu(sum_k w[ch * kern + k] * x[t - (kern-1-k)*dil, ch]),
+/// the inputs before the call's from hist ((kern-1)*dil rows a channel, oldest first), which then gets the last ones.
+void ple_conv(const float* x, const float* value, const float* g, const float* w, float* hist, float* r, int n_embd,
+              int hc, int kern, int dil, int rows, void* stream);
+// Qwen4's sparse attention (llama.cpp's build_qsa_top_k): an indexer picks the blocks of `ratio` positions a query
+// attends, by a pooled key a block.
+/// rows raw indexer keys (dim floats each) into an fp16 cache of dim values a position, at positions pos...
+void qsa_store(const float* k, void* cache, int64_t pos, int rows, int dim, void* stream);
+/// out[b] = the mean of the cache's positions [b * ratio, (b + 1) * ratio), for blocks b < blocks (floats).
+void qsa_pool(const void* cache, float* out, int blocks, int dim, int ratio, void* stream);
+/// score[t * score_stride + b] = sum over the heads of relu(q[t, h] . kb[b]), q: heads * dim a row, kb: dim a block.
+void qsa_score(const float* q, const float* kb, float* score, int heads, int dim, int rows, int blocks,
+               int score_stride, void* stream);
+/// Query t (at position pos + t) gets its cells in cells[t * cells_stride...], ascending, and their count in count[t]:
+/// the `budget` best-scored whole blocks before its own incomplete one (all of them where there are no more; the
+/// earlier one of equal scores), each block's ratio positions, then the incomplete block's up to its own position.
+void qsa_select(const float* score, int score_stride, int64_t pos, int rows, int budget, int ratio, int32_t* cells,
+                int cells_stride, int* count, void* stream);
+/// For query g < rows: its cells' rows of a cache (bytes each, pitch apart) into dst rows g * dst_rows + j.
+void qsa_gather(const void* src, size_t pitch, int bytes, const int32_t* cells, int cells_stride, const int* count,
+                int rows, int max_cells, void* dst, int dst_rows, void* stream);
+/// The gated delta net's output gate: sigmoid(z) (Qwen4) instead of silu(z) (Qwen3.5 and 3.6), for every launch of
+/// gdn_step(), gdn_step_seqs() and gdn_block() after the call.
+void gdn_sigmoid_gate(bool on);
 
 /// The three causal convolutions of a KDA layer and their SiLU.  proj: the q projections of every row, then the k,
 /// then the v (3 * rows * d_inner); out has the same layout.  state: 3 * d_inner * (d_conv - 1) past inputs, oldest

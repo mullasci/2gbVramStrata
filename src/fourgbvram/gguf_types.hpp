@@ -14,7 +14,7 @@
 
 namespace strata::fourgbvram {
 
-constexpr uint32_t kTypeF16 = 1, kTypeQ4_0 = 2, kTypeNVFP4 = 40;   // (kTypeF32 and kTypeBF16 are runtime.hpp's)
+constexpr uint32_t kTypeF16 = 1, kTypeQ4_0 = 2, kTypeQ8_0 = 8, kTypeNVFP4 = 40;   // (kTypeF32, kTypeBF16: runtime.hpp)
 
 /// Bytes of a block of the type and the values it holds; 0 for a type the table does not know.
 inline size_t type_block_bytes(uint32_t type) {

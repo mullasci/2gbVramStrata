@@ -3083,6 +3083,32 @@ bool pascal_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
 #endif
 }
 
+// native_mmvq_pair()'s two matrices in one Pascal launch, one column, where both take it: each row's bits are those
+// its own matrix's pascal_mmvq() call gives, so the pair's are the two calls'.
+bool pascal_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
+                      int n_in, int n_out1, int n_out2, int ncols, void* stream) {
+#if defined(__HIPCC__)
+    (void) ggml_type, (void) w1, (void) w2, (void) x_q8_1, (void) y1, (void) y2, (void) n_in, (void) n_out1,
+        (void) n_out2, (void) ncols, (void) stream;
+    return false;
+#else
+    if (!pascal_on() || ncols != 1 || !w2 || !y2 || !pmv::takes(ggml_type, w1, x_q8_1, n_in, n_out1, ncols) ||
+        !pmv::takes(ggml_type, w2, x_q8_1, n_in, n_out2, ncols))
+        return false;
+    validate_pointer(w1);
+    validate_pointer(w2);
+    validate_pointer(x_q8_1);
+    validate_pointer(y1);
+    validate_pointer(y2);
+    validate_stream(stream);
+    strata::dispatch::kernel(strata::dispatch::kDense, 40, ggml_type, n_in, n_out1 + n_out2, ncols);   // BW-MEASURE
+    pmv::run_pair(ggml_type, w1, w2, static_cast<const Q81Block*>(x_q8_1), y1, y2, n_in, n_out1, n_out2,
+                  static_cast<cudaStream_t>(stream));
+    launch_check();
+    return true;
+#endif
+}
+
 // ============================ STRATA_Q8_PACKED=1: the packed Q8_0 decode layout (opt-in) ============================
 //
 // A lossless load-time repack of a Q8_0 matrix: the SAME int8 values in a qs plane (row-major, n_in bytes per row)
@@ -4385,6 +4411,7 @@ void q8_0_pair_launch(const Q80Block* w1, const Q80Block* w2, const Q81Block* x,
 bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
                       int n_in, int n_out, int ncols, void* stream, int n_out2) {
     if (n_out2 <= 0) n_out2 = n_out;
+    if (pascal_mmvq_pair(ggml_type, w1, w2, x_q8_1, y1, y2, n_in, n_out, n_out2, ncols, stream)) return true;
     using F = SmallTraits<Q80Block, 8>;
     // only where both calls would run native_mmvq_multi_kernel<F, ncols, WARPS, 1> (exact layout, not packed)
     if (ggml_type != 8 || !g_multi_exact || ncols < 2 || ncols > 8 || n_out <= 0 || n_in <= 0 || n_in % 32 != 0 ||

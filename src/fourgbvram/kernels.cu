@@ -19,6 +19,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -28,6 +29,38 @@
 
 namespace strata::fourgbvram {
 namespace {
+
+// pascal_launches(): 0 off, 1 on a card of compute capability 6.1, 2 on any card.
+int g_pascal_launches = 0;
+
+// gdn_sigmoid_gate(): the gated delta net's output gate is sigmoid(z) (Qwen4), not silu(z).
+int g_gdn_sigmoid = 0;
+
+// Whether this call's device takes the Pascal launch shapes (pascal_launches()).  The card's answer is kept per device.
+bool pascal_launch() {
+#if defined(STRATA_USE_HIP) || defined(STRATA_GPU_METAL)
+    return false;   // 32-lane warps
+#else
+    if (g_pascal_launches == 0) return false;
+    if (g_pascal_launches == 2) return true;
+    static std::atomic<int> ok[16];   // by device ordinal: 0 unknown, 1 sm_61, -1 another card
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) {
+        cudaGetLastError();
+        return false;
+    }
+    int v = ok[dev].load(std::memory_order_relaxed);
+    if (v == 0) {
+        int major = 0, minor = 0;
+        const bool got = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+                         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess;
+        if (!got) cudaGetLastError();
+        v = got && major == 6 && minor == 1 ? 1 : -1;
+        ok[dev].store(v, std::memory_order_relaxed);
+    }
+    return v == 1;
+#endif
+}
 
 constexpr int WARP = 32;
 constexpr int HC = 4;   // hyper-connection streams; the model's hc_mult, checked at load
@@ -197,6 +230,73 @@ __global__ void gemv_rows_kernel(const W* __restrict__ w1, const W* __restrict__
     }
 }
 
+// gemv_kernel, gemv_pair_kernel and gemv_rows_kernel with R warps an output in place of a block of V (pascal_launch():
+// a card whose blocks wait on their reads).  Warp r plays the block's warps [r V / R, (r + 1) V / R), lane l thread
+// 32 v + l of each, and takes every token's sum against its row.  A thread's terms, each warp's butterfly and the
+// warps' sum in order from 0 are those kernels', so an output's bits are theirs.  A warp's V / R butterflies go
+// together: at each of the first levels a lane keeps half of its values, the half its partner does not, and adds the
+// partner's; a + b is b + a, so every value is the one the plain butterfly has, and after them lane (u << (5 - L))
+// has the sum of value u.  On the GTX 1050 Qwen3.6's router (F32, 2048 x 256) took 51 us as a block an output, a
+// block's 512 threads reading four floats each and summing behind two barriers, and takes 29 us.
+constexpr int SPLIT_TERMS = 4;   // a thread's terms at most: n_in up to 4 sum_threads(n_in), 4096
+
+template<typename W, int V, int R>
+__global__ void __launch_bounds__(R * WARP)
+gemv_split_kernel(const W* __restrict__ w1, const W* __restrict__ w2, const float* __restrict__ x,
+                  float* __restrict__ y1, float* __restrict__ y2, int n_in, int n_out1, int n_out2, int per1,
+                  int rows) {
+    constexpr int VR = V / R, K = SPLIT_TERMS;
+    constexpr int L = VR >= 32 ? 5 : VR >= 16 ? 4 : VR >= 8 ? 3 : VR >= 4 ? 2 : VR >= 2 ? 1 : 0;
+    __shared__ float part[V][GEMV_ROWS];
+    const int lane = int(threadIdx.x) & (WARP - 1), r = int(threadIdx.x) / WARP;
+    const bool second = int(blockIdx.x) >= n_out1;
+    const int o = second ? int(blockIdx.x) - n_out1 : int(blockIdx.x);
+    const int n_out = second ? n_out2 : n_out1, per = second ? n_out2 : per1;
+    const W* wr = (second ? w2 : w1) + size_t(o) * n_in;
+    float wv[VR * K];
+#pragma unroll
+    for (int k = 0; k < K; ++k)
+#pragma unroll
+        for (int u = 0; u < VR; ++u) {
+            const int i = lane + WARP * (r * VR + u + V * k);
+            wv[u + VR * k] = i < n_in ? ldw(wr, i) : 0.0f;
+        }
+    for (int t = 0; t < rows; ++t) {
+        const float* xr = x + (size_t(t) * size_t(n_out / per) + size_t(o / per)) * n_in;
+        float a[VR];
+#pragma unroll
+        for (int u = 0; u < VR; ++u) {
+            a[u] = 0.0f;
+#pragma unroll
+            for (int k = 0; k < K; ++k) {
+                const int i = lane + WARP * (r * VR + u + V * k);
+                if (i < n_in) a[u] += wv[u + VR * k] * xr[i];
+            }
+        }
+#pragma unroll
+        for (int l = 0; l < L; ++l) {
+            const int off = 16 >> l, half = (VR >> l) / 2;
+            const bool up = lane & off;
+#pragma unroll
+            for (int j = 0; j < half; ++j) {
+                const float send = up ? a[j] : a[j + half], keep = up ? a[j + half] : a[j];
+                a[j] = keep + __shfl_xor_sync(0xffffffff, send, off, WARP);
+            }
+        }
+        float b = a[0];
+#pragma unroll
+        for (int off = 16 >> L; off > 0; off >>= 1) b += __shfl_xor_sync(0xffffffff, b, off, WARP);
+        if ((lane & ((1 << (5 - L)) - 1)) == 0) part[r * VR + (lane >> (5 - L))][t] = b;
+    }
+    __syncthreads();
+    if (int(threadIdx.x) < rows) {
+        float s = 0.0f;
+#pragma unroll
+        for (int v = 0; v < V; ++v) s += part[v][threadIdx.x];
+        (second ? y2 : y1)[size_t(threadIdx.x) * n_out + o] = s;
+    }
+}
+
 }  // namespace
 
 // The threads of a block that sums over n values.  A thread reads its values one after the other, and a kernel
@@ -211,6 +311,31 @@ int sum_threads(int n) {
 
 namespace {
 
+// gemv_split_kernel for a call it takes, on a card that takes it (pascal_launch()): n_in of 128 to 4096 and at most
+// GEMV_ROWS tokens.  Its warps play the block's two at a time.  False where it does not.
+template<typename W>
+bool gemv_split(const W* w1, const W* w2, const float* x, float* y1, float* y2, int n_in, int n_out1, int n_out2,
+                int per1, int rows, void* stream) {
+    if (n_in < 128 || n_in > 4096 || rows < 1 || rows > GEMV_ROWS || !pascal_launch()) return false;
+    const unsigned blocks = unsigned(n_out1 + n_out2);
+    const cudaStream_t s = (cudaStream_t) stream;
+    switch (sum_threads(n_in) / WARP) {
+    case 4:
+        gemv_split_kernel<W, 4, 2><<<blocks, 2 * WARP, 0, s>>>(w1, w2, x, y1, y2, n_in, n_out1, n_out2, per1, rows);
+        return true;
+    case 8:
+        gemv_split_kernel<W, 8, 4><<<blocks, 4 * WARP, 0, s>>>(w1, w2, x, y1, y2, n_in, n_out1, n_out2, per1, rows);
+        return true;
+    case 16:
+        gemv_split_kernel<W, 16, 8><<<blocks, 8 * WARP, 0, s>>>(w1, w2, x, y1, y2, n_in, n_out1, n_out2, per1, rows);
+        return true;
+    case 32:
+        gemv_split_kernel<W, 32, 16><<<blocks, 16 * WARP, 0, s>>>(w1, w2, x, y1, y2, n_in, n_out1, n_out2, per1, rows);
+        return true;
+    default: return false;
+    }
+}
+
 // Whether gemv_rows_kernel takes a call: a few tokens, each with an input of its own, and a row of the weights that
 // fits a thread's GEMV_VALS values.
 bool gemv_rows_fit(int n_in, int threads, int rows) {
@@ -219,6 +344,7 @@ bool gemv_rows_fit(int n_in, int threads, int rows) {
 
 template<typename W>
 void gemv(const W* w, const float* x, float* y, int n_in, int n_out, int rows_per_x, int rows, void* stream) {
+    if (gemv_split(w, w, x, y, y, n_in, n_out, 0, rows_per_x, rows, stream)) return;
     const int threads = n_in >= 128 ? sum_threads(n_in) : 32;
     if (rows_per_x == n_out && gemv_rows_fit(n_in, threads, rows)) {
         gemv_rows_kernel<W><<<n_out, threads, 0, (cudaStream_t) stream>>>(w, w, x, y, y, n_in, n_out, 0, rows);
@@ -3428,6 +3554,104 @@ gdn_state_reg_kernel(const float* __restrict__ qkv, const float* __restrict__ de
     gdn_state_reg_body<PER>(qkv, decay, share, s, out, dim, n_head, k_heads, rows, snap, stride, snaps);
 }
 
+// gdn_state_reg_kernel with COLS columns a warp and blocks of GDN_COL_WARPS warps (pascal_launch()): every read of
+// the warp's columns is issued before the first sum, and a column's arithmetic is gdn_state_reg_body's, so the bits
+// are.  On the GTX 1050 a block of 32 warps a column each was one block an SM, each waiting on its reads in turn:
+// Qwen3.6's update (2 MiB of state) took 89 us a token and 95 with the state kept after it, and takes 48 and 65.
+constexpr int GDN_COLS = 4, GDN_COL_WARPS = 2;
+
+template <int PER, int COLS>
+__device__ __forceinline__ void gdn_state_cols_body(const float* __restrict__ qkv, const float* __restrict__ decay,
+                                                    const float* __restrict__ share, float* __restrict__ s,
+                                                    float* __restrict__ out, int dim, int n_head, int k_heads,
+                                                    int rows, float* __restrict__ snap, size_t stride,
+                                                    unsigned snaps) {
+    const int wpb = int(blockDim.x / WARP), per_head = dim / (wpb * COLS);
+    const int h = blockIdx.x / per_head, hk = h % k_heads;
+    const int j0 = (blockIdx.x % per_head) * wpb * COLS + int(threadIdx.x / WARP) * COLS;
+    const int lane = threadIdx.x & (WARP - 1);
+    const size_t keys = size_t(dim) * k_heads, d_inner = size_t(dim) * n_head, row_n = 2 * keys + d_inner;
+    const size_t mine = (size_t(h) * dim + j0) * dim;
+    float* col = s + mine;
+    float c[COLS][PER];
+#pragma unroll
+    for (int cc = 0; cc < COLS; ++cc)
+#pragma unroll
+        for (int k = 0; k < PER; ++k) c[cc][k] = col[size_t(cc) * dim + lane + k * WARP];
+    float qa[PER], ka[PER], va[COLS], da = 0.0f, sa = 0.0f;
+    auto fetch = [&](int row, float* q, float* kk, float* v, float& dc, float& sh) {
+        const float* x = qkv + size_t(row) * row_n;
+#pragma unroll
+        for (int k = 0; k < PER; ++k) {
+            q[k] = x[size_t(hk) * dim + lane + k * WARP];
+            kk[k] = x[keys + size_t(hk) * dim + lane + k * WARP];
+        }
+#pragma unroll
+        for (int cc = 0; cc < COLS; ++cc) v[cc] = x[2 * keys + size_t(h) * dim + j0 + cc];
+        dc = decay[size_t(row) * n_head + h];
+        sh = share[size_t(row) * n_head + h];
+    };
+    if (rows > 0) fetch(0, qa, ka, va, da, sa);
+    for (int row = 0; row < rows; ++row) {
+        float qb[PER], kb[PER], vb[COLS], db = 0.0f, sb = 0.0f;
+        if (row + 1 < rows) fetch(row + 1, qb, kb, vb, db, sb);
+        float sk[COLS], o[COLS];
+#pragma unroll
+        for (int cc = 0; cc < COLS; ++cc) {
+            sk[cc] = 0.0f;
+#pragma unroll
+            for (int k = 0; k < PER; ++k) sk[cc] = __fmaf_rn(__fmul_rn(da, c[cc][k]), ka[k], sk[cc]);
+        }
+#pragma unroll
+        for (int off = WARP / 2; off > 0; off >>= 1)
+#pragma unroll
+            for (int cc = 0; cc < COLS; ++cc) sk[cc] += __shfl_xor_sync(0xffffffff, sk[cc], off, WARP);
+        float* m = snap_of(snap, stride, snaps, row);
+        if (m) m += mine;
+#pragma unroll
+        for (int cc = 0; cc < COLS; ++cc) {
+            const float d = __fmul_rn(__fsub_rn(va[cc], sk[cc]), sa);
+            o[cc] = 0.0f;
+#pragma unroll
+            for (int k = 0; k < PER; ++k) {
+                const int i = lane + k * WARP;
+                const float n = __fmaf_rn(da, c[cc][k], __fmul_rn(ka[k], d));
+                c[cc][k] = n;
+                if (m) m[size_t(cc) * dim + i] = n;
+                o[cc] = __fmaf_rn(n, qa[k], o[cc]);
+            }
+        }
+#pragma unroll
+        for (int off = WARP / 2; off > 0; off >>= 1)
+#pragma unroll
+            for (int cc = 0; cc < COLS; ++cc) o[cc] += __shfl_xor_sync(0xffffffff, o[cc], off, WARP);
+        if (lane < COLS) {
+            float mine_o = o[0];
+#pragma unroll
+            for (int cc = 1; cc < COLS; ++cc)
+                if (lane == cc) mine_o = o[cc];
+            out[size_t(row) * d_inner + size_t(h) * dim + j0 + lane] = mine_o;
+        }
+#pragma unroll
+        for (int k = 0; k < PER; ++k) qa[k] = qb[k], ka[k] = kb[k];
+#pragma unroll
+        for (int cc = 0; cc < COLS; ++cc) va[cc] = vb[cc];
+        da = db, sa = sb;
+    }
+#pragma unroll
+    for (int cc = 0; cc < COLS; ++cc)
+#pragma unroll
+        for (int k = 0; k < PER; ++k) col[size_t(cc) * dim + lane + k * WARP] = c[cc][k];
+}
+
+template <int PER, int COLS>
+__global__ void __launch_bounds__(GDN_COL_WARPS * WARP)
+gdn_state_cols_kernel(const float* __restrict__ qkv, const float* __restrict__ decay, const float* __restrict__ share,
+                      float* __restrict__ s, float* __restrict__ out, int dim, int n_head, int k_heads, int rows,
+                      float* __restrict__ snap, size_t stride, unsigned snaps) {
+    gdn_state_cols_body<PER, COLS>(qkv, decay, share, s, out, dim, n_head, k_heads, rows, snap, stride, snaps);
+}
+
 // The state's update for each sequence of a step, blockIdx.y the sequence: gdn_state_reg_kernel's code (PER > 0) or
 // gdn_state_kernel's on its rows and state.
 template <int PER>
@@ -3450,13 +3674,13 @@ gdn_state_seqs_kernel(const float* __restrict__ qkv, const float* __restrict__ d
 
 // One block a token and value head: the output's norm, its weights and the gate.
 __global__ void gdn_out_kernel(float* __restrict__ out, const float* __restrict__ z,
-                               const float* __restrict__ o_norm, int dim, float norm_eps) {
+                               const float* __restrict__ o_norm, int dim, float norm_eps, int sig) {
     __shared__ float part[8];
     const size_t at = size_t(blockIdx.x) * dim + threadIdx.x;
     const float o = out[at];
     const float os = block_sum(o * o, part);
     const float gate = z[at];
-    out[at] = o / sqrtf(os / float(dim) + norm_eps) * o_norm[threadIdx.x] * (gate * sigmoid(gate));
+    out[at] = o / sqrtf(os / float(dim) + norm_eps) * o_norm[threadIdx.x] * (sig ? sigmoid(gate) : gate * sigmoid(gate));
 }
 
 // conv4_silu_kernel for a block of tokens that see each other (Clover): a token's sum adds its next three inputs
@@ -3651,6 +3875,10 @@ void blas_destroy(void* blas) {
     if (blas) cublasDestroy((cublasHandle_t) blas);
 }
 
+void pascal_launches(int mode) { g_pascal_launches = mode < 0 ? 0 : mode > 2 ? 2 : mode; }
+int pascal_launches() { return g_pascal_launches; }
+void gdn_sigmoid_gate(bool on) { g_gdn_sigmoid = on ? 1 : 0; }
+
 void gemv_f32(const float* w, const float* x, float* y, int n_in, int n_out, int rows_per_x, int rows, void* stream) {
     gemv(w, x, y, n_in, n_out, rows_per_x, rows, stream);
 }
@@ -3662,6 +3890,14 @@ void gemv_bf16(const uint16_t* w, const float* x, float* y, int n_in, int n_out,
 
 void gemv_pair(int type, const void* w1, const void* w2, const float* x, float* y1, float* y2, int n_in, int n_out1,
                int n_out2, int rows, void* stream) {
+    if (type == 1 ? gemv_split((const uint16_t*) w1, (const uint16_t*) w2, x, y1, y2, n_in, n_out1, n_out2, n_out1, rows,
+                               stream)
+                  : gemv_split((const float*) w1, (const float*) w2, x, y1, y2, n_in, n_out1, n_out2, n_out1, rows,
+                               stream)) {
+        if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+            throw std::runtime_error(std::string("gemv_pair: ") + cudaGetErrorString(e));
+        return;
+    }
     const int threads = n_in >= 128 ? sum_threads(n_in) : 32;
     if (gemv_rows_fit(n_in, threads, rows)) {
         if (type == 1)
@@ -5787,7 +6023,7 @@ bool gdn_mma_step(float* qkv, float* alpha, float* beta, const float* dt, const 
     // if device availability unexpectedly changes after the preflight above.
     if (!kernels::gdn_mma_try(args, stream))
         throw std::runtime_error("GDN MMA: prepared execution became unavailable");
-    gdn_out_kernel<<<rows * n_head, dim, 0, cs(stream)>>>(out, z, o_norm, dim, norm_eps);
+    gdn_out_kernel<<<rows * n_head, dim, 0, cs(stream)>>>(out, z, o_norm, dim, norm_eps, g_gdn_sigmoid);
     return true;
 }
 #endif
@@ -5802,6 +6038,13 @@ void gdn_step(float* qkv, float* alpha, float* beta, const float* dt, const floa
     gdn_gates_kernel<<<grid(gates, 256), 256, 0, cs(stream)>>>(alpha, beta, dt, a, n_head, gates);
     const int blocks = n_head * ((dim + columns - 1) / columns), threads = columns * WARP;
     const unsigned sn = snap ? snaps : 0u;
+    if (dim == 128 && pascal_launch()) {
+        gdn_state_cols_kernel<4, GDN_COLS><<<n_head * (dim / (GDN_COLS * GDN_COL_WARPS)), GDN_COL_WARPS * WARP, 0,
+                                             cs(stream)>>>(qkv, alpha, beta, s, out, dim, n_head, k_heads, rows, snap,
+                                                           stride, sn);
+        gdn_out_kernel<<<rows * n_head, dim, 0, cs(stream)>>>(out, z, o_norm, dim, norm_eps, g_gdn_sigmoid);
+        return;
+    }
     switch (dim / WARP) {
     case 1: gdn_state_reg_kernel<1><<<blocks, threads, 0, cs(stream)>>>(qkv, alpha, beta, s, out, dim, n_head, k_heads,
                                                                           rows, snap, stride, sn); break;
@@ -5814,7 +6057,7 @@ void gdn_step(float* qkv, float* alpha, float* beta, const float* dt, const floa
     default: gdn_state_kernel<<<blocks, threads, 0, cs(stream)>>>(qkv, alpha, beta, s, out, dim, n_head, k_heads, rows,
                                                                   snap, stride, sn);
     }
-    gdn_out_kernel<<<rows * n_head, dim, 0, cs(stream)>>>(out, z, o_norm, dim, norm_eps);
+    gdn_out_kernel<<<rows * n_head, dim, 0, cs(stream)>>>(out, z, o_norm, dim, norm_eps, g_gdn_sigmoid);
 }
 
 // A step's sequences one launch a kernel.  Of gdn_step()'s four kernels only the state's update reads a sequence's
@@ -5848,7 +6091,7 @@ void gdn_step_seqs(float* qkv, float* alpha, float* beta, const float* dt, const
     case 8: gdn_state_seqs_kernel<8><<<blocks, threads, 0, cs(stream)>>>(qkv, alpha, beta, seqs, out, dim, n_head, k_heads); break;
     default: gdn_state_seqs_kernel<0><<<blocks, threads, 0, cs(stream)>>>(qkv, alpha, beta, seqs, out, dim, n_head, k_heads);
     }
-    gdn_out_kernel<<<rows * n_head, dim, 0, cs(stream)>>>(out, z, o_norm, dim, norm_eps);
+    gdn_out_kernel<<<rows * n_head, dim, 0, cs(stream)>>>(out, z, o_norm, dim, norm_eps, g_gdn_sigmoid);
 }
 
 void conv4_block_silu(const float* x, const float* state, const float* w, const float* right, float* out,
@@ -5873,7 +6116,7 @@ void gdn_block(float* qkv, float* alpha, float* beta, const float* dt, const flo
                                                                  k_heads, rows);
     const int blocks = n_head * ((dim + columns - 1) / columns), threads = columns * WARP;
     gdn_block_out_kernel<<<blocks, threads, 0, cs(stream)>>>(qkv, alpha, s, w, out, dim, n_head, k_heads, rows);
-    gdn_out_kernel<<<rows * n_head, dim, 0, cs(stream)>>>(out, z, o_norm, dim, norm_eps);
+    gdn_out_kernel<<<rows * n_head, dim, 0, cs(stream)>>>(out, z, o_norm, dim, norm_eps, g_gdn_sigmoid);
 }
 
 void coreset_mask(float* logits, int n_expert, int n_used, int rows, float share, void* stream) {

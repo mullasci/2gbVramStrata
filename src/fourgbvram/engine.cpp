@@ -25,6 +25,9 @@
 #include "strata/gpu/metal.hpp"
 #endif
 #include "strata/kernels/native_mmvq.hpp"
+#include "strata/quant/act.hpp"
+#include "strata/quant/dot.hpp"
+#include "strata/quant/types.hpp"
 #include "strata/kernels/pdl.hpp"
 #include "strata/platform/memory.hpp"
 
@@ -71,6 +74,8 @@
 #endif
 
 namespace strata::fourgbvram {
+
+namespace Q = strata::quant;
 namespace {
 
 // pdl_scope() for a whole pass's recording: CUDA's and HIP's (verify_kernels.cu); the Metal build has no PDL launches
@@ -789,10 +794,16 @@ int default_reserve_mib(size_t total_b, bool ram_tight) {
 // (docs/BENCH-2GB.md, section 12).  Their sums go in another order, so the answers are the exact kernels' to float
 // rounding; a window's tokens still come out as each would alone.  STRATA_PASCAL_MMVQ=0: the exact kernels; =2:
 // these on any card.
+// The same card takes the recurrent state's update and the F32 products in launch shapes of its own
+// (pascal_launches()), with the same bits (section 13).  STRATA_PASCAL_LAUNCHES=0: the usual shapes; =2: these on any
+// card.
 void pascal_products() {
-    const char* v = std::getenv("STRATA_PASCAL_MMVQ");
-    const int mode = v && v[0] == '0' && v[1] == '\0' ? 0 : v && v[0] == '2' && v[1] == '\0' ? 2 : 1;
-    kernels::native_mmvq_set_pascal(mode);
+    const auto mode_of = [](const char* name) {
+        const char* v = std::getenv(name);
+        return v && v[0] == '0' && v[1] == '\0' ? 0 : v && v[0] == '2' && v[1] == '\0' ? 2 : 1;
+    };
+    kernels::native_mmvq_set_pascal(mode_of("STRATA_PASCAL_MMVQ"));
+    pascal_launches(mode_of("STRATA_PASCAL_LAUNCHES"));
 }
 
 // A card under 3 GiB.  The defaults fill a GTX 1050's 2 GB and stop: a prompt batch of 1,024 tokens wants about
@@ -817,28 +828,38 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     size_t free_b = 0, total_b = 0;
     if (gpu_mem_info(&free_b, &total_b) != cudaSuccess || total_b >= (3ULL << 30)) return;
     const auto left = [&](unsigned bit) { return (o.given & bit) == 0; };
-    if (left(kGivenPromptBatch)) o.prompt_batch = Mmq::llama() ? 384 : 256;
+    // Qwen4 UD-IQ2_XS's dense part is 1,492 MiB and its head 398: the head's first 65,536 rows on the card, the
+    // others on the CPU, and prompt batches of 128.  Measured on the GTX 1050 (docs/BENCH-2GB.md, section 15):
+    // batches of 384 read a long prompt 1.4x faster but fill the card (1991 MiB at 2,600 tokens), leaving the
+    // attention caches no room to grow; batches of 64 decode a quarter slower.
+    const bool qwen4 = name == "qwen4exp";
+    if (left(kGivenPromptBatch)) o.prompt_batch = qwen4 ? 128 : Mmq::llama() ? 384 : 256;
+    if (qwen4 && left(kGivenHeadRows)) o.head_rows = 65536;
     if (left(kGivenStage)) o.stage_mib = 32;
     if (left(kGivenKv) && qwen35) o.kv_format = KvFmt::kQ8_0;
     // the block load_shape() takes: the model's own, or one from --draft-model
     const MetaValue* blocks = file.get(name + ".block_count");
     const MetaValue* nextn = file.get(name + ".nextn_predict_layers");
     const int at = blocks && nextn ? (int) (blocks->u - nextn->u) : -1;
-    const bool block = !o.draft_model.empty() ||
+    // Qwen4's block guesses through hyper-connections of its own, which the engine does not run yet: no block
+    const bool block = name != "qwen4exp" && (!o.draft_model.empty() ||
                        (at >= 0 && nextn->u == 1 && file.find(blk(at, "nextn.eh_proj.weight")) &&
                         !file.find(blk(at, "nextn.embed_tokens.weight")) &&
-                        !file.find(blk(at, "nextn.shared_head_head.weight")));
+                        !file.find(blk(at, "nextn.shared_head_head.weight"))));
     const bool guesses = block && o.draft && o.window != 1;
     if (left(kGivenWindow)) o.window = guesses ? 2 : 1;
-    if (guesses && left(kGivenGpuExperts)) o.gpu_experts = false;
+    // Qwen4: no room on the card for an expert cache beside its dense part
+    if ((guesses || qwen4) && left(kGivenGpuExperts)) o.gpu_experts = false;
     const std::string guess = o.window == 1 ? std::string("no guesses")
                               : o.window > 0 ? "windows of " + std::to_string(o.window) : "the model's windows";
     std::fprintf(stderr, "strata-fourgbvram: a card of %zu MiB, so its own settings where no flag says otherwise: "
-                         "prompt batches of %d tokens, a %d MiB staging buffer, %s attention caches, %s, %s "
+                         "prompt batches of %d tokens, a %d MiB staging buffer, %s attention caches, %s, %s%s "
                          "(STRATA_SMALL_CARD=0: the defaults)\n",
                  total_b >> 20, o.prompt_batch, o.stage_mib,
                  o.kv_format == KvFmt::kQ8_0 ? "q8_0" : o.kv_format == KvFmt::kFp16 ? "fp16" : "--kv's",
-                 guess.c_str(), o.gpu_experts ? "the expert cache on the card" : "every routed expert on the CPU");
+                 guess.c_str(), o.gpu_experts ? "the expert cache on the card" : "every routed expert on the CPU",
+                 o.head_rows > 0 ? (", the output's first " + std::to_string(o.head_rows) + " rows on the card").c_str()
+                                 : "");
 }
 #endif
 
@@ -2200,7 +2221,7 @@ void Engine::load_shape() {
 // tensor, the gate's rows first.
 void Engine::load_moe(int il, bool shared) {
     Layer& L = layers_[(size_t) il];
-    auto mat = [&](const char* n, int64_t a, int64_t b) { return upload(tensor(il, n), blk(il, n), a, b, kAnyMat); };
+    auto mat = [&](const char* n, int64_t a, int64_t b) { return upload(tensor(il, n), blk(il, n), a, b, kDenseMat); };
     L.moe = true;
     L.gate_inp = upload(tensor(il, "ffn_gate_inp.weight"), blk(il, "ffn_gate_inp.weight"), n_embd_, n_expert_,
                         router_bf16() ? kExactBF16 : kAnyMat);
@@ -2293,7 +2314,8 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
     const MetaValue* arch = file.get("general.architecture");
     const std::string name = arch ? arch->s : std::string();
     // Clover is a qwen35moe model trained to also guess a block of tokens at once (Qwen35)
-    const bool qwen35 = name == "qwen35moe" || name == "clover_moe";
+    // Qwen4 is the same layers with hyper-connections and an n-gram embedding layer (Qwen35, qwen4_)
+    const bool qwen35 = name == "qwen35moe" || name == "clover_moe" || name == "qwen4exp";
     if (o.kv_format == KvFmt::kQ8_0 && !qwen35 && name != "kolibri1" && name != "flint" && name != "hy_v3" &&
         name != "lfm2moe" && name != "laguna" && name != "inkling2_loop" && name != "inkling2")
         throw std::runtime_error("--kv q8_0 is supported for qwen35moe, kolibri1, flint, hy_v3, lfm2moe, laguna and "
@@ -2422,8 +2444,23 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
 
 // The file a tensor is in.
 const Shards& Engine::home(const TensorInfo& t) const {
+    for (const auto& v : tensor_views_)   // row_view()'s are gg_'s tensors
+        if (v.get() == &t) return *gg_;
     return block_ && gg_->find(t.name) != &t ? *block_ : *gg_;
 }
+
+// Rows [first, first + count) of a matrix's tensor as one of its own: same name and file, its offset moved on.
+const TensorInfo* Engine::row_view(const TensorInfo* t, int64_t first, int64_t count) {
+    if (!t || t->shape.size() != 2 || first < 0 || count < 1 || (uint64_t) (first + count) > t->shape[1])
+        throw std::runtime_error("a merged tensor's rows: " + (t ? t->name + " is " + shape_of(*t) : "missing"));
+    const size_t row = (size_t) t->shape[0] / (size_t) type_block_values(t->type) * type_block_bytes(t->type);
+    auto v = std::make_unique<TensorInfo>(*t);
+    v->shape[1] = (uint64_t) count;
+    v->offset += (uint64_t) first * row;
+    tensor_views_.push_back(std::move(v));
+    return tensor_views_.back().get();
+}
+
 
 // A tensor to VRAM.  It goes as the file has it when the kernels compute with that type.  Otherwise it is
 // converted on the way: to F32 where a kernel reads floats, to BF16 for a matrix.  `fix` is applied to every
@@ -2464,6 +2501,10 @@ Dev Engine::upload_as(const TensorInfo* t, const std::string& name, int64_t n_in
                       float (*fix)(float)) {
     if (!t) throw std::runtime_error("the GGUF has no tensor " + name);
     if (want == kExactBF16 && (fix || !exact_bf16(t))) want = kAnyMat;
+    // --dense-type: only an 8- or 16-bit matrix is quantized again, the K-quants and F32 tensors go as they are
+    if (want == kDenseMat && (!dense_type_ || fix || n_in % 256 != 0 ||
+                              (t->type != kTypeQ8_0 && t->type != kTypeF16 && t->type != kTypeBF16)))
+        want = kAnyMat;
     const uint64_t rest = t->elements() / std::max<uint64_t>(t->shape[0], 1);
     if ((int64_t) t->shape[0] != n_in || (int64_t) rest != n_out)
         throw std::runtime_error(t->name + " is " + shape_of(*t) + ", expected [" + std::to_string(n_in) + ", " +
@@ -2479,14 +2520,16 @@ Dev Engine::upload_as(const TensorInfo* t, const std::string& name, int64_t n_in
             if (p) drop_pages(p, n);
         }
     } drop{dense_ ? (const uint8_t*) home(*t).data(*t) : nullptr, bytes};
-    if (want == kGuessMat && !fix && n_in % type_block_values(guess_type_) == 0 && type_converts(t->type)) {
-        const size_t row = strata::quant::row_bytes((int) guess_type_, n_in), out = row * (size_t) n_out;
-        const Dev d{dense_ ? dense_ + dense_at_ : nullptr, guess_type_, (int) n_in, (int) n_out};
-        void (*quantize)(const float*, void*, int64_t) = guess_type_ == 6    ? strata::quant::quantize_q5_0_ref
-                                                         : guess_type_ == 13 ? strata::quant::quantize_q5_K_ref
-                                                         : guess_type_ == 14 ? strata::quant::quantize_q6_K_ref
-                                                         : guess_type_ == 20 ? strata::quant::quantize_iq4_nl_ref
-                                                                             : strata::quant::quantize_q4_0_ref;
+    const uint32_t again = want == kDenseMat ? dense_type_ : guess_type_;   // kGuessMat's or kDenseMat's type
+    if ((want == kGuessMat || want == kDenseMat) && !fix && n_in % type_block_values(again) == 0 &&
+        type_converts(t->type)) {
+        const size_t row = strata::quant::row_bytes((int) again, n_in), out = row * (size_t) n_out;
+        const Dev d{dense_ ? dense_ + dense_at_ : nullptr, again, (int) n_in, (int) n_out};
+        void (*quantize)(const float*, void*, int64_t) = again == 6    ? strata::quant::quantize_q5_0_ref
+                                                         : again == 13 ? strata::quant::quantize_q5_K_ref
+                                                         : again == 14 ? strata::quant::quantize_q6_K_ref
+                                                         : again == 20 ? strata::quant::quantize_iq4_nl_ref
+                                                                       : strata::quant::quantize_q4_0_ref;
         dense_at_ += pad(out) + kTail;
         if (!dense_) return d;
         if (dense_at_ > dense_bytes_) throw std::logic_error("the dense arena is too small for " + t->name);
@@ -4191,16 +4234,34 @@ void Engine::load(const Options& o) {
         for (int il = 0; il < n_all; ++il)
             if (runs(il)) load_layer(il);
         if (hi_ == n_layer_) {
-            const TensorInfo* norm = gg_->find("output_norm.weight");
-            if (const Names* a = norm ? nullptr : tensor_alias("output_norm.weight"))
-                for (const char* other : a->other)
-                    if (other && !norm) norm = gg_->find(other);
-            out_norm_ = upload(norm, "output_norm.weight", n_embd_, 1, kF32);
+            if (output_norm()) {
+                const TensorInfo* norm = gg_->find("output_norm.weight");
+                if (const Names* a = norm ? nullptr : tensor_alias("output_norm.weight"))
+                    for (const char* other : a->other)
+                        if (other && !norm) norm = gg_->find(other);
+                out_norm_ = upload(norm, "output_norm.weight", n_embd_, 1, kF32);
+            }
             // a file without an output matrix ties the output to the token table
             const TensorInfo* head = gg_->find("output.weight");
             const size_t bf16_layers = bf16_max_;
-            output_ = upload(head ? head : gg_->find("token_embd.weight"), "output.weight", n_embd_, n_vocab_,
-                             kAnyMat);
+            const TensorInfo* ht = head ? head : gg_->find("token_embd.weight");
+            // --head-rows N: the first N rows on the card (the vocabulary's common tokens come first), the others'
+            // products on the CPU's threads, from the mapped file (head_logits())
+            head_card_ = opt_.head_rows > 0 && opt_.head_rows < n_vocab_ ? opt_.head_rows : n_vocab_;
+            if (head_card_ < n_vocab_) {
+                const Q::TypeInfo* ti = ht ? Q::type_info((int) ht->type) : nullptr;
+                if (!ti || !ti->has_dot || !Q::dot_kernel(ti->type, Q::default_arith()) ||
+                    !Q::act_kernel(ti->act, Q::default_arith()) || n_embd_ % ti->blck != 0)
+                    throw std::runtime_error("--head-rows: the CPU has no dot product for the output's type");
+                if (draft_ && draft_rows() > head_card_)
+                    throw std::runtime_error("--head-rows " + std::to_string(head_card_) + " is fewer than the " +
+                                             std::to_string(draft_rows()) + " rows the guesses are picked from");
+                head_type_ = ht->type;
+                head_row_ = gg_->payload(*ht) / (size_t) n_vocab_;
+                head_host_ = gg_->data(*ht) + (size_t) head_card_ * head_row_;
+                ht = row_view(ht, 0, head_card_);
+            }
+            output_ = upload(ht, "output.weight", n_embd_, head_card_, kAnyMat);
             bf16_max_ = bf16_layers;
         }
         const size_t before_draft = dense_at_;
@@ -5534,6 +5595,14 @@ void Engine::dbg(const char* name, int il, const float* dev, int n) {
     }
     std::fprintf(stderr, "dump pos=%lld blk=%d %-8s n=%d sum=%.6f abs=%.6f first=%.6f %.6f %.6f\n", (long long) pos_,
                  il, name, n, sum, abs, h[0], h[1], h[2]);
+    // STRATA_DUMP_DIR: each row whole, DIR/pos<pos>-blk<il>-<name>.f32, for an element-wise comparison
+    if (const char* dir = std::getenv("STRATA_DUMP_DIR"); dir && *dir) {
+        const std::string path = std::string(dir) + "/pos" + std::to_string(pos_) + "-blk" + std::to_string(il) + "-" + name + ".f32";
+        if (FILE* f = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(h.data(), sizeof(float), h.size(), f);
+            std::fclose(f);
+        }
+    }
 }
 
 // y = w x for n tokens.  xq is x already in Q8_1, when the caller has it.  rows_per_x below n_out gives each group
@@ -5541,6 +5610,48 @@ void Engine::dbg(const char* name, int il, const float* dev, int n) {
 void Engine::lin(const Dev& w, const float* x, float* y, int n, const void* xq, int rows_per_x) {
     lin_raw(w, x, y, n, xq, rows_per_x);
     if (w.scale != 1.0f) axpy(y, w.scale, y, n * w.n_out, false, st_);
+}
+
+// The output's logits.  With --head-rows the card has the matrix's first head_card_ rows: their products a row of h at
+// a time (a row of dst is n_vocab_ wide), the rest on the CPU's threads with the quant layer's dot product of the
+// output's type (ggml-cpu's bits), after the rows have come to the host; their logits go after the card's.  The host
+// waits for the card here, so a call with it is not recorded as a graph.
+void Engine::head_logits(const float* h, float* dst, int m) {
+    if (head_card_ >= n_vocab_) return lin(output_, h, dst, m);
+    const size_t e = (size_t) n_embd_, v = (size_t) n_vocab_, rest = v - (size_t) head_card_;
+    for (int r = 0; r < m; ++r) lin(output_, h + (size_t) r * e, dst + (size_t) r * v, 1);
+    if (m > head_cap_) {
+        hfree(h_head_);
+        h_head_ = (float*) hmalloc((size_t) m * (e + rest) * sizeof(float), "the output's CPU rows");
+        head_cap_ = m;
+    }
+    float* hx = h_head_;
+    float* hy = h_head_ + (size_t) head_cap_ * e;
+    ck(cudaMemcpyAsync(hx, h, (size_t) m * e * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)), "head rows");
+    ck(cudaStreamSynchronize(cs(st_)), "head rows");
+    const Q::TypeInfo* ti = Q::type_info((int) head_type_);
+    const Q::TypeInfo* ta = Q::type_info(ti->act);
+    const Q::DotFn dot = Q::dot_kernel(ti->type, Q::default_arith())->fn;
+    const size_t act_row = e / (size_t) ta->blck * ta->bytes;
+    head_act_.resize((size_t) m * act_row);
+    for (int r = 0; r < m; ++r)
+        Q::act_kernel(ti->act, Q::default_arith())->fn(hx + (size_t) r * e, head_act_.data() + (size_t) r * act_row,
+                                                       (int64_t) e);
+    constexpr int kChunks = 64;
+    const size_t per = (rest + kChunks - 1) / kChunks;
+    const auto chunk = [&](int c) {
+        for (size_t row = (size_t) c * per; row < std::min(rest, (size_t) (c + 1) * per); ++row)
+            for (int r = 0; r < m; ++r)
+                dot((int) e, hy + (size_t) r * rest + row, head_host_ + row * head_row_,
+                    head_act_.data() + (size_t) r * act_row);
+    };
+    if (workers_) workers_->run(kChunks, chunk);
+    else
+        for (int c = 0; c < kChunks; ++c) chunk(c);
+    for (int r = 0; r < m; ++r)
+        ck(cudaMemcpyAsync(dst + (size_t) r * v + head_card_, hy + (size_t) r * rest, rest * sizeof(float),
+                           cudaMemcpyHostToDevice, cs(st_)),
+           "head rows");
 }
 
 // Two Q8_0 matrices on one input, a few tokens' worth (Unsloth's files keep attention, the recurrent layers'
@@ -5556,7 +5667,9 @@ void Engine::lin_pair(const Dev& w1, const Dev& w2, const float* x, float* y1, f
         gemv_pair(w1.type == kTypeBF16 ? 1 : 0, w1.p, w2.p, x, y1, y2, w1.n_in, w1.n_out, w2.n_out, n, st_);
         return;
     }
-    const bool pair = xq && n >= 2 && n <= 8 && w1.type == w2.type && w1.n_in == w2.n_in && w1.scale == 1.0f &&
+    // one token too: Pascal's products take a pair from one column (kernels::native_mmvq_set_pascal()), each row
+    // with the bits its own call gives; else native_mmvq_pair() declines and the two calls follow
+    const bool pair = xq && n >= 1 && n <= 8 && w1.type == w2.type && w1.n_in == w2.n_in && w1.scale == 1.0f &&
                       w2.scale == 1.0f && !(mmq_ && n >= kStageRows);
     if (pair && kernels::native_mmvq_pair((int) w1.type, w1.p, w2.p, xq, y1, y2, w1.n_in, w1.n_out, n, st_, w2.n_out))
         return;
@@ -8637,7 +8750,7 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
     const auto logits_rows = [&](int r0, int m) {
         float* lg = wlogits_ + (size_t) r0 * n_vocab_;
         output_rows(0, m, xn_);
-        lin(output_, xn_, lg, m);
+        head_logits(xn_, lg, m);
         finish_logits(lg, m);
         if (picks) {
             likeliest_rows(lg, n_vocab_, m, d_picks_ + r0, st_);
@@ -9156,14 +9269,15 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
     // The model's output: the last token's for the logits, and every token's for the draft block.
     picks_ = picks;
     if (want_logits || draft_) {
-        const bool replay = opt_.graphs && n == 1 && want_logits && !opt_.dump && !prompt_scratch_;
+        const bool replay = opt_.graphs && n == 1 && want_logits && !opt_.dump && !prompt_scratch_ &&
+                            head_card_ >= n_vocab_;   // head_logits() waits for the card with --head-rows
         const int m = draft_ ? n : 1;
         float* h = draft_ ? hn_ + n_embd_ : xn_;
         const auto tail = [&] {
             output_rows(n - m, m, h);
             dbg("out_norm", n_layer_, h, n_embd_);
             if (!want_logits) return;
-            lin(output_, h + (size_t) (m - 1) * n_embd_, logits_, 1);
+            head_logits(h + (size_t) (m - 1) * n_embd_, logits_, 1);
             finish_logits(logits_, 1);
             if (picks) {   // the lowest id of the largest score, as most_likely() picks it
                 likeliest(logits_, n_vocab_, d_picks_, st_);
@@ -9883,7 +9997,7 @@ void Engine::window(const int32_t* tokens, int t) {
     picks_ = picks;
     float* h = draft_ ? hn_ + n_embd_ : xn_;
     output_rows(0, t, h);
-    lin(output_, h, wlogits_, t);
+    head_logits(h, wlogits_, t);
     finish_logits(wlogits_, t);
     if (picks) {
         likeliest_rows(wlogits_, n_vocab_, t, d_picks_, st_);
