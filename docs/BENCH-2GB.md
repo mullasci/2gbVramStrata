@@ -5,7 +5,8 @@ Measured on the ML350 Gen9 on 16 December 2026, from 02:44 to 04:36; section 8 (
 section 12 (M3, the card's side) from 16:41 to 18:08, section 13 (more of the card's side) from 21:30 to 23:31,
 section 14 (M4) from 23:06 to 23:42 and on 17 December from 07:15 to 08:56 (the quality gate), and section 15 (M5,
 Qwen4) on 17 December from 07:40 to 09:20. Sections 13 to 15 ran under the `performance` governor, with the cores
-held to 1.3–2.3 GHz (section 13); every earlier section under `schedutil`.
+below their turbo clock (section 13), and section 16 after the iLO's power setting was changed; every earlier
+section under `schedutil`.
 
 How every number here was taken:
 - **Three runs of every test.** Each run is its own process. The rounds are interleaved (all tests once, then all
@@ -44,6 +45,9 @@ How every number here was taken:
      every attempt (UD-Q3_K_M with q5_k 21 of 22).
    - Qwen4-35B-A3B UD-IQ2_XS runs (section 15): the output's rows split between the card and the CPU, 18.7 tok/s
      without guesses (its block that guesses is M6's); p2's 128 tokens are llama.cpp's, p1 and p3 part at near-ties.
+   - **With the iLO's Power Regulator in OS Control Mode** (section 16; it had been in Dynamic Power Savings Mode):
+     Qwen3.6 UD-Q2_K_XL 41.9 / 46.6 / 45.1 tok/s, 2.9–3.2× llama.cpp, plain 32.0; UD-Q4_K_M with q5_k 42.5 / 46.4 /
+     44.0, as fast on short prompts; Qwen4 19.1.
 3. **Prompts: llama.cpp is about 3× the engine.**
    - llama.cpp: 74–83 tok/s. The engine: 21–28 tok/s.
    - A 2,541-token prompt takes the engine about 91 s. At its pp2048 rate, llama.cpp would read it in about 33 s
@@ -1175,11 +1179,19 @@ Tests, on the final build:
 
 At about 22:35 the box's governor went from `schedutil` to `performance`. From then on its cores ran slower, not
 faster:
-- **The clock:** a chain of dependent adds a core (`proto/ghz`) ran at 2.13–2.29 GHz on one core, 1.95 on five and
-  1.41 on ten, against the E5-2640 v4's 2.4 GHz base and 3.4 GHz turbo. At 23:31: 1.56, 1.78 and 1.34.
-- **No thermal limit:** the throttle counters stayed at 0, the package at 24 °C. `energy_perf_bias` is 15 (the most
-  power saving) and the kernel honours the firmware's limits (`ignore_ppc` 0): the likely cause is the platform's power
-  setting (HPE Power Regulator or a power cap in the iLO), which I cannot read without root.
+- **The clock:** a chain of dependent adds a core (`proto/ghz`) read 2.13–2.29 on one core and 1.95 on five; at
+  23:31, 1.56 and 1.78. Two corrections, made on 17 December: the probe's loop runs about 0.75 iterations a cycle, so
+  its readings are about 0.75 of the clock (against the kernel's, from the cores' own cycle counters, with the load
+  running: 2.52 against 3.21 GHz on one core, 1.94 against 2.60 on ten), and its ten-thread figures, which this
+  section first gave as a clock of 1.41 and 1.34 GHz, ran two threads to a core on five cores (it pinned thread i to
+  CPU 2i, and on this box a core's two threads are CPUs n and n + 10; `proto/ghz2` pins one a physical core). So that
+  night the cores ran at about 2.8–3.0 GHz alone and 2.6 with five busy, and at 23:31 about 2.1 and 2.4: below the
+  E5-2640 v4's turbo (3.4 GHz on one or two cores, 2.6 on ten) and, late, below its 2.4 GHz base.
+- **No thermal limit and no cap:** the throttle counters stayed at 0, the package at 24 °C, the package power limit
+  at its 90 W. The iLO's Power Regulator was in Dynamic Power Savings Mode (power capping off), and
+  `energy_perf_bias` 15, the most power saving. On 17 December Marco set OS Control Mode, rebooted, and set the
+  bias to 0 and the `performance` governor: the cores then run at 3.26 GHz with one busy and 2.60 with ten (the
+  kernel's figures), the turbo's own clocks (suite clock, section 16).
 - **The CPU's products:** at 10 threads 1.55 GB/s a thread for gate and up and 1.83 for down, against 2.27 and 2.62
   in section 12: 30% less, at 5 threads too.
 - **The same binary:** section 12's `m3c` decodes 33.8 / 36.9 / 35.1 tok/s tonight against 39.2 / 42.7 / 40.2 in
@@ -1463,7 +1475,7 @@ the picks above that check it.
 ### Speed: the head's rows against the prompt's batch (suites m5-grid-*)
 
 One run each, no guesses (Qwen4's block is M6's), every routed expert on the CPU, `--max-context 4096`, under the
-capped clocks (the cores at 1.34 GHz on average while busy). p1–p3: 128 tokens (p1's answer ends at 55); long: the
+reduced clocks (section 13's power setting). p1–p3: 128 tokens (p1's answer ends at 55); long: the
 2,538-token prompt, then 64 tokens, past the indexer's budget.
 
 | head rows on the card | prompt batch | decode p1 / p2 / p3 (tok/s) | long: prompt read | long: decode | peak |
@@ -1484,6 +1496,58 @@ capped clocks (the cores at 1.34 GHz on average while busy). p1–p3: 128 tokens
   pools every block, scores, selects and gathers 2,051 rows a token: 21 ms of the token at 2,600 positions, which a
   cache of the blocks' keys and recorded launches would cut.
 
+## 16. The box at full clock (suite clock2)
+
+Measured on 17 December 2026 from 09:38 to 09:49, after Marco set the iLO's Power Regulator to OS Control Mode (it had
+been in Dynamic Power Savings Mode, power capping off, since before section 1), rebooted, and set `energy_perf_bias`
+to 0 and the `performance` governor. The kernel's clock of the busy cores (the cores' own cycle counters, with
+`proto/ghz2` running): 3.21–3.29 GHz with one busy, 2.60 with ten, before and after the suite: the E5-2640 v4's turbo.
+
+The committed engine (`bin/strata-fourgbvram.0070426`) with no flags but the ones shown, and section 12's binary
+(`m3c`) as the control. Grouped by model, each model's tests in 3 interleaved rounds after one warm-up run: a first
+attempt interleaving the three models (suite clock) ran them out of the file cache (about 60 GB of files beside each
+process's 7–10 GiB of unpacked experts, in 64 GB), and the reboot had emptied it.
+
+| test | runs (tok/s) | mean | the night before | section 12 | CPU experts ms | guesses right |
+|---|---|---:|---:|---:|---|---|
+| p1/q2 | 41.95 / 41.78 / 41.83 | **41.85** | 33.61 | | 13.3 / 13.4 / 13.6 | 22 of 26 |
+| p2/q2 | 46.49 / 46.59 / 46.57 | **46.55** | 37.40 | | 13.0 / 12.9 / 13.2 | 62 of 64 |
+| p3/q2 | 44.95 / 45.09 / 45.12 | **45.05** | 35.85 | | 13.6 / 13.6 / 13.5 | 60 of 66 |
+| p2/q2, plain | 32.12 / 32.10 / 31.88 | 32.03 | 25.97 | | 12.8 / 12.8 / 13.0 | - |
+| plong/q2 | 37.31 / 37.30 / 36.41 | 37.01 | 30.49 | | 0.4 | 27 of 35 |
+| plong/q2, prompt read | 148.4 / 149.1 / 148.7 | 148.7 | 147.6 | | | |
+| p1/m3c | 39.70 / 39.64 / 39.71 | 39.68 | 33.76 | 39.22 | 13.4 / 13.3 / 13.4 | 22 of 25 |
+| p2/m3c | 42.78 / 42.99 / 42.95 | 42.91 | 36.85 | 42.67 | 12.9 / 12.7 / 12.7 | 62 of 63 |
+| p3/m3c | 40.51 / 40.47 / 40.43 | 40.47 | 35.10 | 40.20 | 13.2 / 13.3 / 13.7 | 59 of 67 |
+| p1/q4km-q5k | 42.62 / 42.41 / 42.43 | **42.49** | 30.70 | | 13.7 / 14.0 / 13.8 | 23 of 26 |
+| p2/q4km-q5k | 46.37 / 46.51 / 46.40 | **46.43** | 35.97 | | 13.6 / 13.5 / 13.6 | 63 of 63 |
+| p3/q4km-q5k | 44.00 / 44.11 / 44.00 | **44.04** | 34.28 | | 14.2 / 14.4 / 14.4 | 60 of 66 |
+| p2/q4km-q5k, plain | 30.36 / 30.46 / 30.63 | 30.48 | 25.26 | | 13.8 / 13.6 / 13.5 | - |
+| plong/q4km-q5k | 30.49 / 30.50 / 30.51 | 30.50 | 26.42 | | 0.4 | 29 of 33 |
+| plong/q4km-q5k, prompt read | 116.5 / 116.6 / 116.9 | 116.7 | 116.4 | | | |
+| p1/qwen4 | 18.99 / 19.12 / 19.14 | 19.08 | | | 15.4 / 15.1 / 15.1 | - |
+| p2/qwen4 | 19.05 / 19.11 / 19.07 | 19.08 | | | 15.4 | - |
+| p3/qwen4 | 16.29 / 19.04 / 18.99 | 18.11 | | | 15.7 / 15.7 / 15.8 | - |
+| long/qwen4 | 15.56 / 16.59 / 16.65 | 16.27 | | | 0.4 | - |
+| long/qwen4, prompt read | 62.6 / 73.7 / 73.7 | 70.0 | | | | |
+
+q2 is Qwen3.6 UD-Q2_K_XL, q4km-q5k UD-Q4_K_M with `--dense-type q5_k`, qwen4 Qwen4-35B-A3B UD-IQ2_XS with no flags
+(no guesses: M6). "The night before" is suite m3-card2's c2f and m4-explore's m4a under the old setting; "section
+12" is suite m3-card-final, under `schedutil` and the old setting. The 2,541-token plong and Qwen4's 2,539-token
+long prompt each decode 64 tokens.
+
+- **The control is section 12's speed again:** m3c decodes 39.68 / 42.91 / 40.47 against 39.22 / 42.67 / 40.20 when
+  it was first measured (+0.6–1.2%). The CPU's experts take 13 ms a token, as then, against 21–22 the night before.
+- **Section 13's card-side work shows in full:** against m3c in the same rounds the committed engine is +5.5% /
+  +8.5% / +11.3% faster drafted on Qwen3.6 UD-Q2_K_XL, **41.9 / 46.6 / 45.1 tok/s, 2.9–3.2× llama.cpp's 14.4**,
+  and 32.0 plain (+23% over the night before).
+- **UD-Q4_K_M with q5_k is as fast as UD-Q2_K_XL on the short prompts** (42.5 / 46.4 / 44.0) and 18% slower on the
+  long one (30.5 against 37.0; its prompt read 117 against 149 tok/s). With the quality gate passed and a KL to the
+  reference of 0.019 against 0.108 (section 14), **it is the model to run on this card.**
+- **Qwen4 decodes 19.1 tok/s without guesses and 16.3 past the indexer's budget**, reading the long prompt at 74
+  tok/s (the first runs, 16.3 and 62.6, the file not yet in the cache).
+- Every drafted answer is the same in its three runs, and p2's is plain decoding's, for both Qwen3.6 models.
+
 ## The data
 
 On the ML350, under `~/2gbvram/`:
@@ -1496,6 +1560,7 @@ On the ML350, under `~/2gbvram/`:
 | The scripts | `bench/`: `lbench.sh`, `ebench.sh`, `eparse.py`, `record.py`, `summary.py`, `report_tables.py` (this report's tables), `compose_doc.py`, `fix_hostbw2.py`, `m1_check.py`, `m2_check.py`, `m3_check.py`, `m3card_check.py`, `m3card2_check.py` and `m4_table.py` (sections 8, 9, 11, 12, 13 and 14), `cmp_ans.py` (two answers' first differing token), and the drivers `night.sh` to `night14.sh`, `m2x.sh` to `m2x4.sh` (section 9's exploration) and `m3x.sh`, `m3x2.sh` (section 11's); `m3iq.sh`, `m3bench.sh` and `m3iq_table.py` (section 10); section 12's `prof1.sh`, `prof2.sh` and `trace_an.py` (the `nvprof` traces), `tbo.sh` (llama.cpp's `test-backend-ops`), `il_bench.sh` and `m4q.sh`; section 13's `c2build.sh`, `c2build2.sh`, `c2b.sh` and `c2prof.sh` (the builds and profiles on the way), `kshape.py` and `kseq.py` (a trace's kernels by shape, in order); section 14's `m4a.sh` to `m4d.sh`, `gate.sh`, `gate2.sh`, `gate3.sh` (the quality gate's runs) and `gate_record.py` (its rows in the database); section 15's `q4split.py` (llama.cpp's GGUF of Qwen4), `llgen.cpp` (llama.cpp's greedy reference), `llcb.cpp` (llama.cpp's tensors through ggml's graph callback), `gate_exact.py` (layer 0's gate in float64), `picks_why.py`, `m5a.sh`, `m5a2.sh`, `m5b.sh` to `m5f.sh`, `m5h.sh`, `m5i.sh`, `m5s.sh`, `m5z.sh`, `m5build.sh`, `night15.sh` and `night16.sh` |
 | Logs and each driver's tables | `night/` to `night9/` and `m2x/` to `m2x4/`: `log.txt`, and `results.md` for the first four, `night8/` (section 8, both suites) and `night9/` (section 9, with the `nvprof` profile) and `night10/` (section 11); `m3x/`, `m3x2/` and `night11/` have their logs. Section 12: `m4c/` (the `nvprof` traces `trace-*.csv` of M3's binary and `trace2-*.csv` of the first Pascal build, `il_bench.txt`, the first look's log), `night12/` (suite m3-card) and `night13/` (the final build's log, its tests' logs, `bench-r1.log` to `bench-r3.log`, and suites m3-card-final and m3-card-final-planner); the prototypes in `proto/`. Section 13: `c2/` (the intermediate builds' tests, benches and profiles) and `night14/` (the final build's log, tests, `bench-*-r1.log` to `-r3.log`, `prof.txt` and the trace, the suites); `proto/gdn.cu`, `proto/gv.cu` and `proto/ghz.c` (the clock probe). Section 14: `m4/` (log, the loads' output, `llref.cpp` and `klcmp.cpp`, `code.txt` and `code.ids`, the references `ref-Q3_K_M.f32` and `ref-Q4_K_M.f32`, the engine's dumps' logs) and `gate/` (the gate's log, each model's run config, server log, `run.py`'s JSON and text). Section 15: `m5/` (`log.txt`; the prompts `p1.ids` to `p3.ids` and `long/plong.ids`; llama.cpp's references `ref-p1.ids` to `ref-p3.f32` and `long/ref.*`; each check's directory; `vec-*` and `stages-*`, `picks-*` (the rows and picks of both); `q36/`, the Qwen3.6 baseline), and llama.cpp's GGUF of Qwen4 in `models/Qwen4-35B-A3B-UD-IQ2_XS-llama.gguf`. `night3/results.md` was rewritten after the `host_bw` relabel, and `night4/results.md` with `night6.sh`'s runs |
 | The first flash attention attempt | `fa-ub512/` (and suite `fa-ub512` in the database) |
+| Section 16 | `night17/`: `log.txt` (the clocks before and after, both attempts); the drivers `bench/night17.sh` (suite clock, stopped: the models evicted each other from the file cache) and `bench/night18.sh` (suite clock2), `bench/clock_table.py` (the table), `proto/ghz2.c` (the clock probe, one thread a physical core; its readings are about 0.75 of the clock: take the kernel's `/proc/cpuinfo` figure of the busy CPUs); the committed binary `bin/strata-fourgbvram.0070426` |
 | Section 10 | `m3iq/`: `log.txt` and the bench's three runs `bench-r1.txt` to `bench-r3.txt`.  The branch's clone and build are in `iq/` (`iq/build-mmq/`), with `iq/bin/strata-fourgbvram.base` (base) and `iq/bin/strata-fourgbvram.unpack` (unpack) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `bin/strata-fourgbvram.reserve-floor` (the reserve suite's build), `bin/strata-fourgbvram.m1-first` (suite m1-auto) `bin/strata-fourgbvram.m1` (M1 as committed, suite m1-final), `bin/strata-fourgbvram.m2` (M2 with MMQ), `bin/strata-fourgbvram.m2-own` (M2 with Strata's own products) `bin/strata-fourgbvram.m3` (M3 as merged, suites m3-final and m3-planner), `bin/strata-fourgbvram.m4c-a` (the first Pascal build, suite m3-card) `bin/strata-fourgbvram.m3c` (M3 with the Pascal products as committed, suites m3-card-final and m3-card-final-planner, and the control of m3-card2), `bin/strata-fourgbvram.c2a` to `.c2e` (section 13's intermediate builds), `bin/strata-fourgbvram.c2f` (section 13's final build, suites m3-card2 and m3-card2-planner), `bin/strata-fourgbvram.m4a` (with `--dense-type`, suites m4-explore and m4-gate), and section 15's builds on the way, `bin/strata-fourgbvram.m5-*` (`m5-g`: the grid; `m5-z`: the closing checks) |
 

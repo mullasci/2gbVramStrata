@@ -244,8 +244,10 @@ These milestones were revised on 16 December 2026 after the first benchmarks (`d
 - Its MTP draft is accepted 85–97% of the time on short prompts and gives exact answers.
 
 **The gaps the benchmarks showed:**
-- the box's power setting: since 16 December under the `performance` governor the cores run at 1.3–2.3 GHz and the
-  CPU's experts 30% slower than under `schedutil` (`docs/BENCH-2GB.md`, section 13)
+- the box's power setting (resolved 17 December): the iLO's Power Regulator was in Dynamic Power Savings Mode, and
+  under the `performance` governor the CPU's experts ran 30% slower. In OS Control Mode, with `energy_perf_bias` 0
+  and `performance`, the cores run at their turbo and Qwen3.6 UD-Q2_K_XL decodes 41.9 / 46.6 / 45.1 tok/s
+  (`docs/BENCH-2GB.md`, sections 13 and 16). The bias and the governor do not survive a reboot yet.
 - Qwen4's long contexts: its attention caches stay in VRAM, so on 2 GB a conversation of a few thousand tokens is
   the limit; the indexer reads 2,051 rows a token whatever the context, which is what would let the caches live in
   host RAM (section 15)
