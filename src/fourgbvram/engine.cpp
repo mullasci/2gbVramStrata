@@ -817,6 +817,8 @@ void pascal_products() {
 //   prompt, and 512 at 1,958 of the card's 1,992; Strata's own products take about 50 MiB more a batch of 256.
 //   A staging buffer that a read widens to a layer's experts (--stage-read-mib) needs room the batch then lacks.
 // - the attention caches in q8_0, where the architecture has them (qwen35moe's).
+// - a prompt batch's CPU share of the experts outside VRAM fixed at kSmallCardCpuShare, not the times': the answer
+//   is then the same at any clock (runtime.hpp).
 // - where the model has a block that guesses ahead: windows of 2, and every routed expert on the CPU.  The guesses
 //   then decode 12-19% faster than with 111 experts cached on the card, a window of 3 is slower than 2, and the
 //   answers are plain greedy decoding's, token for token.  Without the block, windows of 1 and the expert cache:
@@ -837,6 +839,7 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     if (qwen4 && left(kGivenHeadRows)) o.head_rows = 65536;
     if (left(kGivenStage)) o.stage_mib = 32;
     if (left(kGivenKv) && qwen35) o.kv_format = KvFmt::kQ8_0;
+    if (left(kGivenCpuShare) && o.cpu_share < 0) o.cpu_share = kSmallCardCpuShare;
     // the block load_shape() takes: the model's own, or one from --draft-model
     const MetaValue* blocks = file.get(name + ".block_count");
     const MetaValue* nextn = file.get(name + ".nextn_predict_layers");
@@ -9250,6 +9253,27 @@ void Engine::carry_in(int64_t from, int n) {
     ck(cudaStreamSynchronize(cs(st_)), "the card before");
 }
 
+// STRATA_WAY_DUMP=FILE (measuring only): a line a row of a window's or an eval()'s output, its position, its token and
+// a hash of its floats' bits, so that two ways' rows of the same position and tokens can be compared to the bit.
+static void way_dump(const char* kind, long long pos, const int32_t* tokens, const float* dev, int rows, int width,
+                     cudaStream_t st) {
+    static FILE* f = [] {
+        const char* p = std::getenv("STRATA_WAY_DUMP");
+        return p && *p ? std::fopen(p, "w") : nullptr;
+    }();
+    if (!f) return;
+    std::vector<float> h((size_t) rows * width);
+    cudaStreamSynchronize(st);
+    cudaMemcpy(h.data(), dev, h.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    for (int r = 0; r < rows; ++r) {
+        uint64_t x = 1469598103934665603ull;
+        const auto* b = (const unsigned char*) (h.data() + (size_t) r * width);
+        for (size_t i = 0; i < (size_t) width * sizeof(float); ++i) x = (x ^ b[i]) * 1099511628211ull;
+        std::fprintf(f, "%s %lld %d %d %016llx\n", kind, pos + r, (int) tokens[r], rows, (unsigned long long) x);
+    }
+    std::fflush(f);
+}
+
 void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
     const bool picks = !next_ && std::exchange(eval_picks_, false) && want_logits && n == 1 && d_picks_;
     OnCard here(device_, split_);
@@ -9297,6 +9321,10 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
             tail();
         }
         if (want_logits) ck(cudaStreamSynchronize(cs(st_)), "eval");
+        if (want_logits) {
+            way_dump("e1-h", pos_ + n - 1, tokens + n - 1, h + (size_t) (m - 1) * n_embd_, 1, n_embd_, cs(st_));
+            way_dump("e1-l", pos_ + n - 1, tokens + n - 1, logits_, 1, n_vocab_, cs(st_));
+        }
     }
     // behind the logits: the caller has them while the card does this
     if (draft_) draft_rows(tokens, ahead_pos_ == pos_ && tokens[0] == ahead_tok_ ? 1 : 0, n);
@@ -9960,7 +9988,9 @@ void Engine::window(const int32_t* tokens, int t) {
     const bool timed = t > 1 && !card_routes();
     const bool recorded = std::exchange(recorded_, false);
     // Under a freeze the way is the measured times', not the request's: a frozen answer's sums are the ones its
-    // first token's way gives, whichever way that was.
+    // first token's way gives, whichever way that was.  The way does not change the bits: on the GTX 1050 every
+    // row of a window of 2 (the model's output and the logits) was, to the bit, the row its token gets alone, both
+    // ways (STRATA_WAY, STRATA_WAY_DUMP; Qwen3.6 UD-Q2_K_XL, every routed expert on the CPU).
     //
     // With the next layer's experts uploaded ahead (vram_ahead()) the tokens go together: halves overlap the CPU's
     // experts with the card's layer, and there is little of the CPU's left to overlap, while each half reads the
@@ -9969,7 +9999,15 @@ void Engine::window(const int32_t* tokens, int t) {
     // The halves go through the layers one after the other in order, each at its own rows of r_ (run()), so not
     // where the layers keep rows of their own or do not run in order (reads_by_layer()): Inkling 2's looped core
     // ran once a token in halves, and its answers lost words.
-    if (timed && !freeze_experts_) halves_ = ahead_slots_ == 0 && reads_by_layer() && pick_way(t);
+    // STRATA_WAY=whole|halves takes one way for every window, under a freeze too (measuring the two ways' sums)
+    static const int forced_way = [] {
+        const char* v = std::getenv("STRATA_WAY");
+        if (!v) return -1;
+        const std::string s(v);
+        return s == "whole" ? 0 : s == "halves" ? 1 : -1;
+    }();
+    if (timed && (forced_way >= 0 || !freeze_experts_))
+        halves_ = ahead_slots_ == 0 && reads_by_layer() && (forced_way >= 0 ? forced_way == 1 : pick_way(t));
     const Clock::time_point t0 = Clock::now();
     windowed_ = true;
     snap_bits_ = snap_tokens(t);
@@ -10008,6 +10046,8 @@ void Engine::window(const int32_t* tokens, int t) {
            "logits");
     }
     ck(cudaStreamSynchronize(cs(st_)), "window");
+    way_dump(halves_ && timed ? "wh-h" : "ww-h", pos_, tokens, h, t, n_embd_, cs(st_));
+    way_dump(halves_ && timed ? "wh-l" : "ww-l", pos_, tokens, wlogits_, t, n_vocab_, cs(st_));
     if (timed && !recorded_ && !freeze_experts_) took_way(t, ms_since(t0));
     recorded_ = recorded_ || recorded;
     win_ = t;

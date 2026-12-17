@@ -68,6 +68,7 @@ enum Given : unsigned {
     kGivenStage = 1u << 3,         ///< --stage-mib
     kGivenGpuExperts = 1u << 4,    ///< --no-gpu-experts
     kGivenHeadRows = 1u << 5,      ///< --head-rows
+    kGivenCpuShare = 1u << 6,      ///< --cpu-share
 };
 
 struct Options {

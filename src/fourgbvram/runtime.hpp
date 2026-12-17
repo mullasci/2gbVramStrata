@@ -28,6 +28,14 @@ constexpr int kCpuRows = 8;         // tokens whose CPU experts one call compute
 // From this many tokens, a call runs its routed experts on the GPU alone and copies the ones that are not cached
 // through VRAM.  Below it, that copy costs more than the CPU takes to compute the few experts.
 constexpr int kStageRows = 32;
+// A small card's prompt batch under stage_ahead leaves this share of its routed experts outside VRAM to the CPU, the
+// ones the fewest tokens chose (Options::cpu_share; small_card_settings()).  Not the share the times say: an expert
+// the CPU computes rounds differently from the card's, so a share that follows the clock gave the same 89-token
+// prompt different logits in each of six runs on the GTX 1050 and changed the quality gate's answers between two
+// runs of one binary.  Fixed, every run read it to the bit alike.  On the ML350 Gen9 at full clock (Qwen3.6 UD-Q2_K_XL,
+// 3 runs each) 0.65 read 89 tokens at 118.7 tokens/s and 741 at 229.7, where the timed share read them at 118.9
+// and 232.8; 0.6 at 109.6 and 235.2, 0.75 at 130.1 and 192.5.
+constexpr float kSmallCardCpuShare = 0.65f;
 // Engine::read() takes as many tokens as leave their rows of the residual in this much host memory.  With experts
 // outside the cache a layer's are copied to the card once for all of a read's tokens, so more is faster: GLM 5.3
 // Flash reads 7,788 tokens at 606 to 616 tokens/s in one read and at 517 to 531 in reads of 2,048, and on an

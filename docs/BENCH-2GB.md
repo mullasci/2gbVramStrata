@@ -1363,13 +1363,28 @@ from the GGUF. One prompt, `code_runs`, executes the model's Python in the runne
 - **The answers are not the first runs' answers:** within this run each prompt's three attempts are the same answer,
   but 3 or 4 prompts a model answer differently than in the first runs (Q4_K_M: `tool_call`, `lang_russian`,
   `tool_loop`, `code_runs`; Q3_K_M: `lang_russian`, `math_change`, `tool_loop`, `code_runs`; Q2_K_XL: `logic_roses`,
-  `lang_russian`, `tool_loop`), all but Q2_K_XL's `tool_loop` passing either way. The likely cause, not checked: the
-  engine times its two ways through a window of guesses (in halves, or the tokens together: `Engine::pick_way()`) and
-  takes the faster, and the two ways' sums are not the same bits; at the CPU's new clock the faster way can be the
-  other one, and the gate's answers think for hundreds of tokens, where one near-tie is enough. Of the 220 engine
-  tests the two runs of sections 2 to 14 share, 201 give the first runs' answers; 18 of the other 19 keep the expert
-  cache on the card, whose answers depend on which experts the card computes and when they are swapped in (section
-  2), and one is an exploration run of the long prompt (m2-explore's `plong/auto-mmq`).
+  `lang_russian`, `tool_loop`), all but Q2_K_XL's `tool_loop` passing either way.
+- **Why: a prompt read's CPU share followed the clock.** A prompt of 32 to 1,023 tokens is read in batches whose
+  experts outside VRAM are split between the card and the CPU, and that split (`share_`, `moe_rows()`) was set from
+  the measured times of both. An expert the CPU computes rounds differently from the card's, so the prompt's last
+  row, and from there the answer, depended on the clock and the load: an 89-token prompt (a gate prompt's length) gave
+  a different hash of its logits in each of 6 processes, 3 on an idle box and 3 beside 10 busy loops. Shorter prompts
+  are read a token at a time and longer ones on the card alone (all 18 runs of the 2,541-token prompt were the same
+  bits), so p1–p3 and plong never showed it; the gate's prompts (89 and 741 tokens) did. `--check-batch` already
+  fixed the share at 0 for the same reason. The engine's choice of a window's way (`Engine::pick_way()`: halves, or
+  the tokens together) changes no bits: every output and logits row of p1–p3 was the same in both ways and without
+  guesses (`STRATA_WAY`, `STRATA_WAY_DUMP`).
+- **The fix:** on a card under 3 GiB the CPU share is now a fixed 0.65 (`kSmallCardCpuShare`, `small_card_settings()`;
+  `--cpu-share` sets another, `--cpu-share -1` the timed one). With it, `tool_loop` through the server was the same
+  to the bit at all 740 positions in 5 processes (each way, the timed choice, no guesses, and beside 10 busy loops).
+  Its cost, 3 runs each: an 89-token prompt read at 116.1 tok/s against the timed share's 119.2 (in a grid of shares
+  118.7 against 118.9), a 741-token one at 230.9 against 232.3, p1's decode 41.95 against 41.96. **With the fixed
+  share UD-Q2_K_XL fails `tool_loop` 0/3 in every process**: its 3/3 of the first runs came from how that prompt's
+  read happened to round. The gate above ran before the fix and is to be run again with it.
+- Of the 220 engine tests the two runs of sections 2 to 14 share, 201 give the first runs' answers; 18 of the other
+  19 keep the expert cache on the card, whose answers depend on which experts the card computes and when they are
+  swapped in (section 2; `vram_ahead()`, a timed path the fix does not cover), and one is an exploration run of the
+  long prompt (m2-explore's `plong/auto-mmq`, a read in batches of 384 on the M2 binary).
 - So of M4's two larger files, **UD-Q4_K_M with q5_k is still the one to use**: it passes every prompt in both runs,
   decodes within 0–5% of UD-Q2_K_XL and is the closest to the reference (KL 0.019 against 0.108).
 

@@ -2304,7 +2304,8 @@ void usage() {
                  "                         most a layer's experts) with VRAM the expert cache lends it until the\n"
                  "                         answer starts (default 2048 with the 128 MiB --stage-mib default; 0 = never)\n"
                  "  --cpu-share F          under that, the share of those experts the CPU computes meanwhile, the\n"
-                 "                         ones the fewest tokens chose (default: as the times say; 0 = none)\n"
+                 "                         ones the fewest tokens chose (default: as the times say, below 0 too; on a\n"
+                 "                         card under 3 GiB a fixed share; 0 = none)\n"
                  "  --prompt-cache N       checkpoints kept of a conversation, about 150 MB of RAM each (default 6;\n"
                  "                         0 = a prompt is read from its start unless it goes on from the last token)\n"
                  "  --prompt-cache-every N a checkpoint every N prompt tokens, besides the one at a prompt's end\n"
@@ -2647,7 +2648,10 @@ int main(int argc, char** argv) {
         else if (a == "--stage-ahead") o.stage_ahead = std::atoi(val());
         else if (a == "--stage-ring") o.stage_ring = std::atoi(val()) != 0;
         else if (a == "--stage-read-mib") o.stage_read_mib = std::atoi(val());
-        else if (a == "--cpu-share") o.cpu_share = (float) std::atof(val());
+        else if (a == "--cpu-share") {
+            o.cpu_share = (float) std::atof(val());
+            o.given |= strata::fourgbvram::kGivenCpuShare;
+        }
         else if (a == "--prompt-cache") cache.o.checkpoints = std::atoi(val());
         else if (a == "--prompt-cache-every") cache.o.every = std::atoll(val());
         else if (a == "--conversation-cache-mib") {
