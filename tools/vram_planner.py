@@ -51,16 +51,18 @@ GB = 10 ** 9
 USER_AGENT = "gguf-header-planner/0.1"
 
 # The routed experts' products on the CPU: GB/s of the GGUF's bytes a thread, with every thread of --threads busy.
-# Measured on the ML350's Xeon E5-2640 v4 (AVX2, 10 threads) by strata-fourgbvram's STRATA_CPU_PROF, the IQ2_XS and
-# IQ3_XXS rows unpacked at load (docs/BENCH-2GB.md, section 11).  Other types: --cpu-other-gbs, an assumption.  At
-# fewer threads a thread is faster: at 5, 2.58 and 2.98, so the model is about 10% slow there.
-CPU_EXPERT_GBS = {"IQ2_XS": 2.09, "IQ3_XXS": 2.48}
+# Measured on the ML350's Xeon E5-2640 v4 (AVX2, 10 threads, turbo clocks) by strata-fourgbvram's STRATA_CPU_PROF, the
+# IQ2_XS and IQ3_XXS rows unpacked at load: the mean of 12 runs (docs/BENCH-2GB.md, sections 11 to 13).  Other types:
+# --cpu-other-gbs, an assumption.  At fewer threads a thread is faster: at 5, 2.85 and 3.30, so the model is about 10%
+# slow there.
+CPU_EXPERT_GBS = {"IQ2_XS": 2.41, "IQ3_XXS": 2.81}
 CPU_OTHER_GBS = 2.0
 # What a MoE layer of a plain decoded token costs beside its products: the router's scores to the host and back,
 # routing, waking the workers, the launches around it, and what the card's reads take beyond --gpu-eff.  Fitted to the
-# measured plain decoding with the card's Pascal products (section 12).  Before them it was 233 (section 11): the
-# card's products read at about half its bandwidth, and this fixed cost held the difference.
-LAYER_US = 46.0
+# measured plain decoding with the card's Pascal products and launches (section 13).  It was 69 with section 12's
+# products alone, and 240 before them (section 11): the card's products read at about half its bandwidth, and this
+# fixed cost held the difference.
+LAYER_US = 31.0
 HF_BASE = "https://huggingface.co"
 
 # The files setup.py downloads, at the revisions it pins, with the sizes it checks.
@@ -761,8 +763,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     speed.add_argument("--gpu-eff", type=float, default=0.85,
                        help="the share of it the weight kernels reach (the GTX 1050's Pascal products: 0.84-0.97 "
                             "on the large matrices, less on the small ones)")
-    speed.add_argument("--cpu-gbs", type=float, default=57.0,
-                       help="host read bandwidth (E5-2640 v4, 4 x DDR4-2133: 57.0 GB/s measured at 10 threads)")
+    speed.add_argument("--cpu-gbs", type=float, default=57.1,
+                       help="host read bandwidth (E5-2640 v4, 4 x DDR4-2133: 57.1 GB/s measured at 10 threads)")
     speed.add_argument("--cpu-eff", type=float, default=0.7,
                        help="the share of it the CPU's reads reach while decoding (an assumption): a cap on the "
                             "experts' products, and the rate of the host's dense, head and attention-cache reads")

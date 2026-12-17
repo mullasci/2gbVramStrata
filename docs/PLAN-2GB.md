@@ -85,46 +85,47 @@ defaults are the ML350's measured numbers (next section).
 - **On the card:** 4096 cache rows, 48 MiB of decode scratch and a 96 MiB prefill ring.
 - **"dense Q6_K"** plans as if the Q8_0/F16/BF16 dense matrices were requantized to Q6_K at load.
 - **The decode figure is plain decoding (no MTP draft), from a model calibrated in M3** (`docs/BENCH-2GB.md`,
-  sections 11 and 12):
+  sections 11 to 13, measured with the cores at their turbo clocks):
   - The card's reads at 105.4 GB/s × 0.85, and 5 µs a card↔host handoff. Since M3 the card's own Pascal products
     read the large matrices at 0.84–0.97 of that bandwidth.
-  - The routed experts on the CPU at the rate its kernels compute them, 2.09 GB/s a thread for IQ2_XS and 2.48 for
-    IQ3_XXS (measured at 10 threads), 2.0 for other types (an assumption), capped by the host's 57.0 GB/s × 0.7.
-  - A fixed 46 µs a MoE layer for the round trip, routing, launches and what the card's reads take beyond 0.85,
-    fitted to the measurement (233 µs before the Pascal products, when the card's products read at about half its
-    bandwidth).
+  - The routed experts on the CPU at the rate its kernels compute them, 2.41 GB/s a thread for IQ2_XS and 2.81 for
+    IQ3_XXS (measured at 10 threads, the mean of 12 runs), 2.0 for other types (an assumption), capped by the host's
+    57.1 GB/s × 0.7.
+  - A fixed 31 µs a MoE layer for the round trip, routing, launches and what the card's reads take beyond 0.85,
+    fitted to the measurement (69 µs with M3's first Pascal products, 240 before them, when the card's products read
+    at about half its bandwidth).
   - Card and host times add up, because the layers alternate between them.
   - The expert-cache hit rate assumes uniform routing, which is a floor. "CPU alone" is the same model with every
     expert and dense byte on the host.
-  - **Against measured plain decoding** it is within 13% at 5 and 10 threads, with and without the unpacked
-    kernels. Before M3 it planned 35.7 tok/s where 16.1–16.4 decoded.
+  - **Against measured plain decoding** it is within 12% at 5 and 10 threads, with and without the unpacked
+    kernels. Before M3 it planned 35.7 tok/s where 20.7–21.0 decoded.
 
 | model | dense | cache | dense MiB | layers on card | MTP on card | head on card | expert slots | decode tok/s | CPU alone | gain |
 |---|---|---|---:|---:|---|---:|---:|---:|---:|---:|
-| qwen36-ud-q2_k_xl | keep | f16 | 1065 | 40/40 | yes | 100% | 136 | 25.1 | 16.6 | 1.51x |
-| qwen36-ud-q2_k_xl | keep | q8_0 | 1065 | 40/40 | yes | 100% | 165 | 27.5 | 17.8 | 1.55x |
-| qwen36-ud-q2_k_xl | Q6_K | f16 | 1064 | 40/40 | yes | 100% | 139 | 25.2 | 16.6 | 1.51x |
-| qwen36-ud-q2_k_xl | Q6_K | q8_0 | 1064 | 40/40 | yes | 100% | 168 | 27.5 | 17.8 | 1.55x |
-| qwen36-ud-q3_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 17.5 | 12.4 | 1.41x |
-| qwen36-ud-q3_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 18.6 | 13.1 | 1.43x |
-| qwen36-ud-q3_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 21.3 | 13.9 | 1.53x |
-| qwen36-ud-q3_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 22.7 | 14.7 | 1.54x |
-| qwen36-ud-q4_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 14.8 | 11.0 | 1.35x |
-| qwen36-ud-q4_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 15.5 | 11.4 | 1.36x |
-| qwen36-ud-q4_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 17.3 | 12.1 | 1.43x |
-| qwen36-ud-q4_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 18.2 | 12.7 | 1.44x |
-| qwen4-ud-iq2_xs | keep | f16 | 1492 | 40/40 | yes | 2% | 0 | 21.6 | 14.7 | 1.47x |
-| qwen4-ud-iq2_xs | keep | q8_0 | 1492 | 40/40 | yes | 11% | 0 | 22.3 | 14.8 | 1.51x |
-| qwen4-ud-iq2_xs | Q6_K | f16 | 1385 | 40/40 | yes | 29% | 0 | 23.7 | 15.3 | 1.55x |
-| qwen4-ud-iq2_xs | Q6_K | q8_0 | 1385 | 40/40 | yes | 38% | 0 | 24.6 | 15.4 | 1.59x |
-| qwen4-ud-q2_k_xl | keep | f16 | 1607 | 38/40 | no | 1% | 0 | 19.3 | 13.5 | 1.43x |
-| qwen4-ud-q2_k_xl | keep | q8_0 | 1607 | 39/40 | no | 1% | 0 | 19.6 | 13.6 | 1.45x |
-| qwen4-ud-q2_k_xl | Q6_K | f16 | 1369 | 40/40 | yes | 33% | 0 | 22.4 | 14.7 | 1.52x |
-| qwen4-ud-q2_k_xl | Q6_K | q8_0 | 1369 | 40/40 | yes | 42% | 0 | 23.2 | 14.8 | 1.56x |
-| qwen4-ud-q3_k_xl | keep | f16 | 1922 | 31/40 | no | 7% | 0 | 14.9 | 11.2 | 1.34x |
-| qwen4-ud-q3_k_xl | keep | q8_0 | 1922 | 32/40 | no | 6% | 0 | 15.1 | 11.2 | 1.35x |
-| qwen4-ud-q3_k_xl | Q6_K | f16 | 1480 | 40/40 | yes | 5% | 0 | 17.9 | 12.8 | 1.40x |
-| qwen4-ud-q3_k_xl | Q6_K | q8_0 | 1480 | 40/40 | yes | 14% | 0 | 18.4 | 12.9 | 1.42x |
+| qwen36-ud-q2_k_xl | keep | f16 | 1065 | 40/40 | yes | 100% | 136 | 26.8 | 17.3 | 1.54x |
+| qwen36-ud-q2_k_xl | keep | q8_0 | 1065 | 40/40 | yes | 100% | 165 | 29.4 | 18.6 | 1.58x |
+| qwen36-ud-q2_k_xl | Q6_K | f16 | 1064 | 40/40 | yes | 100% | 139 | 26.8 | 17.3 | 1.54x |
+| qwen36-ud-q2_k_xl | Q6_K | q8_0 | 1064 | 40/40 | yes | 100% | 168 | 29.5 | 18.6 | 1.58x |
+| qwen36-ud-q3_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 18.1 | 12.7 | 1.42x |
+| qwen36-ud-q3_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 19.3 | 13.4 | 1.44x |
+| qwen36-ud-q3_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 22.1 | 14.3 | 1.55x |
+| qwen36-ud-q3_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 23.6 | 15.1 | 1.57x |
+| qwen36-ud-q4_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 14.9 | 11.0 | 1.35x |
+| qwen36-ud-q4_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 15.7 | 11.5 | 1.36x |
+| qwen36-ud-q4_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 17.5 | 12.2 | 1.44x |
+| qwen36-ud-q4_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 18.4 | 12.8 | 1.44x |
+| qwen4-ud-iq2_xs | keep | f16 | 1492 | 40/40 | yes | 2% | 0 | 22.4 | 15.1 | 1.49x |
+| qwen4-ud-iq2_xs | keep | q8_0 | 1492 | 40/40 | yes | 11% | 0 | 23.1 | 15.2 | 1.53x |
+| qwen4-ud-iq2_xs | Q6_K | f16 | 1385 | 40/40 | yes | 29% | 0 | 24.7 | 15.7 | 1.57x |
+| qwen4-ud-iq2_xs | Q6_K | q8_0 | 1385 | 40/40 | yes | 38% | 0 | 25.6 | 15.8 | 1.61x |
+| qwen4-ud-q2_k_xl | keep | f16 | 1607 | 38/40 | no | 1% | 0 | 20.0 | 13.8 | 1.44x |
+| qwen4-ud-q2_k_xl | keep | q8_0 | 1607 | 39/40 | no | 1% | 0 | 20.4 | 13.9 | 1.46x |
+| qwen4-ud-q2_k_xl | Q6_K | f16 | 1369 | 40/40 | yes | 33% | 0 | 23.4 | 15.1 | 1.54x |
+| qwen4-ud-q2_k_xl | Q6_K | q8_0 | 1369 | 40/40 | yes | 42% | 0 | 24.2 | 15.3 | 1.59x |
+| qwen4-ud-q3_k_xl | keep | f16 | 1922 | 31/40 | no | 7% | 0 | 15.1 | 11.3 | 1.34x |
+| qwen4-ud-q3_k_xl | keep | q8_0 | 1922 | 32/40 | no | 6% | 0 | 15.3 | 11.3 | 1.35x |
+| qwen4-ud-q3_k_xl | Q6_K | f16 | 1480 | 40/40 | yes | 5% | 0 | 18.1 | 13.0 | 1.40x |
+| qwen4-ud-q3_k_xl | Q6_K | q8_0 | 1480 | 40/40 | yes | 14% | 0 | 18.6 | 13.0 | 1.43x |
 
 What the plans say:
 
@@ -141,13 +142,14 @@ What the plans say:
      bandwidth is what bounds it.
    - MTP is where more speed comes from: a verify step reads the dense part once for several tokens.
    - **Measured, the card's bandwidth is not what bounds decode on the ML350.** The CPU expert path's arithmetic and
-     fixed costs are. MTP does bring the speed: 71–98% over no draft (`docs/BENCH-2GB.md`, sections 3 and 6).
-   - **Since M3 the CPU's part is about halved, and the card's side of a layer limits decode again:** its dense
+     fixed costs are. MTP does bring the speed: 39–54% over no draft (`docs/BENCH-2GB.md`, sections 3 and 6).
+   - **Since M3 the CPU's part is a third smaller, and the card's side of a layer limits decode again:** its dense
      reads, twice a step in the half-step pipeline, and the round trip of every layer (section 11).
    - **Its products read at about half the card's bandwidth until M3 gave Pascal its own** (section 12): llama.cpp's
      layout, a block of four warps a row, on five SMs. With a warp a row they read the large matrices at 90–103 GB/s,
-     and drafted decode is 39–43 tok/s. The card is still busy 84% of a step: its GDN state update, F32 router, the
-     shared expert's down product and its many small kernels are what is left there.
+     and drafted decode is 40–43 tok/s. The card was then still busy 84% of a step: its GDN state update, F32 router,
+     the shared expert's down product and its many small kernels were what was left there. Section 13's kernels cut
+     those by 2.3 ms a token (busy 79% of a step), and drafted decode is 42–47 tok/s.
 4. **Prefill a layer at a time.** Each layer's experts then cross PCIe once per prompt: 0.9–1.8 s at 10.8 GB/s,
    whatever the prompt's length.
    - That avoids the current chunked prefill, whose scratch is about 1.4 MiB of VRAM per token
@@ -174,13 +176,13 @@ The probes are `tools/card_probe.cu` and `tools/host_bw.cpp`.
 | Card memory as CUDA sees it | 2048 MiB | **1992 MiB** (nvidia-smi says 2048) | `--card-mib 1992` |
 | CUDA context, other processes | 160 MiB | **42 MiB** for a small program's context; **13 MiB** for `gnome-shell` (GDM's Wayland session opens the card) | `--driver-mib 96`: the rest is a margin for the engine's own modules, to be measured with a model loaded |
 | Card read bandwidth | 112 GB/s × 0.75 | **105.4 GB/s** (94% of 112) | `--gpu-gbs 105.4 --gpu-eff 0.85` |
-| Host read bandwidth | 68.3 GB/s × 0.6 | **57.0 GB/s** at 10 threads (54.7 at 20; 13.5 at 1) | `--cpu-gbs 57.0 --cpu-eff 0.7` |
+| Host read bandwidth | 68.3 GB/s × 0.6 | **57.1 GB/s** at 10 threads (57.5 at 8; 54.7 at 18; 13.5 at 1) | `--cpu-gbs 57.1 --cpu-eff 0.7` |
 | Card↔host handoff | 25 µs | **9.9 µs** for an 8 KB row to the card, a kernel and back (5.9 µs one way) | `--sync-us 5` |
 | PCIe streaming, pinned | 12 GB/s | **10.8 GB/s** to the card, 11.1 back | `--pcie-gbs 10.8` |
 
 Measured since with a model loaded (`docs/BENCH-2GB.md`, section 3): the AVX2 expert kernels on IQ2/IQ3/IQ4 blocks.
-- They unpack about 2.1–2.4 GB/s of quantized weights a thread, where one thread reads 13.1 GB/s.
-- They add about 14 ms a token that more threads do not shrink.
+- They unpack about 2.4–2.6 GB/s of quantized weights a thread, where one thread reads 13.5 GB/s.
+- They add about 8.5 ms a token that more threads do not shrink.
 
 Still to measure:
 - The engine's own context: it loads its kernels lazily.
@@ -246,13 +248,14 @@ These milestones were revised on 16 December 2026 after the first benchmarks (`d
 **The gaps the benchmarks showed:**
 - the box's power setting (resolved 17 December): the iLO's Power Regulator was in Dynamic Power Savings Mode, and
   under the `performance` governor the CPU's experts ran 30% slower. In OS Control Mode, with `energy_perf_bias` 0
-  and `performance`, the cores run at their turbo and Qwen3.6 UD-Q2_K_XL decodes 41.9 / 46.6 / 45.1 tok/s
-  (`docs/BENCH-2GB.md`, sections 13 and 16). The bias and the governor do not survive a reboot yet.
+  and `performance`, the cores run at their turbo and Qwen3.6 UD-Q2_K_XL decodes 41.9 / 46.6 / 45.1 tok/s. Every
+  benchmark was run again in this setting (`docs/BENCH-2GB.md`; the first runs are in `docs/archive/`, and section 16
+  compares them). The bias and the governor do not survive a reboot yet.
 - Qwen4's long contexts: its attention caches stay in VRAM, so on 2 GB a conversation of a few thousand tokens is
   the limit; the indexer reads 2,051 rows a token whatever the context, which is what would let the caches live in
   host RAM (section 15)
-- prompt processing, about 3× behind llama.cpp (since M2, 1.8× ahead of it)
-- the CPU expert path (since M3 twice as fast)
+- prompt processing, about 2× behind llama.cpp (since M2, 1.8× ahead of it)
+- the CPU expert path (since M3 a third less time a token)
 - the card's matrix-vector products at half its bandwidth (since M3 1.1–2.3× faster with Pascal's own; the card's
   side still limits decode)
 - settings that fit the card only with flags picked by hand
@@ -260,7 +263,7 @@ These milestones were revised on 16 December 2026 after the first benchmarks (`d
 
 The best setting measured so far is `--threads 10 --max-context 4096 --prompt-batch 16 --stage-mib 32 --kv q8_0
 --no-gpu-experts --window 2`.
-- It decodes at 25.6 / 29.8 / 28.4 tok/s, 1.8–2.1× llama.cpp, in 1678 MiB.
+- It decodes at 28.0 / 31.1 / 29.8 tok/s with the M0 build, 1.8–2.0× llama.cpp, in 1678 MiB.
 - Its answers are the same tokens as with no draft.
 - Since M1 the engine takes these settings itself on a card under 3 GiB, with no flags (`docs/BENCH-2GB.md`,
   section 8).
@@ -268,11 +271,11 @@ The best setting measured so far is `--threads 10 --max-context 4096 --prompt-ba
 | | Scope | Done when |
 |---|---|---|
 | M0 | `strata-fourgbvram` built with CUDA 12 for `sm_61` (580 driver), parity tests passing on the GTX 1050 | **done** on the ML350: see above |
-| M1 | **A 2 GB profile.** On a card under 3 GiB the engine picks the best measured settings itself: experts on the CPU when drafting, MTP window 2, KV q8_0, prompt and staging buffers sized to the free VRAM. The VRAM reserve floor stays 256 MiB: a lower one was measured slower | `strata-fourgbvram --model M` with no flags fits and decodes at `docs/BENCH-2GB.md`'s cache-off rates (25.6–29.8 tok/s on p1–p3), with answers equal to plain greedy. **Done:** 25.6 / 29.8 / 28.6 tok/s in 1682 MiB, every answer plain greedy's (`docs/BENCH-2GB.md`, section 8) |
-| M2 | **Prefill.** Spend the ~300 MiB the expert cache left on large prompt batches, with experts streamed through the card a layer at a time, activations in pinned RAM. llama.cpp's `-ub 128` path shows the rate is there | the 2,541-token prompt at llama.cpp's rate or better: 78 tok/s at `-ub 128`. **Done:** 140.1 tok/s, 1.79× llama.cpp's 78.1 on the same prompt, built with llama.cpp's MMQ and batches of 384; 54.3 with Strata's own products (`docs/BENCH-2GB.md`, section 9) |
-| M3 | **The CPU expert path.** Profile it (`--trace-dir`), cut the fixed ~14 ms a token, and speed up the AVX2 kernels for IQ quants. The planner's CPU model becomes a compute rate per thread for each quant type | decode +20% over `docs/BENCH-2GB.md`'s best; planner ceilings within 15% of measured. **Done:** decode 39.2 / 42.7 / 40.2 tok/s, +42–53% over the best, 2.7–3.0× llama.cpp; plain decoding 29.9–30.1, twice M1's. It took the workers' spin by the clock, the IQ2_XS / IQ3_XXS experts unpacked at load, and the card's own Pascal products for Q4_K / Q5_K / Q6_K; the card computing some experts made it slower and is not in. Drafted answers are plain decoding's; the Pascal products round differently, so p1's and p2's answers differ from M3's at one word each (p3's not). The planner is within 13% (`docs/BENCH-2GB.md`, sections 10–12) |
-| M4 | **Qwen3.6 UD-Q3_K_M.** Requantize dense at load (`--dense-type Q6_K`), behind the quality gate. Where the head still does not fit, the planner's placement (`--plan plan.json`) splits its rows between card and CPU. It also shows whether K-quant experts unpack faster on AVX2 | gate passed; tok/s measured against Q2_K_XL. **Mostly done:** the engine's `--dense-type q5_k\|q6_k` and `--head-rows` (the head's rows split between the card and the CPU). Q3_K_M and Q4_K_M fit with q5_k (1948 MiB). Q3_K_M decodes 20–25% slower than Q2_K_XL; Q4_K_M, whose experts are K-quants, within 0–5%, with a KL to the reference of 0.019 against Q2_K_XL's 0.108 on code. The gate, 3 attempts a prompt: **Q4_K_M q5_k 22/22**, Q2_K_XL 22/22, Q3_K_M q5_k 21/22 (`tool_loop`). The planner's `--dense-type` rule fixed. Open: q6_k with the head split, a longer text, `schedutil` (`docs/BENCH-2GB.md`, section 14) |
-| M5 | Qwen4 as an architecture of `strata-fourgbvram` (hyper-connections, PLE n-gram table from RAM, sparse-attention indexer, sigmoid output gate) on `sm_61` | 128/128 greedy tokens match llama.cpp. **Done for UD-IQ2_XS:** a variant of the `Qwen35` class (`qwen4_`), the kernels in `kernels_qwen4.cu`; on the 2 GB card with no flags (the head's first 65,536 rows on the card, batches of 128). p2: 128/128 tokens as llama.cpp's; p1 and p3 part at near-ties (0.32 against 0.29, 0.62 against 0.38), and layer 0's gate computed exactly is 3.6× nearer the engine's than llama.cpp's CPU rounding. The indexer's picks are llama.cpp's but for blocks at the cut. 18.7 tok/s without guesses, 13.4 past 2,051 positions (`docs/BENCH-2GB.md`, section 15). Open: the indexer with `--kv-resident` (long contexts in host RAM), recorded graphs for the n-gram and attention layers, several sequences at once, the server's conversation cache |
+| M1 | **A 2 GB profile.** On a card under 3 GiB the engine picks the best measured settings itself: experts on the CPU when drafting, MTP window 2, KV q8_0, prompt and staging buffers sized to the free VRAM. The VRAM reserve floor stays 256 MiB: a lower one was measured slower | `strata-fourgbvram --model M` with no flags fits and decodes at `docs/BENCH-2GB.md`'s cache-off rates (28.0–31.1 tok/s on p1–p3), with answers equal to plain greedy. **Done:** 28.1 / 31.1 / 29.8 tok/s in 1682 MiB, every answer plain greedy's (`docs/BENCH-2GB.md`, section 8) |
+| M2 | **Prefill.** Spend the ~300 MiB the expert cache left on large prompt batches, with experts streamed through the card a layer at a time, activations in pinned RAM. llama.cpp's `-ub 128` path shows the rate is there | the 2,541-token prompt at llama.cpp's rate or better: 79 tok/s at `-ub 128`. **Done:** 140.2 tok/s, 1.77× llama.cpp's 79.2 on the same prompt, built with llama.cpp's MMQ and batches of 384; 54.3 with Strata's own products (`docs/BENCH-2GB.md`, section 9) |
+| M3 | **The CPU expert path.** Profile it (`--trace-dir`), cut the fixed ~14 ms a token, and speed up the AVX2 kernels for IQ quants. The planner's CPU model becomes a compute rate per thread for each quant type | decode +20% over `docs/BENCH-2GB.md`'s best; planner ceilings within 15% of measured. **Done:** decode 39.7 / 43.0 / 40.5 tok/s, +43–55% over the best, 2.6–2.8× llama.cpp; plain decoding 30.4–30.6, +50% over M1's; with section 13's kernels 41.9 / 46.6 / 45.1 drafted and 32.0 plain. It took the workers' spin by the clock, the IQ2_XS / IQ3_XXS experts unpacked at load, and the card's own Pascal products for Q4_K / Q5_K / Q6_K; the card computing some experts made it slower and is not in. Drafted answers are plain decoding's; the Pascal products round differently, so p1's and p2's answers differ from M3's at one word each (p3's not). The planner is within 12% (`docs/BENCH-2GB.md`, sections 10–13) |
+| M4 | **Qwen3.6 UD-Q3_K_M.** Requantize dense at load (`--dense-type Q6_K`), behind the quality gate. Where the head still does not fit, the planner's placement (`--plan plan.json`) splits its rows between card and CPU. It also shows whether K-quant experts unpack faster on AVX2 | gate passed; tok/s measured against Q2_K_XL. **Mostly done:** the engine's `--dense-type q5_k\|q6_k` and `--head-rows` (the head's rows split between the card and the CPU). Q3_K_M and Q4_K_M fit with q5_k (1948 MiB). Q3_K_M decodes 14–24% slower than Q2_K_XL; Q4_K_M, whose experts are K-quants, within 0–5%, with a KL to the reference of 0.019 against Q2_K_XL's 0.108 on code. The gate, 3 attempts a prompt, run twice: **Q4_K_M q5_k 22/22 both times**, Q3_K_M q5_k 21/22 (`tool_loop`) both times, Q2_K_XL 22/22 then 21/22 (`tool_loop`; 3–4 answers a model changed between the runs, likely the engine's timed choice of a window's way). The planner's `--dense-type` rule fixed. Open: q6_k with the head split, a longer text, answers that do not depend on the timed choice (`docs/BENCH-2GB.md`, section 14) |
+| M5 | Qwen4 as an architecture of `strata-fourgbvram` (hyper-connections, PLE n-gram table from RAM, sparse-attention indexer, sigmoid output gate) on `sm_61` | 128/128 greedy tokens match llama.cpp. **Done for UD-IQ2_XS:** a variant of the `Qwen35` class (`qwen4_`), the kernels in `kernels_qwen4.cu`; on the 2 GB card with no flags (the head's first 65,536 rows on the card, batches of 128). p2: 128/128 tokens as llama.cpp's; p1 and p3 part at near-ties (0.32 against 0.29, 0.62 against 0.38), and layer 0's gate computed exactly is 3.6× nearer the engine's than llama.cpp's CPU rounding. The indexer's picks are llama.cpp's but for blocks at the cut. 19.0 tok/s without guesses, 16.0 past 2,051 positions (`docs/BENCH-2GB.md`, section 15). Open: the indexer with `--kv-resident` (long contexts in host RAM), recorded graphs for the n-gram and attention layers, several sequences at once, the server's conversation cache |
 | M6 | Qwen4 MTP | drafts accepted; upstream accepted 0 of 21 on 4 GB |
 
 **Standing gate on every change:**
@@ -281,7 +284,8 @@ The best setting measured so far is `--threads 10 --max-context 4096 --prompt-ba
 
 **Benchmark reference:** llama.cpp built for `sm_61`, on the same machine with the same placement.
 - Flags: `-ngl 99 -ot exps=CPU -ub 128 -fa on`. Its default `-ub 512` does not fit this card.
-- Decode 14.4 tok/s, prompts 74–83 tok/s; 78.1 tok/s on the 2,541-token prompt.
+- Decode 15.4 tok/s, prompts 74–84 tok/s; 79.2 tok/s on the 2,541-token prompt (with the cores at their turbo
+  clocks, `docs/BENCH-2GB.md`, sections 1 and 9).
 
 ## Running the planner
 
