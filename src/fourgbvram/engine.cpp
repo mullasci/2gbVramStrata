@@ -791,11 +791,11 @@ int default_reserve_mib(size_t total_b, bool ram_tight) {
 // A Pascal card with dp4a (compute capability 6.1: GTX 10 series, Tesla P4 / P40) decodes with its own matrix-vector
 // products for Q4_K, Q5_K and Q6_K matrices of 2048 or 4096 inputs (kernels::native_mmvq_set_pascal()), whatever its
 // memory: on a GTX 1050 they read the large matrices at 90-103 GB/s where the exact kernels read 44-70
-// (docs/BENCH-2GB.md, Appendix J).  Their sums go in another order, so the answers are the exact kernels' to float
+// (docs/BENCH-2GB.md, Appendix K).  Their sums go in another order, so the answers are the exact kernels' to float
 // rounding; a window's tokens still come out as each would alone.  STRATA_PASCAL_MMVQ=0: the exact kernels; =2:
 // these on any card.
 // The same card takes the recurrent state's update and the F32 products in launch shapes of its own
-// (pascal_launches()), with the same bits (docs/BENCH-2GB.md, Appendix J).  STRATA_PASCAL_LAUNCHES=0: the usual shapes; =2: these on any
+// (pascal_launches()), with the same bits (docs/BENCH-2GB.md, Appendix K).  STRATA_PASCAL_LAUNCHES=0: the usual shapes; =2: these on any
 // card.
 void pascal_products() {
     const auto mode_of = [](const char* name) {
@@ -835,7 +835,7 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     if (gpu_mem_info(&free_b, &total_b) != cudaSuccess || total_b >= (3ULL << 30)) return;
     const auto left = [&](unsigned bit) { return (o.given & bit) == 0; };
     // Qwen4 UD-IQ2_XS's dense part is 1,492 MiB and its head 398: the head's first 65,536 rows on the card, the
-    // others on the CPU, and prompt batches of 128.  Measured on the GTX 1050 (docs/BENCH-2GB.md, Appendix M):
+    // others on the CPU, and prompt batches of 128.  Measured on the GTX 1050 (docs/BENCH-2GB.md, Appendix N):
     // batches of 384 read a long prompt 1.4x faster but fill the card (1,992 MiB at 2,600 tokens), leaving the
     // attention caches no room to grow and the decode after it 9% slower; batches of 64 read it 1.3x slower.
     const bool qwen4 = name == "qwen4exp";
@@ -6322,7 +6322,7 @@ void Engine::pool_take(const Layer& L, int il, CpuExpert* host, int n) {
 // (2gbVramStrata, M3) Where every routed expert is computed on the CPU (a small card's own setting) and read through the
 // mapping, the experts of the formats whose CPU products spend most of their time fetching grid words (IQ2_XS, IQ3_XXS) are
 // unpacked once into a copy that cpu_experts() reads (cpu_unpack()), with the same bits.  On the ML350's Broadwell cores those
-// products then read 1.8x (IQ2_XS) and 2.1x (IQ3_XXS) the GB/s a thread (docs/BENCH-2GB.md, Appendix H).  The copy is about
+// products then read 1.8x (IQ2_XS) and 2.1x (IQ3_XXS) the GB/s a thread (docs/BENCH-2GB.md, Appendix I).  The copy is about
 // 1.4x those tensors, 13.2 GiB for Qwen3.6 UD-Q2_K_XL, and is made only when the RAM has that and 4 GiB more.
 // STRATA_CPU_UNPACK=0 never makes it; =1 makes it wherever the experts are.
 void Engine::unpack_cpu_experts() {

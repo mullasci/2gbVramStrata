@@ -1,7 +1,7 @@
 // src/kernels/cuda/pascal_mmvq.cuh - decode matrix-vector products for Pascal cards with dp4a (compute capability 6.1:
 // GTX 10 series, Tesla P4 / P40): Q4_K, Q5_K and Q6_K matrices of 512 to 4096 inputs, one or two columns a launch.
 // Included by native_mmvq.cu inside its anonymous namespace (Q81Block, warp_sum, STRATA_DP4A); switched on by
-// native_mmvq_set_pascal().  Written for the GTX 1050 2 GB of 2gbVramStrata (docs/BENCH-2GB.md, Appendix J).
+// native_mmvq_set_pascal().  Written for the GTX 1050 2 GB of 2gbVramStrata (docs/BENCH-2GB.md, Appendix K).
 //
 // Why native_mmvq()'s kernels are slow there: they are llama.cpp's layout, a block of four warps a row.  A row of 2048
 // inputs is 8 super-blocks, so each thread computes one 16-value piece and then the block reduces through shared

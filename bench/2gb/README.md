@@ -1,0 +1,68 @@
+# The 2 GB card's benchmarks: the scripts and their inputs
+
+Everything [docs/BENCH-2GB.md](../../docs/BENCH-2GB.md) measured was run by the scripts in this directory, on an HPE
+ML350 Gen9 with a GeForce GTX 1050 (2 GB). This directory is the layout of `~/2gbvram/` on that machine, without the
+model files, the binaries and the results: copy it to `~/2gbvram/` and the scripts run as they did there. Some of
+them name that directory by its full path, `/home/mullasci/2gbvram`: read it as `~/2gbvram`.
+
+| Path | What it holds |
+|---|---|
+| `bench/` | the drivers and the table scripts: `rerun.sh` ran every suite of the report again at full clock, in order; `post.sh` to `post5.sh` and `m4f.sh`, `m4f2.sh`, `m4g.sh`, `gate-fix.sh`, `tlsweep.sh` ran after it; `ebench.sh` (one `strata-fourgbvram` process) and `lbench.sh` (one `llama-bench` process) record a run in `results/bench.db` through `record.py` and `eparse.py`; `summary.py`, `report_tables.py`, `*_check.py` and `*_table.py` make the report's tables from the database; `night*.sh`, `m2x*.sh`, `m3x*.sh`, `m4*.sh`, `m5*.sh` and `c2*.sh` are the first runs' drivers |
+| `prompts/` | the prompts p1, p2, p3 (text and token ids), plong and plong3 (token ids) |
+| `m4/` | `llref.cpp` (llama.cpp's logits, the KL reference) and `klcmp.cpp` (KL between two files of logits) |
+| `m5/` | Qwen4's prompts in its template, and llama.cpp's answers to them |
+| `proto/` | the probes: `ghz2.c` (the cores' clock under load), the kernel prototypes of the card-side work |
+| `fetch_queue.sh`, `fetch_qwen4.sh` | the model files, each checked against Unsloth's SHA-256 at the revision `setup.py` pins |
+
+## The machine
+
+The runs need the cores at their turbo clocks: the iLO's Power Regulator in **OS Control Mode**, then (as root, after
+every boot: neither survives a reboot)
+
+```bash
+echo 0 | sudo tee /sys/devices/system/cpu/cpu*/power/energy_perf_bias
+echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+```
+
+`rerun.sh` and the later drivers stop if either changes. Every timed run takes `flock ~/2gbvram/bench.lock`, so two
+drivers never overlap.
+
+## The binaries
+
+Each table of the report names the binary it ran. Each is a build of a commit of this repository's `planner-2gb`
+branch, in one of two configurations (CUDA 12.4, g++ 13, Release):
+
+```bash
+# "own": Strata's own prompt products (the M0 and M1 builds, and every test program)
+cmake -S . -B build-sm61 -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_EXPERIMENTAL_SM60=ON \
+  -DCMAKE_CUDA_ARCHITECTURES=61-real -DSTRATA_MMQ_KQUANTS=ON -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_BUILD_TESTS=ON \
+  -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_CUDA_HOST_COMPILER=g++-13
+# "MMQ": llama.cpp's prompt products, from a llama.cpp checkout at 3cf0325 (M2 on)
+cmake -S . -B build-sm61-mmq -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_EXPERIMENTAL_SM60=ON \
+  -DCMAKE_CUDA_ARCHITECTURES=61-real -DSTRATA_MMQ_KQUANTS=ON -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_FOURGBVRAM_MMQ=ON \
+  -DSTRATA_GGML_DIR=/path/to/llama.cpp -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_CUDA_HOST_COMPILER=g++-13
+cmake --build build-sm61-mmq --target strata-fourgbvram -j 10
+```
+
+| Binary (`bin/strata-fourgbvram.*`) | Commit | Build | Used in the report's |
+|---|---|---|---|
+| `m0` | `61bd7ef7` (the engine as upstream had it, built for `sm_61`) | own | Appendixes D, E, F |
+| `reserve-floor` | `61bd7ef7` with `reserve_floor_mib()` lowered to 64 MiB on a card under 3 GiB: never committed | own | Appendix F |
+| `m1-first` | the first M1 build, before `2e642d3e` made a model without a draft take windows of 1: never committed | own | Appendix G |
+| `m1` | `2e642d3e` | own | Appendixes G, H |
+| `m2` | `b49acea5` | MMQ | Appendix H |
+| `m2-own` | `b49acea5` | own | Appendix H |
+| `iq/bin/…base` | `b49acea5`, built in the `m3-iq-kernels` branch's clone | MMQ | Appendix I |
+| `iq/bin/…unpack` | `26ebaeb8` (branch `m3-iq-kernels`; `735874e2` takes its unused four-row kernels out of the build) | MMQ | Appendix I |
+| `m3` | `294943ce` | MMQ | Appendix J |
+| `m4c-a` | `12950ada` without its fix of the Q6_K kernel's registers: never committed | MMQ | Appendix K |
+| `m3c` | `12950ada` | MMQ | Appendixes K, L |
+| `c2f` | the working tree that became `0070426d`, without its M4 and M5 work: build `0070426d` | MMQ | Appendix K |
+| `m4a` | the working tree that became `0070426d`: build `0070426d` | MMQ | Appendix M |
+| `0070426` | `0070426d` | MMQ | Appendixes L, N |
+| `way-fix` | `bbead542` (the prompt read's fixed CPU share) | MMQ | Appendix M |
+| `m4-final` | `1859c7a0` (every expert on the CPU on a small card) | MMQ | Appendix M, and the agentic tests |
+| `llama-bench`, `llref` | llama.cpp `3cf0325`: `cmake -B build-sm61 -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=61-real -DGGML_CUDA_FA=ON` | — | Appendixes C, E, H, M, N |
+
+The test programs (`pascal_mmvq_parity`, `fourgbvram_pascal_launches_test`, `fourgbvram_expert_dot_bench`,
+`quant_bench`, `fourgbvram_logits_dump`) are built in the same directories, at the same commits.

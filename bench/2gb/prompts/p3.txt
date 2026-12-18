@@ -1,0 +1,7 @@
+<|im_start|>user
+List three differences between TCP and UDP.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+
