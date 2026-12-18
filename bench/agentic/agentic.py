@@ -109,6 +109,14 @@ def agent_system(srv: "Server", n: int, nonce: str) -> str:
 
 # ------------------------------------------------------------------ the server
 
+def park_args(a) -> list[str]:
+    """The engine's conversation cache: a chat's state parked in RAM while another request runs (off unless asked)."""
+    if not a.conversation_cache_mib:
+        return []
+    return ["--conversation-cache-mib", str(a.conversation_cache_mib),
+            "--conversation-cache-slots", str(a.conversation_cache_slots)]
+
+
 class Server:
     """serve/server.py with strata-fourgbvram, started for a test and stopped after it."""
 
@@ -117,7 +125,7 @@ class Server:
         self.log = log_dir / f"{name}.server.log"
         cfg = log_dir / f"{name}.cfg.json"
         cfg.write_text(json.dumps({
-            "exe": a.engine, "args": ["--model", a.model, "--threads", str(a.threads)] + engine_args,
+            "exe": a.engine, "args": ["--model", a.model, "--threads", str(a.threads)] + engine_args + park_args(a),
             "cwd": str(REPO), "tokenizer": a.tokenizer, "model_name": name, "display_name": name,
             "log": str(log_dir / f"{name}.engine.log"), "port": self.port,
             "preserve_thinking": a.preserve_thinking}, indent=1))
@@ -286,6 +294,9 @@ class Out:
         self.f = open(path, "a", encoding="utf-8")
         self.base = {"model": Path(a.model).name, "engine": Path(a.engine).name, "dense_type": a.dense_type,
                      "preserve_thinking": a.preserve_thinking}
+        if a.conversation_cache_mib:
+            self.base.update(conversation_cache_mib=a.conversation_cache_mib,
+                             conversation_cache_slots=a.conversation_cache_slots)
 
     def __call__(self, test: str, **kw):
         rec = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "test": test, **self.base, **kw}
@@ -593,6 +604,9 @@ def main(argv=None):
                     help="the server's preserve_thinking off (it is on by default, as on a card under 3 GiB): Qwen3.6's "
                          "template then drops the empty thinking block of the turns since the last user message "
                          "once the next one comes, and the prompt cache reads them again (the first b1 run)")
+    ap.add_argument("--conversation-cache-mib", type=int, default=0,
+                    help="the engine's conversation cache, MiB of RAM (default 0: off, the engine's own default)")
+    ap.add_argument("--conversation-cache-slots", type=int, default=4, help="how many chats it parks")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--samples", type=int, default=300, help="c2's answers each way")
     ap.add_argument("--hours", type=float, default=3.0, help="f1's length")
