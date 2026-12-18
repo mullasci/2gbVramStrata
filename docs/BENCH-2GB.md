@@ -195,7 +195,25 @@ of 22 tokens, took the conversation's place, and the turn after it read all 16,9
 keep a chat in RAM for this (`--conversation-cache-mib`), off unless the config sets it; whether that fixes B2 is the
 next test. Details: [Appendix O](#appendix-o).
 
-### 4.14 What is next
+### 4.14 Long contexts, against a laptop processor's graphics
+
+A2 reads a prompt of 4,000 to 123,000 tokens of the repository's files and asks one question about it. On the card,
+with the attention caches past 4,096 positions in RAM, the prompt read fell from 118 tok/s at 4,088 tokens to 62 at
+123,104, and decode from 27 tok/s to 7.5: the first token of the longest came after 33 minutes. For comparison the
+same test ran on another machine on the network, Lemonade (AMD's local server, running llama.cpp on Vulkan) on a Ryzen
+7 7840HS whose Radeon 780M graphics hold Qwen3.6 UD-Q4_K_XL and its MTP draft in the system's DDR5-5600 memory.
+
+**The 780M read prompts 2.3–3.3× faster than the card** (388 tok/s at 4,454 tokens, 150 at 120,139; the longest's
+first token after 13 minutes) **and decoded about as fast**: 31 tok/s against 27 at 4,000 tokens, 10.1 against 7.5 at
+120,000, but 11.9 against 16.5 at 33,000. **But only for about three minutes.** After 2¼ to 3¼ minutes of continuous
+load, in each of four series, it reads 35% slower and decodes about 55% slower, until it has idled for a few minutes,
+so its rows past 16,000 tokens are what it sustains. Logs on the machine showed what that is not: before the drop the
+processor sits at its 52 W power limit with the graphics clock trimmed; after it, the graphics run at their full
+2,700 MHz, unthrottled and 99.8% busy, and do 35% less, with every reported memory clock unchanged and no change on
+the host. The likely cause is the memory heating up, which cuts its bandwidth without changing a reported clock; it
+is not measured, as the firmware blocks the memory modules' sensors. Details: [Appendix P](#appendix-p).
+
+### 4.15 What is next
 
 The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"): the rest of the agentic
 tests, then M5 and M6 with the attention caches in RAM.
@@ -244,6 +262,14 @@ other appendixes, use them as defined here.
 | GPU | the graphics card's processor; "the card" below |
 | HPE ML350 Gen9 | the host: a Hewlett Packard Enterprise ProLiant ML350, ninth generation |
 | Xeon E5-2640 v4 | the host's Intel processor: 10 cores, 20 threads |
+| Lemonade | AMD's local model server, which runs llama.cpp; the comparison of [Appendix P](#appendix-p) ran on it |
+| Ryzen 7 7840HS, Radeon 780M | the laptop-class AMD processor of that comparison's machine (8 cores), and the graphics built into it, which use the system's memory |
+| DDR5-5600 | the fifth generation of double data rate memory, at 5,600 million transfers a second |
+| Vulkan | a cross-vendor graphics and compute interface; llama.cpp's way to run on AMD graphics there |
+| VM, Proxmox | a virtual machine; the virtualization system that hosts Lemonade's |
+| SoC | system on a chip: here the part of the AMD processor outside its cores and graphics (memory controller, fabric) |
+| SMBus | the system management bus, where memory modules report their temperature |
+| W, MHz, °C | watts, megahertz, degrees Celsius |
 | vs | versus: against |
 | LLM | large language model |
 | MoE | mixture of experts: each layer sends each token to a few of its many "expert" sub-networks (8 of 256 here) |
@@ -2266,3 +2292,83 @@ call, then 1,100–3,100 tokens of a file) for three hours, a new chat whenever 
   from RAM for every token.
 - **The engine's memory did not grow:** 21,941–22,126 MiB of RAM (peak 22,273) and 1,978–1,980 MiB of the card from
   the first chat to the seventh.
+
+<a id="appendix-p"></a>
+
+## Appendix P. A2 on the card and on a Radeon 780M
+
+**Builds to reproduce:** the card: the engine at `1859c7a0`, MMQ build (`bin/strata-fourgbvram.m4-final`), with
+[bench/agentic/agentic.py](../bench/agentic/agentic.py) `a2`: Qwen3.6 UD-Q4_K_M with `--dense-type q5_k`,
+`--max-context 131072 --kv-resident 4096`. The other machine: Lemonade 2026.50.7 with llama.cpp b12973 (Vulkan) and
+`unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q4_K_XL` with its MTP draft, at a context of 262,144, driven by
+[bench/agentic/a2_lemonade.py](../bench/agentic/a2_lemonade.py) at `fc7d16ff`; every run is in
+[bench/agentic/a2-lemonade.jsonl](../bench/agentic/a2-lemonade.jsonl).
+
+A2, 18 December 2026: the repository's text files in an order fixed by a seed (`corpus(1)`), cut to the size, then "In
+one sentence: which file above is the longest?", at most 64 tokens, thinking off, 3 runs a size, a fresh tag at the
+start of each prompt so no run reuses another's cache. The card's rates are the server's own account (`/metrics`),
+Lemonade's llama.cpp's own timings. The text is read from the repository when the script runs, so the two machines'
+token counts differ a little.
+
+The machine: a Proxmox VM (Ubuntu 26.04, 103 GB of RAM) on a Ryzen 7 7840HS with 2 × 64 GB of DDR5-5600
+(`CT64G56C46S5`); the Radeon 780M passed through to the VM holds the whole model in that memory.
+
+### The sizes (3 runs each; prompt read and decode in tok/s, the mean and the spread)
+
+| Context (Lemonade / card) | Lemonade prompt read | Lemonade decode | Lemonade first token | Card prompt read | Card decode | Card first token |
+|---|---|---|---:|---|---|---:|
+| 4,454 / 4,088 | 388.9 / 388.3 / 388.2: **388.5** (0.2%) | 30.0 / 35.1 / 27.9: **31.0** (23%) | 11.6 s | 118.1 / 118.6 / 118.4: **118.4** (0.4%) | 25.3 / 28.5 / 28.0: **27.3** (12%) | 34.5 s |
+| 16,795 / 16,330 | 358.8 / 359.4 / 327.1: **348.4** (9.3%) | 30.3 / 28.7 / 13.1: **24.0** (72%) | 48.5 s | 107.3 / 107.5 / 107.1: **107.3** (0.4%) | 22.0 / 22.0 / 21.9: **22.0** (0.5%) | 152.2 s |
+| 33,536 / 33,078 | 220.8 / 217.7 / 217.0: **218.5** (1.7%) | 12.8 / 12.8 / 10.0: **11.9** (24%) | 153.9 s | 96.1 / 96.2 / 96.2: **96.2** (0.1%) | 16.5 / 17.1 / 15.8: **16.5** (8%) | 344.0 s |
+| 66,235 / 65,742 | 186.2 / 186.4 / 186.0: **186.2** (0.2%) | 14.3 / 11.6 / 11.5: **12.5** (22%) | 353.4 s | 80.1 / 80.2 / 80.3: **80.2** (0.2%) | 10.8 / 10.4 / 11.2: **10.8** (7%) | 819.7 s |
+| 120,139 / 123,104 | 149.7 / 149.7 / 149.3: **149.6** (0.3%) | 8.9 / 11.6 / 9.8: **10.1** (27%) | 804.7 s | 62.4 / 62.4 / 62.5: **62.4** (0.2%) | 6.7 / 7.3 / 8.4: **7.5** (23%) | 1,971.6 s |
+
+- **Lemonade read 2.3–3.3× faster** (3.3× up to 16,000 tokens, 2.3–2.4× past 33,000, where it was in its slow state:
+  below). **Decode was close:** faster on Lemonade at 4,000, 16,000, 66,000 and 120,000 tokens, slower at 33,000.
+  Decode's spreads are wide on both: an answer of 10–30 tokens moves with how many of the draft's guesses are taken.
+- **The card held 1,976–1,978 MiB of VRAM and 21,489–22,026 MiB of RAM** at every size; its decode past 4,096
+  positions reads the attention caches from RAM over PCIe for every token.
+- **llama.cpp's server drops a request after 600 s with no output**, and the first 120,139-token run failed so;
+  `a2_lemonade.py` asks for progress chunks (`return_progress`), which keep the connection open.
+
+### Lemonade's slow state
+
+The third 16,000-token run decoded at 13.1 tok/s against 30, and everything after it was slower than the sizes
+explained. The same 4,454-token prompt, read again (local time of the client):
+
+| When | Before it | Prompt read | Decode | First token |
+|---|---|---|---|---:|
+| 15:13–15:14 | the first requests of the day | 388.9 / 388.3 / 388.2 | 30.0 / 35.1 / 27.9 | 11.6 s |
+| 16:33–16:34 | 80 minutes of load (the 32,000–120,000 sizes) | 251.2 / 251.1 / 252.0 | 12.5 / 11.5 / 14.1 | 17.8–19.8 s |
+| 16:42–16:43 | 8 minutes idle, the model still loaded | 389.9 / 388.6 / 387.1 | 34.7 / 30.4 / 26.1 | 11.6 s |
+
+Then four series of six 16,000-token runs in a row (the fourth on a newer copy of the repository, 14,949 tokens); the
+prompt read of the run where it slowed puts the drop within a few seconds:
+
+| Series (start) | Idle before | Prompt read, runs 1–6 | Decode, runs 1–6 | The drop, into the load |
+|---|---|---|---|---:|
+| 1 (16:45:44) | 2 min 38 s | 358.9 / 358.3 / 324.9 / 239.5 / 236.1 / 235.7 | 31.8 / 30.5 / 13.1 / 16.7 / 16.8 / 10.5 | 2 min 13 s |
+| 2 (17:05:50) | 14 min 2 s | 359.2 / 358.2 / 358.5 / 300.8 / 237.2 / 235.7 | 28.5 / 28.6 / 28.4 / 13.9 / 12.6 / 16.8 | 2 min 52 s |
+| 3 (17:25:01) | 13 min 26 s | 358.1 / 358.3 / 358.1 / 296.6 / 237.2 / 235.6 | 28.2 / 22.3 / 26.4 / 17.3 / 11.9 / 13.4 | 2 min 51 s |
+| 4 (19:26:39) | 1 h 56 min | 360.4 / 361.3 / 361.4 / 360.8 / 301.4 / 240.5 | 29.6 / 34.5 / 26.6 / 35.9 / 14.4 / 16.8 | 3 min 14 s |
+
+### What the logs showed at the drop
+
+Each second, in the VM: the graphics driver's power reading and selected clocks, and in series 4 the firmware's own
+table (`gpu_metrics`: average clocks, power, temperatures, throttle flags); on the Proxmox host: the processor's
+temperature (`k10temp`), its cores' clocks and the load.
+
+| | Package power | Graphics clock (average) | Graphics busy | Throttle flags | Memory / fabric / SoC clocks | Host: processor, load |
+|---|---:|---|---:|---|---|---|
+| Before the drop | 51–53 W | 2,300–2,700 MHz, trimmed | 99.7% | set nearly every second | 2,800 / 2,800 / 1,028 MHz | 78–80 °C, 0.7–1.0 |
+| After it | 46–48 W | mostly 2,700 MHz, the most | 99.8% | mostly clear | 2,800 / 2,800 / 1,028 MHz | 77–80 °C, 0.6–0.9 |
+
+- **Before the drop the processor works at its power limit;** after it the graphics are not held back, run at their
+  full clock and stay busy, yet get 35% less done. Power falls because they wait, not because they are limited.
+- **Ruled out:** heat in the processor or the graphics (the graphics at 72–81 °C, the host's cores at 77–80 °C, no
+  change at the drop), the power limit, other VMs (the host's load the same), Lemonade's state (8 minutes idle restore
+  the speed without reloading the model) and other clients (Lemonade's request count counted only these runs).
+- **Not measured: the memory's temperature.** DDR5 that heats past about 85 °C refreshes twice as often, and its
+  controller may throttle it; either cuts bandwidth without changing a reported clock, and hits decode, which mostly
+  reads memory, hardest, as here. The modules' sensors cannot be read: the `spd5118` driver attaches on none of the
+  three SMBus ports, which the firmware blocks. A fan on the modules is the test left to make.
