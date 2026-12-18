@@ -302,8 +302,8 @@ The suites so far are short chat prompts; the target workload has long, growing 
 | A1 | Load at 16k, 32k, 64k and 128k context; VRAM and RAM | whether 120k works at all on 2 GB |
 | A2 | Decode speed with 4k–120k tokens already in context | the attention cache is read from host RAM |
 | A3 | Time to the first token for a prompt of about 25k tokens | Claude Code's system prompt and tools come first |
-| B1 | 20 turns, each adding 1–3k tokens of tool output; time to first token per turn | only the new tokens should be processed |
-| B2 | An edited last message, and small side requests between turns | the prompt cache must survive both |
+| B1 | 20 turns, each adding 1–3k tokens of tool output; time to first token per turn | only the new tokens should be processed. **Run 18 December:** they were not, because Qwen3.6's template drops an empty thinking block once a new user message comes; with `preserve_thinking`, now the server's default on a card under 3 GiB, each turn read only its own 1–3k tokens, 16–51 s against 51–267 s (`docs/BENCH-2GB.md`, Appendix O) |
+| B2 | An edited last message, and small side requests between turns | the prompt cache must survive both. **Run 18 December:** it survives the edit (14,336 of 16,883 tokens reused), not the side request: the chat's next turn read all of it again, 156 s; to try with the conversation cache (`--conversation-cache-mib`) (`docs/BENCH-2GB.md`, Appendix O) |
 | C1 | Speed and draft acceptance at temperature 1.0, top-k 20, top-p 0.95 | the worker samples; the suites so far are greedy |
 | C2 | A statistical check that drafting does not change the sampled output | the greedy identity check does not cover sampling |
 | C3 | 4k–8k-token generations with a thinking budget | sustained speed as the context grows |
@@ -312,7 +312,7 @@ The suites so far are short chat prompts; the target workload has long, growing 
 | E1 | The repo's quality gate | done (`docs/BENCH-2GB.md`, Appendix M) |
 | E2 | Probability comparison on a longer code corpus of 16k+ tokens | firmer quality numbers (with M4's longer text) |
 | E3 | About ten small coding tasks with tests, driven end to end | the deciding measure, but hours of box time |
-| F1 | A session of several hours | slowdown over time, memory growth, crashes |
+| F1 | A session of several hours | slowdown over time, memory growth, crashes. **Run 18 December, 3 hours:** seven chats of 27k–100k tokens, 228 turns, no errors; 35 s mean to the first token after a chat's first turn, decode 16 → 9.5 tok/s as a chat grows, RAM steady at about 22,000 MiB (`docs/BENCH-2GB.md`, Appendix O) |
 
 ### The attention caches in system RAM (from M5 on)
 

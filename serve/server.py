@@ -3438,6 +3438,34 @@ def gpu_vram_mib(indices: list[int], hip: bool = False) -> dict[int, int] | None
     return out
 
 
+SMALL_CARD_MIB = 3072   # strata-fourgbvram's small card: under 3 GiB (engine.cpp, small_card_settings())
+
+
+def small_card(cfg: dict, vrams: dict[int, int] | None = None) -> bool:
+    """Whether every card the config's model runs on is under SMALL_CARD_MIB (the config's "gpu", else card 0).  False
+    when the driver cannot say.  vrams: {index: MiB} (tests); None asks the driver."""
+    cards = gpu_list(cfg) or [0]
+    v = vrams if vrams is not None else gpu_vram_mib(cards, cfg.get("backend") == "hip")
+    return bool(v) and all(i in v and v[i] < SMALL_CARD_MIB for i in cards)
+
+
+def preserve_thinking_default(cfg: dict, vrams: dict[int, int] | None = None) -> bool:
+    """#25's preserve_thinking as the config sets it; unset, on for a small card.  Qwen3.6's template gives the turns
+    after a chat's last user message an empty thinking block and takes it away once the next one comes, so each new
+    message changed the prompt where the turns since the one before began: the prompt cache went back to a checkpoint
+    before them, and the engine read them again.  A coding agent's tool calls are such turns: with the thinking kept,
+    a chat of 20 tool calls on the GTX 1050 read only what each turn added (docs/BENCH-2GB.md, Appendix O), where
+    without it each turn read 1,200-17,000 tokens again, at 60-100 tokens a second."""
+    v = cfg.get("preserve_thinking")
+    if isinstance(v, bool):
+        return v
+    if small_card(cfg, vrams):
+        print("[strata] a card under 3 GiB: \"preserve_thinking\" is on, so the prompt cache keeps a chat's earlier "
+              "turns (\"preserve_thinking\": false in the config turns it off)", flush=True)
+        return True
+    return False
+
+
 def ordered_gpus(cfg: dict, scores=None, vrams=None) -> list[int]:
     """#1352: the cards of a layer split in the order the engine stages them.  With "layer_split": "auto" (the
     default) the faster card goes LAST - the last stage runs the head, the draft layer and the verify, and a prompt
@@ -10003,7 +10031,7 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         "reasoning_close_retry": cfg.get("reasoning_close_retry") is True,   # #1053: opt-in, off by default
         "drop_oldest": cfg.get("drop_oldest") is True,                       # #17: opt-in, off by default
         "truncate_middle": cfg.get("truncate_middle") is True,               # opt-in, off by default
-        "preserve_thinking": cfg.get("preserve_thinking") is True,           # #25: opt-in, off by default
+        "preserve_thinking": preserve_thinking_default(cfg),                # #25: opt-in; on a card under 3 GiB, opt-out
         "config_effort": effort,
         "codex_thread_titles": cfg.get("codex_thread_titles") is True,       # #923: opt-in, off by default
         "codex_compaction_cache": cfg.get("codex_compaction_cache") is True,  # #924: opt-in, off by default

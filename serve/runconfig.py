@@ -93,7 +93,8 @@ EDITABLE = [
     ("truncate_middle", "bool", "Reasoning & Context",
      "Trim the middle of an oversized text prompt, keeping its beginning and ending"),
     ("preserve_thinking", "bool", "Reasoning & Context",
-     "Keep the thinking of earlier turns in the prompt (templates that support it: Qwen3.6, Ornith, Tiel Coder)"),
+     "Keep the thinking of earlier turns in the prompt (templates that support it: Qwen3.6, Ornith, Tiel Coder); "
+     "unset: on with a card under 3 GiB, where it keeps the prompt cache"),
     ("anthropic_thinking", ("enum", ["model", "on_request"]), "Reasoning & Context",
      "Anthropic requests that do not ask for thinking: think as the model does (model) or not (on_request)"),
     ("effort_position", ("enum", ["start", "end"]), "Reasoning & Context",

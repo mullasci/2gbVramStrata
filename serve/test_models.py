@@ -206,6 +206,9 @@ class Switch(unittest.TestCase):
     def test_the_new_model_brings_its_own_settings(self):
         """#37: a switch used to keep the first model's settings except sampling, aliases and effort_position."""
         self.fresh_engines()
+        p = mock.patch.object(S, "gpu_vram_mib", return_value=None)   # not a small card, whatever this machine has
+        p.start()
+        self.addCleanup(p.stop)
         self.configure(self.b, drop_oldest=True, truncate_middle=True, preserve_thinking=True, reasoning_effort="low",
                        reasoning_budget_tokens=512, anthropic_thinking="on_request", tool_call_recovery=True,
                        repeat_stop_tokens=9, reasoning_loop_recovery="stop", min_free_vram_mib=1000,
@@ -674,6 +677,29 @@ class Start(unittest.TestCase):
                             ({"idle_unload_s": "abc"}, '"idle_unload_s" must be a number of seconds')):
             with self.subTest(keys=keys), self.assertRaisesRegex(SystemExit, r"^\[strata\] config " + words):
                 self.start(keys)
+
+
+class PreserveThinkingDefault(unittest.TestCase):
+    """preserve_thinking unset: on with a card under 3 GiB, where Qwen3.6's template otherwise made a chat's next
+    message change the prompt where the turns since the one before began, and the engine read them again."""
+
+    def test_a_small_card_keeps_the_thinking(self):
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertTrue(S.preserve_thinking_default({}, vrams={0: 1992}))
+        self.assertIn("preserve_thinking", said.getvalue())
+        self.assertTrue(S.preserve_thinking_default({"gpu": [0, 1]}, vrams={0: 1992, 1: 2048}))
+
+    def test_a_larger_card_or_an_unknown_one_does_not(self):
+        self.assertFalse(S.preserve_thinking_default({}, vrams={0: 8192}))
+        self.assertFalse(S.preserve_thinking_default({"gpu": [0, 1]}, vrams={0: 1992, 1: 8192}))
+        self.assertFalse(S.preserve_thinking_default({"gpu": 2}, vrams={0: 1992}))
+        self.assertFalse(S.preserve_thinking_default({}, vrams={}))
+        with mock.patch.object(S, "gpu_vram_mib", return_value=None):
+            self.assertFalse(S.preserve_thinking_default({}))
+
+    def test_the_config_decides_when_it_says(self):
+        self.assertFalse(S.preserve_thinking_default({"preserve_thinking": False}, vrams={0: 1992}))
+        self.assertTrue(S.preserve_thinking_default({"preserve_thinking": True}, vrams={0: 8192}))
 
 
 if __name__ == "__main__":

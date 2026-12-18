@@ -191,6 +191,11 @@ the prompt, so a model that thought of two numbers and said one makes the other 
 answers it wrote, so an app that sends an answer back without it (the chat page, Open WebUI) still gets it, as long as
 the answer's text comes back unchanged.
 
+On a card under 3 GiB it is on unless the config says `false`. Without it, Qwen3.6's template gives the turns after a
+chat's last user message an empty thinking block and drops it when the next message comes, so the prompt changes
+where those turns begin and they are read again: a coding agent's whole tool loop since your last message, which on
+a 2 GB card takes minutes ([BENCH-2GB.md](BENCH-2GB.md), Appendix O).
+
 ### Can several people use one server at once?
 
 Yes. By default the server answers one request at a time and the others wait their turn. With `"parallel": N` in

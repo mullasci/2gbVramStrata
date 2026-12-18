@@ -161,10 +161,44 @@ whole, so the output's first 65,536 rows are on the card and the rest on the CPU
 cut. Its attention caches are in VRAM, which ends a conversation near 2,600 tokens: M5 moves them to RAM.
 Details: [Appendix N](#appendix-n).
 
-### 4.13 What is next
+### 4.13 A coding agent's chat was read again at every turn
 
-The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"): the agentic tests, then M5
-and M6 with the attention caches in RAM.
+The first agentic tests (18 December) ran a coding agent's chat on the card: B1 is 20 turns, each a tool call and 1,100
+to 3,100 tokens of the file it read, on a system prompt of 24,576 tokens. Each turn should read only what it added.
+It read far more: the first turn's 26,626 tokens took 262 s, as they should, but by turn 13 a turn of 1,911 tokens
+read 16,442 and waited 230 s for its first token, and from turn 14 the reused part of the prompt stayed at 49,152
+tokens while the chat grew to 66,037.
+
+The engine was keeping its checkpoints as it should. **Qwen3.6's own chat template changed the prompt:** an assistant
+turn after the chat's last user message gets an empty thinking block, and the template drops it once the next user
+message comes. So every new message changed the prompt where the agent's last tool call began, 1,100–3,100 tokens
+before the previous prompt's end. The two checkpoints the engine keeps near a prompt's end (where its last turn
+begins, and before its last token) were both past that place, and the engine went back to an older one of the
+checkpoints it takes every 2,048 tokens. The repository's own copy of the template keeps the block, which is why
+rendering the chat with it showed nothing wrong.
+
+**The server's `preserve_thinking` keeps every turn's thinking block, and with it each prompt goes on from the one
+before:** the same 20 turns reused everything up to the previous prompt's end, read 1,126–3,108 tokens a turn and
+waited 16–51 s, against 51–267 s. Turns 2 to 20 read 38,847 tokens in 572 s against 203,338 in 2,838 s. Decode was
+unchanged. In a real agent session it matters more: every tool call since the user's last message loses its block
+at once when the user writes again, so the whole loop was read again. **The server now turns `preserve_thinking` on
+when the config does not say and every card is under 3 GiB.** With thinking on, the cost is that earlier turns'
+thinking stays in the context.
+
+Two more tests ran with it on. **F1 ran such a chat for three hours without a fault:** seven chats in turn, each from
+about 27,000 tokens to just over 100,000, 228 turns. After each chat's first turn (258–281 s) a turn read 3,132 tokens
+at most and waited 35 s on average, 64 s at most; decode fell from about 16 tok/s to 9.5 as a chat grew to 100,000
+tokens, and the engine's memory held at 21,941–22,126 MiB of RAM and 1,980 MiB of the card, the same in the seventh
+chat as in the first. **B2 found what the prompt cache does not keep:** after an edited last message the engine reused
+14,336 of 16,883 tokens, and on the next turn all but one, but a short side request between two turns, a new chat
+of 22 tokens, took the conversation's place, and the turn after it read all 16,997 tokens again, 156 s. The engine can
+keep a chat in RAM for this (`--conversation-cache-mib`), off unless the config sets it; whether that fixes B2 is the
+next test. Details: [Appendix O](#appendix-o).
+
+### 4.14 What is next
+
+The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"): the rest of the agentic
+tests, then M5 and M6 with the attention caches in RAM.
 
 ## 5. Settings that did not help
 
@@ -219,6 +253,11 @@ other appendixes, use them as defined here.
 | ms, µs, s | milliseconds, microseconds, seconds |
 | GB/s | gigabytes a second |
 | GHz | gigahertz |
+| A1, B1, … F1 | the agentic tests ([bench/agentic/](../bench/agentic/README.md)); B1 is a chat of 20 tool calls, each returning 1,100–3,100 tokens of a file |
+| prompt cache, checkpoint | what the engine keeps of a chat so the next request reads only what is new; a checkpoint is the model's state at one position, kept at the end of a prompt, where its last turn begins, and every 2,048 tokens (six at most) |
+| chat template, thinking block | the text the server builds a prompt from a chat's messages with; the `<think>` … `</think>` part of an assistant turn, empty when thinking is off |
+| `preserve_thinking` | the server's option that keeps the thinking blocks of earlier turns in the prompt |
+| time to first token | from a request's arrival to the first token of the answer: mostly reading the prompt |
 | KV, attention caches | the keys and values the attention layers keep for every position of the context |
 | KL | Kullback–Leibler divergence: how far one model's next-token probabilities are from a reference's (0 = the same) |
 | PPL | perplexity on a text: lower is better |
@@ -2127,3 +2166,103 @@ expert on the CPU, `--max-context 4096`, after one warm-up run. p1–p3: 128 tok
   n-gram layer and (past the budget) the attention layers are not recorded graphs. Past the budget each attention
   layer pools every block, scores, selects and gathers 2,051 rows a token: about 10 ms of the token at 2,600
   positions (62 against 53 ms), which a cache of the blocks' keys and recorded launches would cut.
+
+<a id="appendix-o"></a>
+
+## Appendix O. The agentic tests: a coding agent's chat and the prompt cache
+
+**Builds to reproduce:** the engine at `1859c7a0`, MMQ build (`bin/strata-fourgbvram.m4-final`); the server of this
+repository, whose `serve/` is the same on the ML350. `preserve_thinking` off: the server at `41262770` (where it was
+off unless the config said so), or `--no-preserve-thinking`; on: `--preserve-thinking`'s run, and the server's
+default on this card from the commit after `41262770`. Scripts: [bench/agentic/agentic.py](../bench/agentic/agentic.py)
+`b1`, Qwen3.6 UD-Q4_K_M with `--dense-type q5_k`, `--max-context 131072 --kv-resident 4096`, thinking off.
+
+B1, 18 December 2026: 20 requests of one chat on a system prompt of 24,576 tokens. Each turn the assistant calls a
+tool to read a file and the user returns 1,100–3,100 tokens of it; then the model answers (at most 128 tokens) and the
+user writes "Go on.". One run each way; "reused" is the part of the prompt the engine took from its checkpoints,
+"read" the rest.
+
+| Turn | Tokens it added | Off: prompt / reused / read | Off: first token | Off: decode | On: prompt / reused / read | On: first token | On: decode |
+|---:|---:|---|---:|---:|---|---:|---:|
+| 1 | 1,282 | 26,626 / 0 / 26,626 | 262.4 s | 17.3 | 26,626 / 0 / 26,626 | 260.8 s | 16.3 |
+| 2 | 1,506 | 28,207 / 22,528 / 5,679 | 66.6 s | 18.3 | 28,278 / 26,625 / 1,653 | 20.3 s | 17.3 |
+| 3 | 2,865 | 31,101 / 22,528 / 8,573 | 100.9 s | 15.7 | 31,232 / 28,277 / 2,955 | 37.4 s | 15.8 |
+| 4 | 2,578 | 33,777 / 22,528 / 11,249 | 134.5 s | 17.5 | 33,944 / 31,309 / 2,635 | 33.3 s | 15.1 |
+| 5 | 1,408 | 35,288 / 26,624 / 8,664 | 107.8 s | 17.4 | 35,473 / 34,003 / 1,470 | 20.0 s | 14.6 |
+| 6 | 1,140 | 36,512 / 26,624 / 9,888 | 123.3 s | 17.2 | 36,732 / 35,549 / 1,183 | 16.0 s | 15.6 |
+| 7 | 2,796 | 39,416 / 26,624 / 12,792 | 161.9 s | 16.2 | 39,656 / 36,793 / 2,863 | 38.5 s | 14.6 |
+| 8 | 2,848 | 42,366 / 34,816 / 7,550 | 100.8 s | 15.8 | 42,623 / 39,714 / 2,909 | 40.5 s | 14.4 |
+| 9 | 1,961 | 44,438 / 34,816 / 9,622 | 129.7 s | 15.6 | 44,702 / 42,671 / 2,031 | 29.1 s | 14.3 |
+| 10 | 2,324 | 46,871 / 34,816 / 12,055 | 163.7 s | 15.0 | 47,134 / 44,742 / 2,392 | 35.2 s | 13.9 |
+| 11 | 1,115 | 48,084 / 34,816 / 13,268 | 181.9 s | 14.7 | 48,348 / 47,176 / 1,172 | 17.3 s | 13.3 |
+| 12 | 1,061 | 49,251 / 34,816 / 14,435 | 200.0 s | 14.6 | 49,512 / 48,386 / 1,126 | 16.9 s | 13.2 |
+| 13 | 1,911 | 51,258 / 34,816 / 16,442 | 230.0 s | 14.6 | 51,513 / 49,547 / 1,966 | 30.1 s | 13.9 |
+| 14 | 1,142 | 52,500 / 49,152 / 3,348 | 50.7 s | 14.4 | 52,751 / 51,550 / 1,201 | 18.9 s | 13.7 |
+| 15 | 1,932 | 54,539 / 49,152 / 5,387 | 81.8 s | 13.9 | 54,787 / 52,789 / 1,998 | 31.0 s | 13.6 |
+| 16 | 3,054 | 57,688 / 49,152 / 8,536 | 130.7 s | 13.5 | 57,933 / 54,825 / 3,108 | 50.6 s | 12.2 |
+| 17 | 1,978 | 59,754 / 49,152 / 10,602 | 163.6 s | 13.4 | 59,998 / 57,973 / 2,025 | 33.3 s | 12.5 |
+| 18 | 1,969 | 61,836 / 49,152 / 12,684 | 197.4 s | 13.1 | 62,075 / 60,034 / 2,041 | 33.8 s | 12.2 |
+| 19 | 2,906 | 64,831 / 49,152 / 15,679 | 246.0 s | 12.8 | 65,066 / 62,112 / 2,954 | 48.8 s | 12.4 |
+| 20 | 1,112 | 66,037 / 49,152 / 16,885 | 266.6 s | 12.5 | 66,269 / 65,104 / 1,165 | 20.5 s | 11.8 |
+| **2–20** | 37,606 | read **203,338** | **2,838 s** | | read **38,847** | **572 s** | |
+
+- **Off, the reused part fell behind:** 22,528 tokens for turns 2–4, 26,624 for 5–7, 34,816 for 8–13 and 49,152 for
+  14–20, each a checkpoint of the series taken every 2,048 tokens. A turn read its own tokens and everything since
+  that checkpoint: up to 16,885 tokens, 267 s.
+- **The cause is Qwen3.6's chat template** (the tokenizer's `chat_template.jinja`, which the server takes before the
+  repository's `serve/chat_template.jinja`). It gives an assistant turn after the chat's last user message an empty
+  thinking block, `<think>\n\n</think>\n\n`, and leaves it out once a later user message comes. Rendered with
+  the server's own code and that template ([bench/agentic/b1render.py](../bench/agentic/b1render.py), no engine), each of the 20 prompts differs from the one
+  before where the previous request's tool call begins, 1,100–3,100 tokens before that prompt's end; rendered with
+  the repository's template, or with `preserve_thinking`, each one goes on from the end of the one before.
+- **The engine kept its checkpoints as designed** (`src/fourgbvram/conversations.hpp`): six at most, the two last
+  (where the prompt's last turn begins, and before its last token) always kept, the others thinned where they are
+  closest. Both of the last two were after the place the next prompt differed, so the engine went back to the
+  furthest checkpoint of the 2,048-token series it still had. Replayed with these turns' prompt lengths, the
+  thinning gives exactly the reused column above.
+- **On, every turn reused everything up to the previous prompt's end** (with the answer the engine had written) and
+  read only what it added: 1,126–3,108 tokens, 16–51 s to the first token. Turns 2–20 read 5.2× fewer tokens and
+  waited 5.0× less in all.
+- **Decode is the same either way:** 17.3 → 12.5 tok/s off and 16.3 → 11.8 on, falling as the context grows: past the 4,096
+  positions the card holds (`--kv-resident 4096`), the attention caches are read from RAM for every token.
+- **In a coding agent the cost off is larger:** every tool call since the user's last message keeps its block until
+  the user writes again, and then all of them lose it, so the whole tool loop since that message is read again.
+
+**B2, 18 December 2026,** same build and settings, a system prompt of 16,384 tokens: one run each way.
+
+| Step | Off: prompt / reused | Off: first token | On: prompt / reused | On: first token |
+|---|---|---:|---|---:|
+| The first request | 16,883 / 0 | 155.1 s | 16,883 / 0 | 154.9 s |
+| The same request, its last message edited | 16,883 / 14,336 | 26.8 s | 16,883 / 14,336 | 26.9 s |
+| The next turn | 16,937 / 16,876 | 1.1 s | 16,946 / 16,882 | 1.1 s |
+| A side request: a new chat, "What is 17 times 23?" | 22 / 0 | 0.4 s | 22 / 0 | 0.4 s |
+| The chat's next turn, after the side request | 16,985 / 0 | 155.8 s | 16,997 / 0 | 156.0 s |
+
+- **An edited message and the next turn are as they should be**, with or without `preserve_thinking` (the chat has
+  one turn, so the template's block plays no part): the edit reuses the last checkpoint before it, and the next turn
+  everything but its new message.
+- **The side request evicts the chat:** the engine keeps one conversation's checkpoints, and the 22-token chat takes
+  its place, so the chat's next turn reads its 16,997 tokens again. A coding agent sends such requests (a title, a
+  summary) between its turns. The engine's conversation cache (`--conversation-cache-mib`, `--conversation-cache-slots`)
+  parks a chat's state in RAM and restores it; it is off unless the config sets it, and B2 has not yet run with it.
+
+**F1, 18 December 2026, 19:35–22:36,** same build and settings, `preserve_thinking` on: B1's kind of turns (a tool
+call, then 1,100–3,100 tokens of a file) for three hours, a new chat whenever one passes 100,000 tokens. One run.
+
+| Chat | Started at minute | Turns | Prompt, first → last turn | First turn's wait | Later turns: wait mean / most | Later turns: read mean / most | Decode, first → last turn |
+|---:|---:|---:|---|---:|---|---|---|
+| 1 | 4.5 | 36 | 26,972 → 100,719 | 265.4 s | 34.9 / 64.0 s | 2,053 / 3,105 | 15.7 → 9.4 |
+| 2 | 32.5 | 34 | 28,248 → 101,525 | 281.4 s | 36.8 / 58.6 s | 2,147 / 3,104 | 16.6 → 9.2 |
+| 3 | 61.0 | 36 | 27,140 → 102,172 | 267.9 s | 35.5 / 61.4 s | 2,085 / 3,084 | 16.0 → 10.1 |
+| 4 | 89.2 | 35 | 26,706 → 100,778 | 262.6 s | 35.7 / 57.8 s | 2,110 / 3,082 | 16.2 → 9.6 |
+| 5 | 117.4 | 34 | 26,929 → 101,221 | 265.1 s | 37.1 / 59.0 s | 2,190 / 3,119 | 16.2 → 9.4 |
+| 6 | 145.4 | 39 | 26,456 → 102,411 | 258.3 s | 33.8 / 63.2 s | 1,980 / 3,132 | 16.9 → 9.4 |
+| 7 | 172.9 | 14 | 28,106 → 56,010 (the three hours ended) | 279.3 s | 29.5 / 46.7 s | 2,087 / 2,974 | 16.4 → 13.2 |
+
+- **228 turns, no errors.** Every turn after a chat's first read only what it added (3,132 tokens at most): the
+  prompt cache held across all seven chats.
+- **Decode falls with the chat's length**, the same in every chat: 15.7 tok/s on average at 25,000–50,000 tokens, 12.6 at
+  50,000–75,000, 10.3 at 75,000–100,000 and 9.5 past 100,000, as the attention caches past the card's 4,096 positions are read
+  from RAM for every token.
+- **The engine's memory did not grow:** 21,941–22,126 MiB of RAM (peak 22,273) and 1,978–1,980 MiB of the card from
+  the first chat to the seventh.
