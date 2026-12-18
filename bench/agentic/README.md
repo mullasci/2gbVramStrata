@@ -8,6 +8,7 @@ worker behind a coding agent, with long contexts, tool output and sampling. The 
 | `agentic.py` | the machine with the card | A1, A2, A3 (long contexts, the attention caches in host RAM), B1, B2 (multi-turn prompt caching), C1, C2, C3 (sampling and the draft, long answers with a thinking budget), D2 (the server's own tests), F1 (a session of hours) |
 | `claude_tasks.py` | any machine with Claude Code | D1 (ten trivial edits), E3 (ten small coding tasks with unit tests), Claude Code against the server |
 | `a2_lemonade.py` | any machine | A2 against another server's OpenAI-compatible endpoint, for comparison (below); its runs are in `a2-lemonade.jsonl` |
+| `gpumetrics.py` | a Linux machine with AMD integrated graphics | logs the firmware's `gpu_metrics` table (v2_1, as on the 7840HS) once a second: package and SoC power, the clocks actually run, temperatures, the throttle flags; `--dump` prints the raw table. Used to time Lemonade's slow state (below) |
 
 `agentic.py` starts `serve/server.py` with `strata-fourgbvram` for each test (`--kv-resident` and a 128k context for
 the long ones), sends its requests to the Anthropic endpoint (`/v1/messages`, streamed) and reads the server's own
