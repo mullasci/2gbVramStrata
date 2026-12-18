@@ -45,7 +45,8 @@ How every number here was taken:
    - **UD-Q4_K_M with its dense part in Q5_K** (`--dense-type q5_k`, section 14) fits and decodes as fast on the short
      prompts (42.5 / 46.4 / 44.0 tok/s), with a KL to the reference of 0.019 against UD-Q2_K_XL's 0.108. On the
      quality gate, with the engine's answers now the same in every run, all three models pass 21 of 22 prompts every
-     attempt, each missing `tool_loop`, a near-tie that Q4_K_M had passed in two runs before the fix.
+     attempt, each missing `tool_loop`. That prompt (three tool calls in order) is a near-tie for UD-Q4_K_M and
+     UD-Q2_K_XL, which pass it in 7 of 12 roundings of its read, and a failure for UD-Q3_K_M, 0 of 12.
    - **Qwen4-35B-A3B UD-IQ2_XS** runs (section 15): the output's rows split between the card and the CPU, 19.0 tok/s
      without guesses (its block that guesses is M6's), 16.0 past the indexer's budget; p2's 128 tokens are
      llama.cpp's, p1 and p3 part at near-ties.
@@ -1339,7 +1340,7 @@ KL(reference || engine) a position; the perplexity is on the text's next tokens.
 The result: **UD-Q4_K_M with `--dense-type q5_k` fits the 2 GB card, decodes about as fast as UD-Q2_K_XL warm, and
 is much closer to the reference.**
 
-### The quality gate (suites m4-gate and m4-gate-fix)
+### The quality gate (suites m4-gate, m4-gate-fix and tl-sweep)
 
 The repo's gate (`bench/quality/run.py`: 22 prompts in nine domains, greedy, pass or fail; `docs/QUALITY-4GB.md`)
 through `serve/server.py`, each prompt asked 3 times (`--repeat 3`; the 4 GB results asked twice). The server ran the
@@ -1389,13 +1390,36 @@ process. It ran three times:
 - **The fixed share makes the gate repeatable, not better:** which side of a near-tie a prompt lands on is now the
   share's, the same in every run. A gate result that changes with it, as `tool_loop` does, says the model is at a
   near-tie there.
+
+**`tool_loop` against the share (suite tl-sweep, 18 December 09:07 to 09:28).** The prompt alone through the same
+server (`run.py --only tool_loop`), with the committed engine and the fixed share (`bin/strata-fourgbvram.way-fix`), at
+9 fixed shares and the timed one (`--cpu-share -1`) in 3 server processes. Each a fresh server and one attempt: a
+server's next attempts take the prompt from its cache, so they cannot differ (`bench/tlsweep.sh`, `tlsweep/`).
+
+| CPU share | 0 | 0.25 | 0.5 | 0.6 | **0.65** | 0.7 | 0.75 | 0.9 | 1 | timed, 3 processes | passed |
+|---|---|---|---|---|---|---|---|---|---|---|---:|
+| UD-Q4_K_M, `--dense-type q5_k` | pass | pass | pass | pass | fail | pass | pass | fail | fail | pass, fail, fail | 7 / 12 |
+| UD-Q3_K_M, `--dense-type q5_k` | fail | fail | fail | fail | fail | fail | fail | fail | fail | fail, fail, fail | 0 / 12 |
+| UD-Q2_K_XL | fail | fail | pass | pass | fail | pass | pass | pass | fail | pass, pass, fail | 7 / 12 |
+
+- **For UD-Q4_K_M and UD-Q2_K_XL `tool_loop` is a near-tie:** each passes 7 of the 12 roundings of the prompt's read,
+  and 0.65 is a failing share between passing ones (0.6 and 0.7) for both. Every failure is the same plan, `grep`
+  then `write_file`, but UD-Q2_K_XL's at share 1, which gives the `read_file` call alone.
+- **For UD-Q3_K_M it is not:** it fails all 12.
+- **So the fixed share did not make the models worse at it;** it took one rounding, the same in every run, and on this
+  prompt that rounding fails. The share stays 0.65, chosen for the prompt read's speed: a share chosen to pass this
+  prompt would be tuned to one prompt, and the next near-tie could fall the other way. For a prompt at a near-tie the
+  gate's pass or fail is one rounding's; the sweep's rate is the measure.
+- **For agentic use, a plan of three tool calls in order is fragile at these sizes:** about 60% for UD-Q4_K_M and
+  UD-Q2_K_XL, none for UD-Q3_K_M.
 - Of the 220 engine tests the two runs of sections 2 to 14 share, 201 give the first runs' answers; 18 of the other
   19 keep the expert cache on the card, whose answers depend on which experts the card computes and when they are
   swapped in (section 2; `vram_ahead()`, a timed path the fix does not cover), and one is an exploration run of the
   long prompt (m2-explore's `plong/auto-mmq`, a read in batches of 384 on the M2 binary).
 - So of M4's two larger files, **UD-Q4_K_M with q5_k is still the one to use**: on the gate it does as well as the
-  others in every run, and better in two, and it decodes within 0–5% of UD-Q2_K_XL and is the closest to the
-  reference (KL 0.019 against 0.108).
+  others in every run, and better in two; on `tool_loop` across the shares as well as UD-Q2_K_XL (7 of 12) and better
+  than UD-Q3_K_M (0 of 12); it decodes within 0–5% of UD-Q2_K_XL and is the closest to the reference (KL 0.019
+  against 0.108).
 
 ### The planner's `--dense-type` against these measurements
 
@@ -1595,8 +1619,8 @@ rows on this binary (section 15). The 2,541-token plong and Qwen4's 2,539-token 
   and 32.0 plain.
 - **UD-Q4_K_M with q5_k is as fast as UD-Q2_K_XL on the short prompts** (42.5 / 46.4 / 44.0) and 18% slower on the
   long one (30.5 against 37.0; its prompt read 117 against 149 tok/s). With the quality gate as good as the others'
-  (21 of 22 with the fixed share, 22 of 22 in two runs before it) and a KL to the reference of 0.019 against 0.108
-  (section 14), **it is the model to run on this card.**
+  (21 of 22 with the fixed share, 22 of 22 in two runs before it; `tool_loop` 7 of 12 across the shares, as UD-Q2_K_XL)
+  and a KL to the reference of 0.019 against 0.108 (section 14), **it is the model to run on this card.**
 - **Qwen4 decodes 19.1 tok/s without guesses and 16.3 past the indexer's budget**, reading the long prompt at 74
   tok/s (the first runs, 15.6 and 62.6, the file not yet in the cache).
 - Every drafted answer is the same in its three runs, and p2's is plain decoding's, for both Qwen3.6 models.
@@ -1643,7 +1667,7 @@ On the ML350, under `~/2gbvram/`:
 | The tables | `bench/report_tables.py` (sections 1 to 7), `m1_check.py`, `m2_check.py`, `m3iq_table.py`, `m3_check.py`, `m3card_check.py`, `m3card2_check.py`, `m4_table.py`, `m5grid_table.py` and `clock_table.py` (sections 8 to 16), `summary.py`, `record.py`, `eparse.py`, `cmp_ans.py` (two answers' first differing token), `trace_an.py`, `kshape.py` and `kseq.py` (a trace's kernels: by kind, by shape, in order), `gate_record.py` (the quality gate's rows) |
 | The runs under the old power setting | `results/archive/2026-12-16-dynamic-power-savings/` (its own `bench.db`, `runs.jsonl`, `runs.csv`, `summary.csv`, `raw/` and a README), `gate-2026-12-17-dynamic-power-savings/` (the gate's first runs), and the first runs' drivers, logs, tables and profiles: `bench/night.sh` to `night18.sh` and the other drivers, `night/` to `night17/`, `m2x/` to `m2x4/`, `m3x/`, `m3x2/`, `m3iq/`, `m4c/`, `c2/`, `fa-ub512/`. In the repository, `docs/archive/BENCH-2GB-dynamic-power-savings.md` is this report as it stood then |
 | What does not depend on the clock | Section 14: `m4/` (the references `ref-Q3_K_M.f32` and `ref-Q4_K_M.f32`, `llref.cpp`, `klcmp.cpp`, `code.txt` and `code.ids`, the engine's dumps' logs). Section 15: `m5/` (the prompts, llama.cpp's references, each check's directory, the indexer's rows and picks, `q36/`, the Qwen3.6 baseline), `models/Qwen4-35B-A3B-UD-IQ2_XS-llama.gguf` (llama.cpp's GGUF of Qwen4, `bench/q4split.py`), `bench/llgen.cpp`, `llcb.cpp`, `gate_exact.py`, `picks_why.py` |
-| The quality gate | `gate-fix/` (18 December, the fixed share; `bench/gate-fix.sh`) and `gate/` (17 December; `bench/gate.sh`): the gate's log, each model's run config, server log, `run.py`'s JSON and text. Suites m4-gate-fix and m4-gate, one row an attempt |
+| The quality gate | `gate-fix/` (18 December, the fixed share; `bench/gate-fix.sh`) and `gate/` (17 December; `bench/gate.sh`): the gate's log, each model's run config, server log, `run.py`'s JSON and text. Suites m4-gate-fix and m4-gate, one row an attempt. `tlsweep/` (`bench/tlsweep.sh`, suite tl-sweep): `tool_loop` at each share: for each run its config, server and engine logs, and `run.py`'s JSON and text |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` (section 13's final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` (section 10's branch, built in `iq/build-mmq/`) |
 
