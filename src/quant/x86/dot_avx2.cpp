@@ -2205,7 +2205,7 @@ DotTable avx2_dot_table() noexcept { return {kTable, (int) (sizeof kTable / size
 // 4-row AVX2 dot_x4 kernels spill accumulators across 16 YMM registers on complex superblocks and stream 4 strided
 // rows per pass (measured 0.81x-0.86x vs 1-row Q4_0 on 6-thread Zen 2 DRAM). Keep 1-row AVX2 _opt kernels here;
 // 32-ZMM AVX-512 retains its own x4 table.
-// (2gbVramStrata) Also measured on a Broadwell Xeon (E5-2640 v4, docs/BENCH-2GB.md, section 10), on a model's own experts at 10
+// (2gbVramStrata) Also measured on a Broadwell Xeon (E5-2640 v4, docs/BENCH-2GB.md, Appendix H), on a model's own experts at 10
 // threads: IQ4_XS's four-row kernel above 0.93x its one-row one, and four-row IQ2_XS and IQ3_XXS kernels (commit 26ebaeb8) 0.99x
 // and 1.01x.  The IQ2_XS and IQ3_XXS products are faster from unpacked rows instead (iq_repack_avx2.inc).
 DotX4Table avx2_dot_x4_table() noexcept { return {nullptr, 0}; }

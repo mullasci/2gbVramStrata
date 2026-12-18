@@ -52,15 +52,15 @@ USER_AGENT = "gguf-header-planner/0.1"
 
 # The routed experts' products on the CPU: GB/s of the GGUF's bytes a thread, with every thread of --threads busy.
 # Measured on the ML350's Xeon E5-2640 v4 (AVX2, 10 threads, turbo clocks) by strata-fourgbvram's STRATA_CPU_PROF, the
-# IQ2_XS and IQ3_XXS rows unpacked at load: the mean of 12 runs (docs/BENCH-2GB.md, sections 11 to 13).  Other types:
+# IQ2_XS and IQ3_XXS rows unpacked at load: the mean of 12 runs (docs/BENCH-2GB.md, Appendixes I and J).  Other types:
 # --cpu-other-gbs, an assumption.  At fewer threads a thread is faster: at 5, 2.85 and 3.30, so the model is about 10%
 # slow there.
 CPU_EXPERT_GBS = {"IQ2_XS": 2.41, "IQ3_XXS": 2.81}
 CPU_OTHER_GBS = 2.0
 # What a MoE layer of a plain decoded token costs beside its products: the router's scores to the host and back,
 # routing, waking the workers, the launches around it, and what the card's reads take beyond --gpu-eff.  Fitted to the
-# measured plain decoding with the card's Pascal products and launches (section 13).  It was 69 with section 12's
-# products alone, and 240 before them (section 11): the card's products read at about half its bandwidth, and this
+# measured plain decoding with the card's Pascal products and launches (Appendix J).  It was 69 with the first
+# Pascal products alone, and 240 before them (Appendix I): the card's products read at about half its bandwidth, and this
 # fixed cost held the difference.
 LAYER_US = 31.0
 HF_BASE = "https://huggingface.co"

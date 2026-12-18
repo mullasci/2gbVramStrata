@@ -791,11 +791,11 @@ int default_reserve_mib(size_t total_b, bool ram_tight) {
 // A Pascal card with dp4a (compute capability 6.1: GTX 10 series, Tesla P4 / P40) decodes with its own matrix-vector
 // products for Q4_K, Q5_K and Q6_K matrices of 2048 or 4096 inputs (kernels::native_mmvq_set_pascal()), whatever its
 // memory: on a GTX 1050 they read the large matrices at 90-103 GB/s where the exact kernels read 44-70
-// (docs/BENCH-2GB.md, section 12).  Their sums go in another order, so the answers are the exact kernels' to float
+// (docs/BENCH-2GB.md, Appendix J).  Their sums go in another order, so the answers are the exact kernels' to float
 // rounding; a window's tokens still come out as each would alone.  STRATA_PASCAL_MMVQ=0: the exact kernels; =2:
 // these on any card.
 // The same card takes the recurrent state's update and the F32 products in launch shapes of its own
-// (pascal_launches()), with the same bits (section 13).  STRATA_PASCAL_LAUNCHES=0: the usual shapes; =2: these on any
+// (pascal_launches()), with the same bits (docs/BENCH-2GB.md, Appendix J).  STRATA_PASCAL_LAUNCHES=0: the usual shapes; =2: these on any
 // card.
 void pascal_products() {
     const auto mode_of = [](const char* name) {
@@ -819,11 +819,15 @@ void pascal_products() {
 // - the attention caches in q8_0, where the architecture has them (qwen35moe's).
 // - a prompt batch's CPU share of the experts outside VRAM fixed at kSmallCardCpuShare, not the times': the answer
 //   is then the same at any clock (runtime.hpp).
-// - where the model has a block that guesses ahead: windows of 2, and every routed expert on the CPU.  The guesses
-//   then decode 12-19% faster than with 111 experts cached on the card, a window of 3 is slower than 2, and the
-//   answers are plain greedy decoding's, token for token.  Without the block, windows of 1 and the expert cache:
-//   7-8% faster than none.  The guesses from repeats (--lookup) that a wider window takes copy the recurrent state
-//   in the VRAM of the cache: with --no-draft alone the card held no expert and decoded 8-11% slower.
+// - where the model has a block that guesses ahead, windows of 2; without it, windows of 1 (the guesses from repeats,
+//   --lookup, that a wider window takes copy the recurrent state into VRAM).  The guesses decode 11-14% faster with
+//   every routed expert on the CPU than with 112 cached on the card, a window of 3 is no faster than 2, and the
+//   answers are plain greedy decoding's, token for token.
+// - every routed expert on the CPU, with or without the guesses.  Beside the prompt batches above the card has no
+//   room left for an expert cache (0 experts cached without the guesses), and asking for one keeps the CPU from its
+//   unpacked IQ2_XS / IQ3_XXS rows (unpack_cpu_experts()): UD-Q2_K_XL decoded 25-27% slower for it without the
+//   guesses, UD-Q4_K_M as fast.  It also leaves no timed path: a cache's uploads ahead (vram_ahead()) and the
+//   miss split put an expert on the card or the CPU as their arrival times say, and the two round differently.
 // STRATA_SMALL_CARD=0 leaves every option as the defaults have it.
 void small_card_settings(Options& o, const Shards& file, const std::string& name, bool qwen35) {
     if (const char* v = std::getenv("STRATA_SMALL_CARD"); v && std::string(v) == "0") return;
@@ -831,9 +835,9 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     if (gpu_mem_info(&free_b, &total_b) != cudaSuccess || total_b >= (3ULL << 30)) return;
     const auto left = [&](unsigned bit) { return (o.given & bit) == 0; };
     // Qwen4 UD-IQ2_XS's dense part is 1,492 MiB and its head 398: the head's first 65,536 rows on the card, the
-    // others on the CPU, and prompt batches of 128.  Measured on the GTX 1050 (docs/BENCH-2GB.md, section 15):
-    // batches of 384 read a long prompt 1.4x faster but fill the card (1991 MiB at 2,600 tokens), leaving the
-    // attention caches no room to grow; batches of 64 decode a quarter slower.
+    // others on the CPU, and prompt batches of 128.  Measured on the GTX 1050 (docs/BENCH-2GB.md, Appendix M):
+    // batches of 384 read a long prompt 1.4x faster but fill the card (1,992 MiB at 2,600 tokens), leaving the
+    // attention caches no room to grow and the decode after it 9% slower; batches of 64 read it 1.3x slower.
     const bool qwen4 = name == "qwen4exp";
     if (left(kGivenPromptBatch)) o.prompt_batch = qwen4 ? 128 : Mmq::llama() ? 384 : 256;
     if (qwen4 && left(kGivenHeadRows)) o.head_rows = 65536;
@@ -851,8 +855,7 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
                         !file.find(blk(at, "nextn.shared_head_head.weight"))));
     const bool guesses = block && o.draft && o.window != 1;
     if (left(kGivenWindow)) o.window = guesses ? 2 : 1;
-    // Qwen4: no room on the card for an expert cache beside its dense part
-    if ((guesses || qwen4) && left(kGivenGpuExperts)) o.gpu_experts = false;
+    if (left(kGivenGpuExperts)) o.gpu_experts = false;
     const std::string guess = o.window == 1 ? std::string("no guesses")
                               : o.window > 0 ? "windows of " + std::to_string(o.window) : "the model's windows";
     std::fprintf(stderr, "strata-fourgbvram: a card of %zu MiB, so its own settings where no flag says otherwise: "
@@ -6319,7 +6322,7 @@ void Engine::pool_take(const Layer& L, int il, CpuExpert* host, int n) {
 // (2gbVramStrata, M3) Where every routed expert is computed on the CPU (a small card's own setting) and read through the
 // mapping, the experts of the formats whose CPU products spend most of their time fetching grid words (IQ2_XS, IQ3_XXS) are
 // unpacked once into a copy that cpu_experts() reads (cpu_unpack()), with the same bits.  On the ML350's Broadwell cores those
-// products then read 1.8x (IQ2_XS) and 2.1x (IQ3_XXS) the GB/s a thread (docs/BENCH-2GB.md, section 10).  The copy is about
+// products then read 1.8x (IQ2_XS) and 2.1x (IQ3_XXS) the GB/s a thread (docs/BENCH-2GB.md, Appendix H).  The copy is about
 // 1.4x those tensors, 13.2 GiB for Qwen3.6 UD-Q2_K_XL, and is made only when the RAM has that and 4 GiB more.
 // STRATA_CPU_UNPACK=0 never makes it; =1 makes it wherever the experts are.
 void Engine::unpack_cpu_experts() {
