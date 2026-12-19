@@ -11,6 +11,9 @@
 // layer that adds an embedding of the last three tokens, gathered from an n-gram table that stays in host RAM.
 #pragma once
 
+#include <algorithm>
+#include <cstdlib>
+
 #include "engine.hpp"
 #include "gdn_mma_control.hpp"
 
@@ -114,6 +117,11 @@ private:
         // position's raw key, fp16 (as llama.cpp's indexer cache), which travels with the layer's cache rows
         Dev idx_q, idx_k, idx_qn, idx_kn;
         uint16_t* idx_raw = nullptr;
+        // --kv-resident (M5): idx_raw is the host copy (pinned RAM, written and read by the card over the bus), and
+        // the whole blocks' keys, normed and turned, are kept here a block at a time (idx_nb of them are current)
+        // instead of pooled again from every raw key at every call
+        float* idx_kb = nullptr;
+        int64_t idx_nb = 0;
     };
 
     /// Rows per staging buffer for the cold rows of a streamed cache (kv_stage_rows() takes at most this many).
@@ -166,6 +174,23 @@ private:
     /// build_qsa_top_k and build_attn_qsa): each query's cells by the indexer, their cache rows gathered, attend() on
     /// those alone.  q_ holds the queries; att_ gets the attention.
     void qsa_attend(Block& B, int64_t pos, int n, int64_t first, const int32_t* axes);
+    /// --kv-resident: a layer's block keys (idx_kb) of `bytes` in pinned RAM rather than on the card.  On the card up to
+    /// kQsaCardKb a layer (contexts of about 24,000 positions); STRATA_QSA_KB=card or host decides instead.
+    static constexpr size_t kQsaCardKb = size_t(6) << 20;
+    static bool qsa_kb_host(size_t bytes) {
+        const char* v = std::getenv("STRATA_QSA_KB");
+        if (v && std::string(v) == "host") return true;
+        if (v && std::string(v) == "card") return false;
+        return bytes > kQsaCardKb;
+    }
+    /// STRATA_QSA=0: the attention over every cell, as if there were no indexer (a check of what it changes).
+    static bool qsa_dense() {
+        static const bool dense = [] {
+            const char* v = std::getenv("STRATA_QSA");
+            return v && std::atoi(v) == 0;
+        }();
+        return dense;
+    }
     /// The positions a query attends to at most: the indexer's whole blocks and its own incomplete one.
     int qsa_budget() const { return idx_top_k_ + idx_ratio_ - 1; }
     /// The cells query position p attends to (qsa_select()'s count).
@@ -202,6 +227,13 @@ private:
     static constexpr int kQsaGroup = 4;   ///< the queries whose rows are gathered at a time
     float *iq_ = nullptr, *iqn_ = nullptr, *ikr_ = nullptr;   ///< a call's indexer queries (raw, normed and turned), keys
     float *ipool_ = nullptr, *ikb_ = nullptr;   ///< every whole block's pooled key, then normed and turned
+    /// --kv-resident: the blocks pooled at a time into ipool_ (and normed into each layer's idx_kb)
+    static constexpr int kQsaPoolBlocks = 4096;
+    /// The blocks whose raw keys start at position p or later are no longer current: rows from p were written.
+    void qsa_forget(int64_t p) {
+        for (Block& B : blocks_)
+            if (B.idx_kb) B.idx_nb = std::min<int64_t>(B.idx_nb, p / idx_ratio_);
+    }
     int32_t* blk_axes_ = nullptr;               ///< a block's position on the three axes: its first
     int32_t* icells_ = nullptr;                 ///< kQsaGroup queries' cells, qsa_budget() a query
     int* icount_ = nullptr;

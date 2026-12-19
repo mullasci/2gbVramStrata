@@ -69,6 +69,7 @@ enum Given : unsigned {
     kGivenGpuExperts = 1u << 4,    ///< --no-gpu-experts
     kGivenHeadRows = 1u << 5,      ///< --head-rows
     kGivenCpuShare = 1u << 6,      ///< --cpu-share
+    kGivenKvResident = 1u << 7,    ///< --kv-resident
 };
 
 struct Options {

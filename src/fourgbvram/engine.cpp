@@ -817,6 +817,12 @@ void pascal_products() {
 //   prompt, and 512 at 1,958 of the card's 1,992; Strata's own products take about 50 MiB more a batch of 256.
 //   A staging buffer that a read widens to a layer's experts (--stage-read-mib) needs room the batch then lacks.
 // - the attention caches in q8_0, where the architecture has them (qwen35moe's).
+// - from M5 on, the attention caches in pinned host RAM with the last kSmallCardRing cells on the card
+//   (--kv-resident), where the architecture streams them (qwen35moe's and Qwen4's): the target use is prompts of
+//   about 120,000 tokens, whose caches (1.24 GiB of Qwen3.6's in q8_0) the card has no room for.  Up to
+//   kSmallCardRing positions every cell is on the card as before; past them each token reads the older cells over
+//   the bus, Qwen3.6 every one of them and Qwen4 the ones its indexer picks (docs/PLAN-2GB.md, "The attention
+//   caches in system RAM").  --kv-resident 0 or --kv-whole keeps them all on the card.
 // - a prompt batch's CPU share of the experts outside VRAM fixed at kSmallCardCpuShare, not the times': the answer
 //   is then the same at any clock (runtime.hpp).
 // - where the model has a block that guesses ahead, windows of 2; without it, windows of 1 (the guesses from repeats,
@@ -829,6 +835,9 @@ void pascal_products() {
 //   guesses, UD-Q4_K_M as fast.  It also leaves no timed path: a cache's uploads ahead (vram_ahead()) and the
 //   miss split put an expert on the card or the CPU as their arrival times say, and the two round differently.
 // STRATA_SMALL_CARD=0 leaves every option as the defaults have it.
+// The attention cells a small card keeps when the caches are in host RAM (--kv-resident).
+constexpr int kSmallCardRing = 4096;
+
 void small_card_settings(Options& o, const Shards& file, const std::string& name, bool qwen35) {
     if (const char* v = std::getenv("STRATA_SMALL_CARD"); v && std::string(v) == "0") return;
     size_t free_b = 0, total_b = 0;
@@ -843,6 +852,8 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     if (qwen4 && left(kGivenHeadRows)) o.head_rows = 65536;
     if (left(kGivenStage)) o.stage_mib = 32;
     if (left(kGivenKv) && qwen35) o.kv_format = KvFmt::kQ8_0;
+    if (left(kGivenKvResident) && qwen35 && o.kv_grow && o.batch <= 0 && o.max_context > kSmallCardRing)
+        o.kv_resident = kSmallCardRing;
     if (left(kGivenCpuShare) && o.cpu_share < 0) o.cpu_share = kSmallCardCpuShare;
     // the block load_shape() takes: the model's own, or one from --draft-model
     const MetaValue* blocks = file.get(name + ".block_count");
@@ -859,10 +870,13 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     const std::string guess = o.window == 1 ? std::string("no guesses")
                               : o.window > 0 ? "windows of " + std::to_string(o.window) : "the model's windows";
     std::fprintf(stderr, "strata-fourgbvram: a card of %zu MiB, so its own settings where no flag says otherwise: "
-                         "prompt batches of %d tokens, a %d MiB staging buffer, %s attention caches, %s, %s%s "
+                         "prompt batches of %d tokens, a %d MiB staging buffer, %s attention caches%s, %s, %s%s "
                          "(STRATA_SMALL_CARD=0: the defaults)\n",
                  total_b >> 20, o.prompt_batch, o.stage_mib,
                  o.kv_format == KvFmt::kQ8_0 ? "q8_0" : o.kv_format == KvFmt::kFp16 ? "fp16" : "--kv's",
+                 o.kv_resident > 0 && o.kv_resident < o.max_context
+                     ? (" in host RAM with the last " + std::to_string(o.kv_resident) + " cells on the card").c_str()
+                     : "",
                  guess.c_str(), o.gpu_experts ? "the expert cache on the card" : "every routed expert on the CPU",
                  o.head_rows > 0 ? (", the output's first " + std::to_string(o.head_rows) + " rows on the card").c_str()
                                  : "");

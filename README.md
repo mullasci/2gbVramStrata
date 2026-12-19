@@ -1,11 +1,12 @@
 > **2gbVramStrata** is a fork of [4gbVramStrata](https://github.com/RandoTeam/4gbVramStrata) aimed at a 2 GB card
-> (GeForce GTX 1050, Pascal `sm_61`) running Qwen3.6-35B-A3B and Qwen4-35B-A3B, for agentic coding. On a card under
-> 3 GiB the engine picks its own settings: with no flags, Qwen3.6-35B-A3B UD-Q2_K_XL and its MTP draft decode at
-> 42–47 tokens/s on the 2 GB card, 2.7–3.0× llama.cpp on the same card, with answers equal to plain greedy decoding
-> and the same in every run; UD-Q4_K_M with `--dense-type q5_k`, the recommended file, as fast. Built with
-> llama.cpp's MMQ kernels it reads a 2,541-token prompt at 149 tokens/s, 1.9× llama.cpp. Qwen4-35B-A3B UD-IQ2_XS
-> runs at 19 tokens/s without its draft. See [docs/BENCH-2GB.md](docs/BENCH-2GB.md) for the measurements (an HPE
-> ML350 Gen9 with its cores at their turbo clocks) and [docs/PLAN-2GB.md](docs/PLAN-2GB.md) for what is next.
+> (GeForce GTX 1050, Pascal `sm_61`) running Qwen3.6-35B-A3B and Qwen4-35B-A3B, for agentic coding. On a card under 3
+> GiB the engine picks its own settings: with no flags, Qwen3.6-35B-A3B UD-Q2_K_XL and its MTP draft decode at 42–47
+> tokens/s on the 2 GB card, 2.7–3.0× llama.cpp on the same card, with answers equal to plain greedy decoding and the
+> same in every run; UD-Q4_K_M with `--dense-type q5_k`, the recommended file, as fast. Built with llama.cpp's MMQ
+> kernels it reads a 2,541-token prompt at 149 tokens/s, 1.9× llama.cpp. Qwen4-35B-A3B UD-IQ2_XS runs at 19 tokens/s
+> without its draft. The attention caches live in system RAM, with the last 4,096 positions on the card, so prompts of
+> 120,000 tokens fit: Qwen4 reads one at 39 tokens/s. See [docs/BENCH-2GB.md](docs/BENCH-2GB.md) for the measurements
+> (an HPE ML350 Gen9 with its cores at their turbo clocks) and [docs/PLAN-2GB.md](docs/PLAN-2GB.md) for what is next.
 > Everything below is the upstream README.
 
 <div align="center">

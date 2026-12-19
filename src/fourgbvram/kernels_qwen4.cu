@@ -294,14 +294,21 @@ __global__ void qsa_select_kernel(const float* __restrict__ score, int score_str
 }
 
 // Rows of `bytes` bytes (a multiple of 4) from a cache, `pitch` bytes a row, into a compact copy: query g's cell j
-// (cells[g * cells_stride + j]) to row g * dst_rows + j.  A block a cell and query (blockIdx.y).
-__global__ void qsa_gather_kernel(const uint8_t* __restrict__ src, size_t pitch, int bytes,
+// (cells[g * cells_stride + j]) to row g * dst_rows + j.  A block a cell and query (blockIdx.y).  With a ring
+// (--kv-resident), a cell from hot_lo on is in the ring's slot cell % ring_rows, and one before it in the host copy
+// of the whole context (pinned RAM, read over the bus), `pitch` bytes a row too.
+__global__ void qsa_gather_kernel(const uint8_t* __restrict__ src, const uint8_t* __restrict__ host, size_t pitch,
+                                  int bytes, int ring_rows, long long hot_lo,
                                   const int32_t* __restrict__ cells, int cells_stride, const int* __restrict__ count,
                                   uint8_t* __restrict__ dst, int dst_rows) {
     const int g = blockIdx.y, j = blockIdx.x;
     if (j >= count[g]) return;
-    const size_t row = (size_t) cells[(size_t) g * cells_stride + j];
-    const uint32_t* a = (const uint32_t*) (src + row * pitch);
+    const long long cell = cells[(size_t) g * cells_stride + j];
+    const uint8_t* base = src;
+    size_t row = (size_t) cell;
+    if (host && cell < hot_lo) base = host;
+    else if (ring_rows > 0) row = (size_t) (cell % ring_rows);
+    const uint32_t* a = (const uint32_t*) (base + row * pitch);
     uint32_t* d = (uint32_t*) (dst + ((size_t) g * dst_rows + j) * (size_t) bytes);
     for (int i = threadIdx.x; i < bytes / 4; i += blockDim.x) d[i] = a[i];
 }
@@ -342,8 +349,20 @@ void qsa_gather(const void* src, size_t pitch, int bytes, const int32_t* cells, 
     if (rows <= 0 || max_cells <= 0) return;
     if (bytes % 4 || pitch % 4) throw std::invalid_argument("qsa_gather: rows of whole 4-byte words");
     qsa_gather_kernel<<<dim3((unsigned) max_cells, (unsigned) rows), 128, 0, cs(stream)>>>(
-        (const uint8_t*) src, pitch, bytes, cells, cells_stride, count, (uint8_t*) dst, dst_rows);
+        (const uint8_t*) src, nullptr, pitch, bytes, 0, 0, cells, cells_stride, count, (uint8_t*) dst, dst_rows);
     ck("qsa_gather");
+}
+
+void qsa_gather_ring(const void* ring, int ring_rows, const void* host, int64_t hot_lo, size_t pitch, int bytes,
+                     const int32_t* cells, int cells_stride, const int* count, int rows, int max_cells, void* dst,
+                     int dst_rows, void* stream) {
+    if (rows <= 0 || max_cells <= 0) return;
+    if (bytes % 4 || pitch % 4) throw std::invalid_argument("qsa_gather_ring: rows of whole 4-byte words");
+    if (ring_rows <= 0 || !host) throw std::invalid_argument("qsa_gather_ring: a ring and its host copy");
+    qsa_gather_kernel<<<dim3((unsigned) max_cells, (unsigned) rows), 128, 0, cs(stream)>>>(
+        (const uint8_t*) ring, (const uint8_t*) host, pitch, bytes, ring_rows, (long long) hot_lo, cells, cells_stride,
+        count, (uint8_t*) dst, dst_rows);
+    ck("qsa_gather_ring");
 }
 
 void hc_norm(const float* x, const float* w, float* y, int n_embd, int hc, int rows, float eps, void* stream) {

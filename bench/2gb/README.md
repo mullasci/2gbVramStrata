@@ -10,7 +10,7 @@ them name that directory by its full path, `/home/mullasci/2gbvram`: read it as 
 | `bench/` | the drivers and the table scripts: `rerun.sh` ran every suite of the report again at full clock, in order; `post.sh` to `post5.sh` and `m4f.sh`, `m4f2.sh`, `m4g.sh`, `gate-fix.sh`, `tlsweep.sh` ran after it; `ebench.sh` (one `strata-fourgbvram` process) and `lbench.sh` (one `llama-bench` process) record a run in `results/bench.db` through `record.py` and `eparse.py`; `summary.py`, `report_tables.py`, `*_check.py` and `*_table.py` make the report's tables from the database; `night*.sh`, `m2x*.sh`, `m3x*.sh`, `m4*.sh`, `m5*.sh` and `c2*.sh` are the first runs' drivers |
 | `prompts/` | the prompts p1, p2, p3 (text and token ids), plong and plong3 (token ids) |
 | `m4/` | `llref.cpp` (llama.cpp's logits, the KL reference) and `klcmp.cpp` (KL between two files of logits) |
-| `m5/` | Qwen4's prompts in its template, and llama.cpp's answers to them |
+| `m5/` | Qwen4's prompts in its template, and llama.cpp's answers to them; M5's runs with the attention caches in host RAM: `build.sh` (the MMQ build of the working tree in `m5/src`), `m5r.sh` (the check), `m5next.sh`, `m5long.sh` (long contexts) and `mklong.py`, which made `long/n32000.ids`, `n64000.ids` and `n120000.ids` from the engine's source on the machine (kept as token ids, as that source was an uncommitted checkout) |
 | `proto/` | the probes: `ghz2.c` (the cores' clock under load), the kernel prototypes of the card-side work |
 | `fetch_queue.sh`, `fetch_qwen4.sh` | the model files, each checked against Unsloth's SHA-256 at the revision `setup.py` pins |
 

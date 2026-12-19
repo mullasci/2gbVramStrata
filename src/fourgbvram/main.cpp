@@ -2257,7 +2257,8 @@ void usage() {
                  "  --kv-whole             give the attention caches VRAM for the whole context at load (default: as\n"
                  "                         the conversation grows, the expert cache having the rest until then)\n"
                  "  --kv-resident N        attention-cache cells kept resident in VRAM, streaming the rest from host\n"
-                 "                         RAM (default: 0 = all of them in VRAM; with --kv-whole, fully resident)\n"
+                 "                         RAM (default: 0 = all of them in VRAM, or 4096 on a card under 3 GiB;\n"
+                 "                         with --kv-whole, fully resident)\n"
                  "  --kv-policy MODE       KV placement when VRAM is tight (CUDA VMM): host (default: keep expert cache\n"
                  "                         whole and spill KV overflow to pinned RAM) or hybrid (opt-in: prefer keeping KV\n"
                  "                         in VRAM while shrinking cold experts down to floor; overflow falls back to RAM;\n"
@@ -2564,7 +2565,10 @@ int main(int argc, char** argv) {
         else if (a == "--lock-experts") o.lock_experts = true;
         else if (a == "--no-graphs") o.graphs = false;
         else if (a == "--kv-whole") o.kv_grow = false;
-        else if (a == "--kv-resident") o.kv_resident = std::atoi(val());
+        else if (a == "--kv-resident") {
+            o.kv_resident = std::atoi(val());
+            o.given |= strata::fourgbvram::kGivenKvResident;
+        }
         else if (a == "--kv-policy") {
             const char* p = val();
             if (!strata::fourgbvram::parse_kv_policy(p, o.kv_policy)) {

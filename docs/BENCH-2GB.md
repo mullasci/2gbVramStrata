@@ -158,8 +158,14 @@ Qwen4 is Qwen3.6's layers with hyper-connections, the PLE n-gram table read from
 QSA indexer; the engine runs it as a variant of its Qwen3.6 class. Its dense part and head do not fit with the head
 whole, so the output's first 65,536 rows are on the card and the rest on the CPU. It decodes 19.0 tok/s (16.0 past
 2,051 positions); on p2 its 128 tokens are llama.cpp's, and the indexer picks llama.cpp's cells but for blocks at the
-cut. Its attention caches are in VRAM, which ends a conversation near 2,600 tokens: M5 moves them to RAM.
-Details: [Appendix N](#appendix-n).
+cut. Its attention caches were in VRAM, which ended a conversation near 2,600 tokens. **From M5 on the attention caches
+are in RAM, with only the last 4,096 positions on the card,** the engine's default on a card under 3 GiB. The indexer
+then reads the older cells it picks over the bus, and past about 24,000 positions it keeps its block keys in RAM too. On
+a 5,068-token prompt the 64 tokens are the same as with every cell on the card, in three runs each, with a window of
+2,048 positions and with the default 4,096; with 1,024 they part at the 21st token. **Qwen4 now reads prompts of 120,000
+tokens on the 2 GB card:** asked for a password put a tenth of the way into 32,000, 64,000 and 120,000 tokens of the
+engine's source, it answered it each time, reading the prompt at 48.7, 45.1 and 38.9 tok/s (51 minutes for the longest)
+with 1,956 MiB of the card at most. Details: [Appendix N](#appendix-n).
 
 ### 4.13 A coding agent's chat was read again at every turn
 
@@ -192,8 +198,10 @@ tokens, and the engine's memory held at 21,941–22,126 MiB of RAM and 1,980 MiB
 chat as in the first. **B2 found what the prompt cache does not keep:** after an edited last message the engine reused
 14,336 of 16,883 tokens, and on the next turn all but one, but a short side request between two turns, a new chat
 of 22 tokens, took the conversation's place, and the turn after it read all 16,997 tokens again, 156 s. The engine can
-keep a chat in RAM for this (`--conversation-cache-mib`), off unless the config sets it; whether that fixes B2 is the
-next test. Details: [Appendix O](#appendix-o).
+keep a chat in RAM for this, its conversation cache (`--conversation-cache-mib`), off unless the config sets it.
+**With 4,096 MiB for it, the side request no longer costs the chat anything:** in three runs the turn after it reused
+all but its new message and waited 1.1–1.2 s. Parking a chat of 16,900 tokens took 17 ms and at most 570 MiB of RAM, and
+restoring it 41–43 ms. Details: [Appendix O](#appendix-o).
 
 ### 4.14 Long contexts, against a laptop processor's graphics
 
@@ -213,7 +221,27 @@ processor sits at its 52 W power limit with the graphics clock trimmed; after it
 the host. The likely cause is the memory heating up, which cuts its bandwidth without changing a reported clock; it
 is not measured, as the firmware blocks the memory modules' sensors. Details: [Appendix P](#appendix-p).
 
-### 4.15 What is next
+### 4.15 Claude Code on the card
+
+D1 and E3 (19 December) drove Claude Code, Anthropic's coding agent, on another machine against the repository's
+server on the card: Qwen3.6 UD-Q4_K_M with `--dense-type q5_k`, a 131,072-token context with the attention caches past
+4,096 positions in RAM, `preserve_thinking` and the conversation cache on. Claude Code had the file tools only, no
+shell, in a new directory a task; the script checked each result itself. Three runs of each.
+
+**D1, ten one-line edits, passed 29 of 30,** 84–99 s a task on average, 14–16 minutes a run. Each of Claude Code's
+requests is about 17,800 tokens, its system prompt and tools first: a trial task before the runs read all 18,111 of them
+and took 238 s, and after it each task read about 3,700 new tokens across its requests, the rest from the engine's
+cache. The one failure was a comment the model said it had added above a function, which the check did not find; the
+next two runs passed it.
+
+**E3, ten small functions to write against unit tests, passed 27 of 30:** each run passed 9. A task took 1½ to 15
+minutes, and four of the thirty ran into the 30-minute limit, three of them with code that already passed: the model had
+not stopped. Without a shell it cannot run the tests, only read them, so it does not know when it is done. The task all
+three runs failed is a line of comma-separated values with quoted fields: each time the test ended in an error, an
+exception rather than a wrong answer; the directories were not kept, so the code is not known. Details: [Appendix
+Q](#appendix-q).
+
+### 4.16 What is next
 
 The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"): the rest of the agentic
 tests, then M5 and M6 with the attention caches in RAM.
@@ -279,6 +307,7 @@ other appendixes, use them as defined here.
 | ms, µs, s | milliseconds, microseconds, seconds |
 | GB/s | gigabytes a second |
 | GHz | gigahertz |
+| Claude Code | Anthropic's coding agent, which D1 and E3 drive against the engine's server |
 | A1, B1, … F1 | the agentic tests ([bench/agentic/](../bench/agentic/README.md)); B1 is a chat of 20 tool calls, each returning 1,100–3,100 tokens of a file |
 | prompt cache, checkpoint | what the engine keeps of a chat so the next request reads only what is new; a checkpoint is the model's state at one position, kept at the end of a prompt, where its last turn begins, and every 2,048 tokens (six at most) |
 | chat template, thinking block | the text the server builds a prompt from a chat's messages with; the `<think>` … `</think>` part of an assistant turn, empty when thinking is off |
@@ -2193,6 +2222,67 @@ expert on the CPU, `--max-context 4096`, after one warm-up run. p1–p3: 128 tok
   layer pools every block, scores, selects and gathers 2,051 rows a token: about 10 ms of the token at 2,600
   positions (62 against 53 ms), which a cache of the blocks' keys and recorded launches would cut.
 
+### M5: the attention caches in host RAM (19 December 2026)
+
+**Builds to reproduce:** the commit after `d40d693c`, the MMQ build (`~/2gbvram/m5/build`, the same flags as
+`0070426d`'s). The runs, in [bench/2gb/m5/](../bench/2gb/m5/): `m5r.sh` (the check), `m5next.sh` (the block keys in
+RAM on the check's prompt) and `m5long.sh` (long contexts); the prompts `long/p5k.ids` and `long/n32000.ids`,
+`n64000.ids`, `n120000.ids` (made by `mklong.py`).
+
+What changed (`qwen35.cpp`, `kernels_qwen4.cu`, `engine.cpp`):
+- **`--kv-resident` with Qwen4:** the engine refused it. Now each attention layer keeps every position's cache row and
+  its indexer's raw key in pinned host RAM, and the last N positions' rows on the card as a ring. The card writes the
+  raw keys straight into RAM and reads them back over the bus (pinned memory is in the card's address space).
+- **The indexer's block keys are kept, not rebuilt each token:** each layer holds the normed, rotated key of every
+  whole block, and a token pools and norms only the blocks completed since the last (in steps of 4,096 blocks). Before,
+  every token pooled every block of the context. A cache restored from a checkpoint marks the blocks after it stale.
+- **The gather reads both places:** a picked cell in the ring's span from the card, an older one from RAM.
+- **The block keys stay on the card up to 6 MiB a layer** (about 24,000 positions) **and in pinned RAM past that:**
+  at 131,072 positions they are 33.5 MB a layer, 335 MB for the ten attention layers, and beside the window of 4,096
+  cells the card ran out of memory for the attention's scores at load. In RAM the indexer's scores read them over the
+  bus, every block once a token. `STRATA_QSA_KB=card` or `host` decides instead.
+- **The default on a card under 3 GiB is now a window of 4,096 positions** (`small_card_settings()`), for Qwen4 as for
+  Qwen3.6; `--kv-resident 0` keeps every cell on the card.
+
+**The check, 5,068 tokens** (the long prompt's question twice), `--max-context 8192`, 64 greedy tokens, no draft,
+three runs each, against the first run with every cell on the card:
+
+| Setting | Same tokens as the card | Prompt read, tok/s | Decode, tok/s | Peak on the card |
+|---|---|---|---|---:|
+| `--kv-resident 0` (every cell on the card) | yes, 3 of 3 | 55.3 / 61.4 / 61.5 | 14.50 / 14.77 / 14.24 | 1,940 MiB |
+| `--kv-resident 2048` | yes, 3 of 3 | 63.7 / 63.5 / 63.7 | 17.06 / 15.62 / 16.96 | 1,964 MiB |
+| the default (4,096 on the card) | yes, 3 of 3 | 63.7 / 63.3 / 63.4 | 14.79 / 17.06 / 17.04 | 1,968 MiB |
+| `--kv-resident 1024` | no: from token 21 on, the same in all three runs | 63.5 / 63.5 / 63.7 | 16.43 / 16.48 / 16.82 | 1,960 MiB |
+| the default, block keys in RAM (`STRATA_QSA_KB=host`) | yes, 1 run | 63.1 | 14.70 | — |
+
+- **Windows of 2,048 and 4,096 give the card's tokens exactly:** the sparse attention gathers the same bytes from
+  either place. A window of 1,024 is under the indexer's 2,051 positions, so the likely cause is the dense attention
+  of the first 2,051 positions, which then streams older cells from RAM in pieces and adds them in another order; the
+  answer parts the same way every run. Not checked further: the default is 4,096.
+- **The window reads the prompt faster than the whole cache on the card** (63.5 against 59.4 tok/s on average), and
+  decodes about as fast; the spread in decode is from run to run, not from the setting.
+
+**Long contexts**, `--max-context 131072`, the default (4,096 positions on the card, the block keys in RAM): the
+engine's own source files, with "the maintenance password of the build farm is AMBER-7719" put in at a tenth of the
+way, and a question for it at the end; the answer ends after 8 tokens, so the decode rates are rough.
+
+| Prompt | Answer | Prompt read | Decode | Peak on the card | Engine's RAM (resident, peak) |
+|---:|---|---|---|---:|---:|
+| 31,960 | AMBER-7719 | 48.7 tok/s (10.9 min) | 15.2 tok/s | 1,954 MiB | 27,009 MiB |
+| 63,960 | AMBER-7719 | 45.1 tok/s (23.6 min) | 13.1 tok/s | 1,956 MiB | 30,571 MiB |
+| 119,960 | AMBER-7719 | 38.9 tok/s (51.4 min) | 13.2 tok/s | 1,956 MiB | 32,179 MiB |
+
+- **The answer was right at every length.**
+- **The prompt read slows by a fifth from 32,000 to 120,000 tokens,** against Qwen3.6's halving (118 to 62 tok/s, A2 in
+  [Appendix P](#appendix-p)): both models have attention in 10 of their 40 layers, but there Qwen4 attends to the
+  2,051 cells its indexer picks, a fixed number, and Qwen3.6 to every cell. Qwen3.6 still reads prompts faster at
+  every length measured.
+- **Decode stays at 13–15 tok/s** where Qwen3.6's falls to 7.5 at 123,000 tokens, for the same reason: past the window a
+  token reads the 2,051 cells its indexer picks and every block's key, about 31 MB a layer at 120,000 positions,
+  not every cell.
+- **The card stays under 1,956 MiB at every length.** The RAM grows with the context (the caches, the raw keys and the
+  block keys in pinned RAM), 5 GiB from 32,000 to 120,000 tokens.
+
 <a id="appendix-o"></a>
 
 ## Appendix O. The agentic tests: a coding agent's chat and the prompt cache
@@ -2270,7 +2360,25 @@ user writes "Go on.". One run each way; "reused" is the part of the prompt the e
 - **The side request evicts the chat:** the engine keeps one conversation's checkpoints, and the 22-token chat takes
   its place, so the chat's next turn reads its 16,997 tokens again. A coding agent sends such requests (a title, a
   summary) between its turns. The engine's conversation cache (`--conversation-cache-mib`, `--conversation-cache-slots`)
-  parks a chat's state in RAM and restores it; it is off unless the config sets it, and B2 has not yet run with it.
+  parks a chat's state in RAM and restores it; it is off unless the config sets it.
+
+**B2 with the conversation cache, 19 December 2026,** the same build and settings and `preserve_thinking` on, with
+`--conversation-cache-mib 4096 --conversation-cache-slots 4` (agentic.py's options of the same names). Three runs:
+
+| Step | Run 1: prompt / reused / first token | Run 2 | Run 3 | Mean first token |
+|---|---|---|---|---:|
+| The first request | 16,883 / 0 / 155.2 s | 16,883 / 0 / 155.8 s | 16,883 / 0 / 155.4 s | 155.5 s |
+| The same request, its last message edited | 16,883 / 14,336 / 27.0 s | 16,883 / 14,336 / 27.0 s | 16,883 / 14,336 / 27.0 s | 27.0 s |
+| The next turn | 16,931 / 16,882 / 1.0 s | 16,920 / 16,896 / 0.9 s | 16,945 / 16,882 / 1.1 s | 1.0 s |
+| A side request: a new chat, "What is 17 times 23?" | 22 / 0 / 0.4 s | 22 / 0 / 0.4 s | 22 / 0 / 0.4 s | 0.4 s |
+| The chat's next turn, after the side request | 16,974 / 16,930 / 1.1 s | 16,966 / 16,919 / 1.1 s | 17,014 / 16,944 / 1.2 s | 1.1 s |
+
+- **The chat survives the side request:** when the side request came, the engine parked the chat in RAM (16,919–16,944
+  tokens, 17 ms), and it restored it for the chat's next turn in 41–43 ms (its log's `conversation cache: parked`
+  and `restored` lines). The turn read only its own new message. Earlier in each run the engine had parked the edited
+  request's state too (16,882 tokens, 106 ms).
+- **The cost is RAM:** the cache held 570 MiB with one chat of 16,900 tokens parked and 725 MiB with two, well inside the
+  4,096 MiB given; the ML350's 64 GiB has room for that beside the engine's 22,000 MiB.
 
 **F1, 18 December 2026, 19:35–22:36,** same build and settings, `preserve_thinking` on: B1's kind of turns (a tool
 call, then 1,100–3,100 tokens of a file) for three hours, a new chat whenever one passes 100,000 tokens. One run.
@@ -2342,8 +2450,10 @@ explained. The same 4,454-token prompt, read again (local time of the client):
 | 16:33–16:34 | 80 minutes of load (the 32,000–120,000 sizes) | 251.2 / 251.1 / 252.0 | 12.5 / 11.5 / 14.1 | 17.8–19.8 s |
 | 16:42–16:43 | 8 minutes idle, the model still loaded | 389.9 / 388.6 / 387.1 | 34.7 / 30.4 / 26.1 | 11.6 s |
 
-Then four series of six 16,000-token runs in a row (the fourth on a newer copy of the repository, 14,949 tokens); the
-prompt read of the run where it slowed puts the drop within a few seconds:
+Then five series of six 16,000-token runs in a row (the fourth on a newer copy of the repository, 14,949 tokens, the
+fifth on a newer one still, 16,990 tokens, on 19 December); the prompt read of the run where it slowed puts the drop
+within a few seconds. The machine sat under another mini PC (a Ryzen 7 5825U) for the first four and on top of it for
+the fifth, its only change; its own settings stayed as they left the factory:
 
 | Series (start) | Idle before | Prompt read, runs 1–6 | Decode, runs 1–6 | The drop, into the load |
 |---|---|---|---|---:|
@@ -2351,6 +2461,12 @@ prompt read of the run where it slowed puts the drop within a few seconds:
 | 2 (17:05:50) | 14 min 2 s | 359.2 / 358.2 / 358.5 / 300.8 / 237.2 / 235.7 | 28.5 / 28.6 / 28.4 / 13.9 / 12.6 / 16.8 | 2 min 52 s |
 | 3 (17:25:01) | 13 min 26 s | 358.1 / 358.3 / 358.1 / 296.6 / 237.2 / 235.6 | 28.2 / 22.3 / 26.4 / 17.3 / 11.9 / 13.4 | 2 min 51 s |
 | 4 (19:26:39) | 1 h 56 min | 360.4 / 361.3 / 361.4 / 360.8 / 301.4 / 240.5 | 29.6 / 34.5 / 26.6 / 35.9 / 14.4 / 16.8 | 3 min 14 s |
+| 5 (00:06:31), on top | about 4 h 35 min | 358.4 / 357.9 / 357.9 / 358.2 / 285.7 / 241.5 | 26.7 / 26.4 / 24.9 / 28.3 / 13.9 / 13.3 | 3 min 35 s |
+
+- **On top of the other machine the drop came 21 seconds later than in series 4, and no shallower** (about 240 tok/s
+  read, 13–14 decode). Longer rests have given longer fast periods every time, and series 5 rested more than twice as
+  long, so the placement may account for little or none of it. Air around the case does not remove the slow state;
+  heat that builds inside the closed case, at the memory, still fits. No logs ran during series 5.
 
 ### What the logs showed at the drop
 
@@ -2372,3 +2488,62 @@ temperature (`k10temp`), its cores' clocks and the load.
   controller may throttle it; either cuts bandwidth without changing a reported clock, and hits decode, which mostly
   reads memory, hardest, as here. The modules' sensors cannot be read: the `spd5118` driver attaches on none of the
   three SMBus ports, which the firmware blocks. A fan on the modules is the test left to make.
+
+<a id="appendix-q"></a>
+
+## Appendix Q. D1 and E3: Claude Code against the card
+
+**Builds to reproduce:** the engine at `1859c7a0`, MMQ build (`bin/strata-fourgbvram.m4-final`); the server of this
+repository at `d40d693c`, on the ML350 with `--host 0.0.0.0`; Claude Code 2.1.261 on a Windows PC on the same network.
+Model config: Qwen3.6 UD-Q4_K_M, `--dense-type q5_k --max-context 131072 --kv-resident 4096
+--conversation-cache-mib 4096 --conversation-cache-slots 4`, `preserve_thinking` on (the server's default on this card).
+Script: [bench/agentic/claude_tasks.py](../bench/agentic/claude_tasks.py) `--set d1` and `--set e3`, its defaults (15
+turns and 30 minutes a task); Claude Code runs as `claude -p` with `Read`, `Edit`, `Write`, `Glob`, `Grep` and `LS`, no
+shell. 19 December 2026: D1 00:19–01:05, E3 01:12–05:01, three runs each in turn.
+
+**D1:** each task a one-line change to a small Python file, a JSON file or a README in a new directory, checked by
+the script. Each cell is the result, the time and Claude Code's turns.
+
+| Task | Run 1 | Run 2 | Run 3 | Passed | Mean time |
+|---|---|---|---|---:|---:|
+| rename | pass, 104 s, 5 | pass, 127 s, 6 | pass, 125 s, 5 | 3 | 119 s |
+| constant | pass, 79 s, 3 | pass, 89 s, 4 | pass, 84 s, 4 | 3 | 84 s |
+| docstring | pass, 76 s, 3 | pass, 82 s, 3 | pass, 85 s, 3 | 3 | 81 s |
+| default | pass, 97 s, 4 | pass, 86 s, 4 | pass, 101 s, 5 | 3 | 95 s |
+| fstring | pass, 87 s, 4 | pass, 128 s, 4 | pass, 83 s, 4 | 3 | 99 s |
+| json | pass, 89 s, 4 | pass, 90 s, 4 | pass, 90 s, 4 | 3 | 90 s |
+| version | pass, 85 s, 4 | pass, 99 s, 4 | pass, 111 s, 5 | 3 | 98 s |
+| readme | pass, 73 s, 3 | pass, 102 s, 3 | pass, 75 s, 3 | 3 | 83 s |
+| newfile | pass, 60 s, 2 | pass, 91 s, 3 | pass, 71 s, 2 | 3 | 74 s |
+| comment | fail, 88 s, 4 | pass, 92 s, 4 | pass, 105 s, 4 | 2 | 95 s |
+| **Run** | **9/10, 84.0 s, 14.0 min** | **10/10, 98.5 s, 16.4 min** | **10/10, 92.9 s, 15.5 min** | **29/30** | **91.8 s** |
+
+- **Each request is about 17,800 tokens** (Claude Code's reported usage, its input over its turns), its system prompt
+  and tool definitions first. The trial task before the runs read 18,111 of them fresh and took 238 s; after it each
+  task read 3,400–3,800 tokens fresh in all, the rest from the engine's cache.
+- **The failure:** asked to put `# helpers below` on its own line just above `def greet`, the model answered that it
+  had; the check did not find the line there. The task's directory was not kept.
+
+**E3:** each task a function stub that raises `NotImplementedError` and a unit test, with the instruction to implement
+it so the tests pass without changing them; the script then runs the tests. "Timeout" is the 30-minute limit, after
+which the tests still run on what the model has written.
+
+| Task | Run 1 | Run 2 | Run 3 | Passed | Mean time |
+|---|---|---|---|---:|---:|
+| palindrome | pass, 417 s, 16 | pass, 165 s, 7 | pass, 144 s, 7 | 3 | 242 s |
+| roman | pass, 269 s, 13 | pass, 154 s, 7 | pass, 155 s, 7 | 3 | 193 s |
+| intervals | pass, 181 s, 7 | pass, 636 s, 16 | pass, 1,800 s, timeout | 3 | 872 s |
+| wordcount | pass, 1,800 s, timeout | pass, 90 s, 6 | pass, 923 s, 7 | 3 | 937 s |
+| flatten | pass, 272 s, 9 | pass, 735 s, 7 | pass, 88 s, 8 | 3 | 365 s |
+| dedupe | pass, 451 s, 12 | pass, 156 s, 7 | pass, 90 s, 5 | 3 | 232 s |
+| bsearch | pass, 135 s, 6 | pass, 181 s, 8 | pass, 128 s, 10 | 3 | 148 s |
+| csvline | fail, 1,800 s, timeout | fail, 155 s, 9 | fail, 83 s, 7 | 0 | 680 s |
+| transpose | pass, 196 s, 6 | pass, 178 s, 9 | pass, 83 s, 6 | 3 | 152 s |
+| rle | pass, 634 s, 7 | pass, 236 s, 9 | pass, 1,800 s, timeout | 3 | 890 s |
+| **Run** | **9/10, 615 s, 103 min** | **9/10, 269 s, 45 min** | **9/10, 529 s, 88 min** | **27/30** | **471 s** |
+
+- **csvline failed every time with an error, not a wrong answer** (`FAILED (errors=1)`): `split_csv` must split
+  `a,"b,c",d` and `"x ""y""",z` and return `['']` for an empty line. The test is right: a 15-line reference passes it.
+  What the model wrote is not known, as the directories were not kept (`--keep` keeps them).
+- **The time varies most where the model does not stop:** without a shell it cannot run the tests, so it cannot tell
+  that it is done; three of the four timeouts had code that passed.

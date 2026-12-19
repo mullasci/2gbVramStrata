@@ -223,10 +223,10 @@ void Qwen35::load_geometry() {
             }
             need(idx_heads_ > 0 && idx_dim_ > 0 && idx_dim_ >= n_rot_ && idx_top_k_ % idx_ratio_ == 0,
                  "a bad attention.indexer");
-            if (opt_.max_context > qsa_budget() && (kv_ring() > 0 || k8v5() || opt_.kv_format == KvFmt::kQ4_0))
+            // --kv-resident is M5's: the sparse attention gathers its cells from the ring and the host copy
+            if (opt_.max_context > qsa_budget() && (k8v5() || opt_.kv_format == KvFmt::kQ4_0))
                 throw std::runtime_error("Qwen4's sparse attention past " + std::to_string(qsa_budget()) +
-                                         " positions takes fp16 or q8_0 caches in VRAM: not --kv-resident, k8v5 or "
-                                         "q4_0");
+                                         " positions takes fp16 or q8_0 caches: not k8v5 or q4_0");
         }
     }
 
@@ -468,14 +468,38 @@ void Qwen35::alloc_caches() {
                 B.h_vals = (uint16_t*) hmalloc(full * row, "pinned RAM attention vals");
             }
         }
-        if (!B.gdn && idx_heads_ > 0) B.idx_raw = (uint16_t*) kv_alloc((size_t) idx_dim_ * sizeof(uint16_t), 1);
+        if (!B.gdn && idx_heads_ > 0) {
+            if (ring > 0 && !axes_) {
+                // --kv-resident (M5): every position's raw key in pinned RAM, which the card writes and reads over
+                // the bus, and the whole blocks' keys, a block's dim floats (a quarter of a position's raw keys at
+                // ratio 4, half their bytes: 33.5 MB a layer at 131,072 positions).  Those are on the card up to
+                // kQsaCardKb a layer; past it, 335 MB for Qwen4's ten layers at 131,072 positions, the 2 GB card
+                // has no room for them beside its window of cells, and they stay in pinned RAM too, which the
+                // indexer's scores read over the bus (every block's key, once a token).
+                const size_t full = (size_t) opt_.max_context;
+                B.idx_raw = (uint16_t*) hmalloc(full * idx_dim_ * sizeof(uint16_t), "pinned RAM indexer keys");
+                if (full > (size_t) qsa_budget()) {
+                    const size_t kb = (full / idx_ratio_ + 1) * idx_dim_ * sizeof(float);
+                    B.idx_kb = qsa_kb_host(kb) ? (float*) hmalloc(kb, "pinned RAM indexer block keys")
+                                               : (float*) dmalloc(kb, "the indexer's block keys, a layer");
+                }
+                B.idx_nb = 0;
+            } else {
+                B.idx_raw = (uint16_t*) kv_alloc((size_t) idx_dim_ * sizeof(uint16_t), 1);
+            }
+        }
     }
     // Qwen4's sparse attention: every whole block's key, the blocks' positions, and a group of queries' cells and
     // gathered rows
     if (idx_heads_ > 0 && opt_.max_context > qsa_budget() && !ipool_) {
         const size_t blocks = (size_t) opt_.max_context / idx_ratio_ + 1;
-        ipool_ = (float*) dmalloc(blocks * idx_dim_ * sizeof(float), "the indexer's block keys");
-        ikb_ = (float*) dmalloc(blocks * idx_dim_ * sizeof(float), "the indexer's block keys");
+        if (ring > 0 && !axes_) {   // each layer keeps its own (idx_kb): ipool_ takes kQsaPoolBlocks at a time
+            ipool_ = (float*) dmalloc(std::min<size_t>(blocks, kQsaPoolBlocks) * idx_dim_ * sizeof(float),
+                                      "the indexer's block keys");
+        } else {
+            ipool_ = (float*) dmalloc(blocks * idx_dim_ * sizeof(float), "the indexer's block keys");
+            ikb_ = (float*) dmalloc(blocks * idx_dim_ * sizeof(float), "the indexer's block keys");
+        }
         std::vector<int32_t> at(blocks * 3);
         for (size_t b = 0; b < blocks; ++b) at[3 * b] = at[3 * b + 1] = at[3 * b + 2] = (int32_t) (b * idx_ratio_);
         blk_axes_ = (int32_t*) dmalloc(at.size() * sizeof(int32_t), "the indexer's block positions");
@@ -738,8 +762,9 @@ void Qwen35::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
         const size_t w = (size_t) idx_dim_ * sizeof(uint16_t);
         for (const Block& B : blocks_) {
             if (!B.idx_raw || n == 0) continue;
-            ck(cudaMemcpy(dst, (const uint8_t*) B.idx_raw + (size_t) first * w, (size_t) n * w, cudaMemcpyDeviceToHost),
-               "save rows");
+            ck(cudaMemcpy(dst, (const uint8_t*) B.idx_raw + (size_t) first * w, (size_t) n * w,
+                          B.idx_kb ? cudaMemcpyHostToHost : cudaMemcpyDeviceToHost),
+               "save rows");   // on the card, or (--kv-resident) in pinned RAM
             dst += (size_t) n * w;
         }
     }
@@ -910,10 +935,11 @@ void Qwen35::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int
         for (const Block& B : blocks_) {
             if (!B.idx_raw || n == 0) continue;
             ck(cudaMemcpy((uint8_t*) B.idx_raw + (size_t) first * w, src + (size_t) (first - from) * w, (size_t) n * w,
-                          cudaMemcpyHostToDevice),
+                          B.idx_kb ? cudaMemcpyHostToHost : cudaMemcpyHostToDevice),
                "load rows");
             src += (size_t) count * w;
         }
+        qsa_forget(first);
     }
     const int ring = kv_ring();
     if (k8v5()) {
@@ -1324,6 +1350,17 @@ void Qwen35::attn_run(Block& B, int il, int64_t pos, int n, bool whole) {
     head_norm_rope(qg_, 2 * head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, n_rot_, theta_scale_, first, n, rms_eps_,
                    st_, nullptr, axes, sections_, nullptr);
     attn_store(B, pos, n);
+    if (B.idx_raw) {   // Qwen4 (M5): the raw indexer keys into the host copy; past the budget the sparse attention
+        lin(B.idx_k, xn_, ikr_, n);
+        qsa_store(ikr_, B.idx_raw, pos, n, idx_dim_, st_);
+        if (B.idx_kb) B.idx_nb = std::min<int64_t>(B.idx_nb, pos / idx_ratio_);
+        if (pos + n > qsa_budget() && !whole && !qsa_dense()) {
+            qsa_attend(B, pos, n, first, axes);
+            mul_sigmoid(att_, qg_ + head_dim_, head_dim_, n * n_head_, 2 * head_dim_, false, st_);
+            lin(B.wo, att_, ao_, n);
+            return;
+        }
+    }
     attn_stream(B, il, pos, n, whole, q_, att_);
     mul_sigmoid(att_, qg_ + head_dim_, head_dim_, n * n_head_, 2 * head_dim_, false, st_);
     lin(B.wo, att_, ao_, n);
@@ -1541,12 +1578,7 @@ void Qwen35::attn(Block& B, int il, int64_t pos, int n) {
     if (B.idx_raw) {   // Qwen4: every position's raw indexer key; past the budget the sparse attention
         lin(B.idx_k, xn_, ikr_, n);
         qsa_store(ikr_, B.idx_raw, pos, n, idx_dim_, st_);
-        // STRATA_QSA=0: the attention over every cell, as if there were no indexer (a check of what it changes)
-        static const bool dense = [] {
-            const char* v = std::getenv("STRATA_QSA");
-            return v && std::atoi(v) == 0;
-        }();
-        if (pos + n > qsa_budget() && !dense) {
+        if (pos + n > qsa_budget() && !qsa_dense()) {
             qsa_attend(B, pos, n, first, axes);
             mul_sigmoid(att_, qg_ + head_dim_, head_dim_, n * n_head_, 2 * head_dim_, false, st_);
             lin(B.wo, att_, ao_, n);
@@ -1845,12 +1877,29 @@ void Qwen35::qsa_attend(Block& B, int64_t pos, int n, int64_t first, const int32
     head_norm_rope(iq_, idx_dim_, fp(B.idx_qn), iqn_, idx_dim_, idx_heads_, n_rot_, theta_scale_, first, n, rms_eps_,
                    st_, nullptr, axes, sections_);
     const int nb = (int) ((pos + n) / idx_ratio_);
-    qsa_pool(B.idx_raw, ipool_, nb, idx_dim_, idx_ratio_, st_);
-    head_norm_rope(ipool_, idx_dim_, fp(B.idx_kn), ikb_, idx_dim_, 1, n_rot_, theta_scale_, 0, nb, rms_eps_, st_,
-                   nullptr, blk_axes_, sections_);
+    const float* kb = ikb_;
+    if (B.idx_kb) {
+        // --kv-resident (M5): only the blocks not yet current, kQsaPoolBlocks at a time, their raw keys read from
+        // pinned RAM (written by qsa_store() on this stream, or brought back by load_card_rows())
+        for (int64_t b0 = B.idx_nb; b0 < nb; b0 += kQsaPoolBlocks) {
+            const int m = (int) std::min<int64_t>(kQsaPoolBlocks, nb - b0);
+            qsa_pool(B.idx_raw + (size_t) b0 * idx_ratio_ * idx_dim_, ipool_, m, idx_dim_, idx_ratio_, st_);
+            head_norm_rope(ipool_, idx_dim_, fp(B.idx_kn), B.idx_kb + (size_t) b0 * idx_dim_, idx_dim_, 1, n_rot_,
+                           theta_scale_, 0, m, rms_eps_, st_, nullptr, blk_axes_ + 3 * b0, sections_);
+        }
+        B.idx_nb = std::max<int64_t>(B.idx_nb, nb);
+        kb = B.idx_kb;
+    } else {
+        qsa_pool(B.idx_raw, ipool_, nb, idx_dim_, idx_ratio_, st_);
+        head_norm_rope(ipool_, idx_dim_, fp(B.idx_kn), ikb_, idx_dim_, 1, n_rot_, theta_scale_, 0, nb, rms_eps_, st_,
+                       nullptr, blk_axes_, sections_);
+    }
     const float scale = 1.f / std::sqrt((float) head_dim_);
     const size_t width = (size_t) n_kv_ * head_dim_, g = (size_t) kQsaGroup * cells;
     const bool q8 = codes_read();
+    const int ring = kv_ring();
+    if (ring > 0 && (pos + n > (int64_t) ring) && (q8 ? !B.h_k_codes : !B.h_keys))
+        throw std::logic_error("qsa_attend: a streamed cache without its host copy");
     // the gathered rows: q8, K's codes and scales then V's; fp16, K's then V's
     int8_t* kc = (int8_t*) igather_;
     uint16_t* ks = (uint16_t*) (kc + g * width);
@@ -1860,7 +1909,7 @@ void Qwen35::qsa_attend(Block& B, int64_t pos, int n, int64_t first, const int32
     uint16_t* vh = kh + g * width;
     for (int g0 = 0; g0 < n; g0 += kQsaGroup) {
         const int m = std::min(kQsaGroup, n - g0);
-        qsa_score(iqn_ + (size_t) g0 * hd, ikb_, score_, idx_heads_, idx_dim_, m, nb, nb, st_);
+        qsa_score(iqn_ + (size_t) g0 * hd, kb, score_, idx_heads_, idx_dim_, m, nb, nb, st_);
         qsa_select(score_, nb, pos + g0, m, idx_top_k_ / idx_ratio_, idx_ratio_, icells_, cells, icount_, st_);
         // STRATA_DUMP_DIR: the call's last query's cells, DIR/pos<p>-blk<il>-cells.i32 (a check of the indexer)
         if (const char* dir = std::getenv("STRATA_DUMP_DIR"); dir && *dir && g0 + m == n) {
@@ -1888,10 +1937,31 @@ void Qwen35::qsa_attend(Block& B, int64_t pos, int n, int64_t first, const int32
             };
             dump("iscore", score_ + (size_t) (m - 1) * nb, (size_t) nb);
             dump("iq", iqn_ + (size_t) (n - 1) * hd, (size_t) hd);
-            dump("ikb", ikb_, (size_t) nb * idx_dim_);
-            dump("ipool", ipool_, (size_t) nb * idx_dim_);
+            dump("ikb", kb, (size_t) nb * idx_dim_);
+            if (!B.idx_kb) dump("ipool", ipool_, (size_t) nb * idx_dim_);
         }
-        if (q8) {
+        if (ring > 0) {
+            // --kv-resident (M5): the cells of the last `ring` positions from the ring, the earlier ones from the
+            // host copy (every row of this call is in both: attn_store() wrote them on this stream)
+            const int64_t hot_lo = pos + n - ring;
+            if (q8) {
+                const size_t ps = width / 32 * sizeof(uint16_t);
+                qsa_gather_ring(B.k_codes, ring, B.h_k_codes, hot_lo, width, (int) width, icells_, cells, icount_, m,
+                                cells, kc, cells, st_);
+                qsa_gather_ring(B.k_scales, ring, B.h_k_scales, hot_lo, ps, (int) ps, icells_, cells, icount_, m,
+                                cells, ks, cells, st_);
+                qsa_gather_ring(B.v_codes, ring, B.h_v_codes, hot_lo, width, (int) width, icells_, cells, icount_, m,
+                                cells, vc, cells, st_);
+                qsa_gather_ring(B.v_scales, ring, B.h_v_scales, hot_lo, ps, (int) ps, icells_, cells, icount_, m,
+                                cells, vs, cells, st_);
+            } else {
+                const size_t rb = width * sizeof(uint16_t);
+                qsa_gather_ring(B.keys, ring, B.h_keys, hot_lo, rb, (int) rb, icells_, cells, icount_, m, cells, kh,
+                                cells, st_);
+                qsa_gather_ring(B.vals, ring, B.h_vals, hot_lo, rb, (int) rb, icells_, cells, icount_, m, cells, vh,
+                                cells, st_);
+            }
+        } else if (q8) {
             const size_t pc = kv_rs_ ? kv_rs_ : width, ps = pc / 32 * sizeof(uint16_t);
             qsa_gather(B.k_codes, pc, (int) width, icells_, cells, icount_, m, cells, kc, cells, st_);
             qsa_gather(B.k_scales, ps, (int) (width / 32 * sizeof(uint16_t)), icells_, cells, icount_, m, cells, ks,

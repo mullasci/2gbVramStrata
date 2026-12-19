@@ -116,6 +116,11 @@ void qsa_select(const float* score, int score_stride, int64_t pos, int rows, int
 /// For query g < rows: its cells' rows of a cache (bytes each, pitch apart) into dst rows g * dst_rows + j.
 void qsa_gather(const void* src, size_t pitch, int bytes, const int32_t* cells, int cells_stride, const int* count,
                 int rows, int max_cells, void* dst, int dst_rows, void* stream);
+/// qsa_gather() from a streamed cache (--kv-resident): a cell from hot_lo on from the ring's slot cell % ring_rows, an
+/// earlier one from the host copy of the whole context (pinned RAM the card reads over the bus), both pitch apart.
+void qsa_gather_ring(const void* ring, int ring_rows, const void* host, int64_t hot_lo, size_t pitch, int bytes,
+                     const int32_t* cells, int cells_stride, const int* count, int rows, int max_cells, void* dst,
+                     int dst_rows, void* stream);
 /// The gated delta net's output gate: sigmoid(z) (Qwen4) instead of silu(z) (Qwen3.5 and 3.6), for every launch of
 /// gdn_step(), gdn_step_seqs() and gdn_block() after the call.
 void gdn_sigmoid_gate(bool on);
