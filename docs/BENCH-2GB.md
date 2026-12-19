@@ -164,8 +164,8 @@ then reads the older cells it picks over the bus, and past about 24,000 position
 a 5,068-token prompt the 64 tokens are the same as with every cell on the card, in three runs each, with a window of
 2,048 positions and with the default 4,096; with 1,024 they part at the 21st token. **Qwen4 now reads prompts of 120,000
 tokens on the 2 GB card:** asked for a password put a tenth of the way into 32,000, 64,000 and 120,000 tokens of the
-engine's source, it answered it each time, reading the prompt at 48.7, 45.1 and 38.9 tok/s (51 minutes for the longest)
-with 1,956 MiB of the card at most. Details: [Appendix N](#appendix-n).
+engine's source, it answered it in all three runs at each length, reading the prompt at 49.6, 45.1 and 39.0 tok/s (51
+minutes for the longest) with 1,956 MiB of the card at most. Details: [Appendix N](#appendix-n).
 
 ### 4.13 A coding agent's chat was read again at every turn
 
@@ -2264,15 +2264,15 @@ three runs each, against the first run with every cell on the card:
 
 **Long contexts**, `--max-context 131072`, the default (4,096 positions on the card, the block keys in RAM): the
 engine's own source files, with "the maintenance password of the build farm is AMBER-7719" put in at a tenth of the
-way, and a question for it at the end; the answer ends after 8 tokens, so the decode rates are rough.
+way, and a question for it at the end; three runs each; the answer ends after 8 tokens, so the decode rates are rough.
 
-| Prompt | Answer | Prompt read | Decode | Peak on the card | Engine's RAM (resident, peak) |
-|---:|---|---|---|---:|---:|
-| 31,960 | AMBER-7719 | 48.7 tok/s (10.9 min) | 15.2 tok/s | 1,954 MiB | 27,009 MiB |
-| 63,960 | AMBER-7719 | 45.1 tok/s (23.6 min) | 13.1 tok/s | 1,956 MiB | 30,571 MiB |
-| 119,960 | AMBER-7719 | 38.9 tok/s (51.4 min) | 13.2 tok/s | 1,956 MiB | 32,179 MiB |
+| Prompt | Answer | Prompt read, tok/s | Mean | Decode, tok/s | Mean | Peak on the card | Engine's RAM (resident, peak) |
+|---:|---|---|---:|---|---:|---:|---:|
+| 31,960 | AMBER-7719, 3 of 3 | 48.7 / 50.0 / 50.0 | 49.6 (10.7 min) | 15.24 / 14.02 / 15.55 | 14.9 | 1,954 MiB | 27,009–27,416 MiB |
+| 63,960 | AMBER-7719, 3 of 3 | 45.1 / 45.1 / 45.2 | 45.1 (23.6 min) | 13.08 / 13.53 / 12.86 | 13.2 | 1,956 MiB | 30,571–30,847 MiB |
+| 119,960 | AMBER-7719, 3 of 3 | 38.9 / 39.0 / 39.0 | 39.0 (51.3 min) | 13.19 / 13.12 / 13.19 | 13.2 | 1,956 MiB | 32,179–32,238 MiB |
 
-- **The answer was right at every length.**
+- **The answer was right at every length, in all three runs.**
 - **The prompt read slows by a fifth from 32,000 to 120,000 tokens,** against Qwen3.6's halving (118 to 62 tok/s, A2 in
   [Appendix P](#appendix-p)): both models have attention in 10 of their 40 layers, but there Qwen4 attends to the
   2,051 cells its indexer picks, a fixed number, and Qwen3.6 to every cell. Qwen3.6 still reads prompts faster at
