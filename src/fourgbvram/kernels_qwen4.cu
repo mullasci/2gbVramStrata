@@ -144,7 +144,8 @@ __global__ void ple_conv_in_kernel(const float* __restrict__ value, const float*
 template <int H>
 __global__ void ple_conv_kernel(const float* __restrict__ x, const float* __restrict__ value,
                                 const float* __restrict__ g, const float* __restrict__ w, float* __restrict__ hist,
-                                float* __restrict__ r, int n_embd, int hc, int kern, int dil, int rows) {
+                                float* __restrict__ r, int n_embd, int hc, int kern, int dil, int rows,
+                                float* __restrict__ snap, size_t snap_stride, unsigned bits) {
     const int channels = hc * n_embd;
     const int ch = blockIdx.x * blockDim.x + threadIdx.x;
     if (ch >= channels) return;
@@ -160,6 +161,10 @@ __global__ void ple_conv_kernel(const float* __restrict__ x, const float* __rest
         const float conv = y * sigm(y);
         const float gated = value[(size_t) t * n_embd + i] * g[(size_t) t * hc + c];
         r[(size_t) t * channels + ch] += gated + conv;
+        if (snap && (bits >> t & 1u)) {   // the history after token t
+            float* s = snap + (size_t) __popc(bits & ((1u << t) - 1u)) * snap_stride + (size_t) ch * H;
+            for (int j = 0; j < H; ++j) s[j] = in(t + 1 - H + j);
+        }
     }
     float next[H];
 #pragma unroll
@@ -411,13 +416,14 @@ void ple_conv_in(const float* value, const float* g, const float* wc, float* x, 
 }
 
 void ple_conv(const float* x, const float* value, const float* g, const float* w, float* hist, float* r, int n_embd,
-              int hc, int kern, int dil, int rows, void* stream) {
+              int hc, int kern, int dil, int rows, void* stream, float* snap, size_t snap_stride, unsigned bits) {
     if (rows <= 0) return;
     const int hist_rows = (kern - 1) * dil;
     const unsigned blocks = grid((size_t) hc * n_embd, THREADS);
     switch (hist_rows) {
     case 9:
-        ple_conv_kernel<9><<<blocks, THREADS, 0, cs(stream)>>>(x, value, g, w, hist, r, n_embd, hc, kern, dil, rows);
+        ple_conv_kernel<9><<<blocks, THREADS, 0, cs(stream)>>>(x, value, g, w, hist, r, n_embd, hc, kern, dil, rows,
+                                                               snap, snap_stride, bits);
         break;
     default:
         throw std::invalid_argument("ple_conv: a history of " + std::to_string(hist_rows) +

@@ -97,8 +97,11 @@ void ple_conv_in(const float* value, const float* g, const float* wc, float* x, 
                  float eps, void* stream);
 /// r[t, ch] += value[t, ch % n_embd] * g[t, ch / n_embd] + silu(sum_k w[ch * kern + k] * x[t - (kern-1-k)*dil, ch]),
 /// the inputs before the call's from hist ((kern-1)*dil rows a channel, oldest first), which then gets the last ones.
+/// snap: the history after each token whose bit is set in `bits`, the k-th such at snap + k * snap_stride (a window's
+/// states, as the delta net's).
 void ple_conv(const float* x, const float* value, const float* g, const float* w, float* hist, float* r, int n_embd,
-              int hc, int kern, int dil, int rows, void* stream);
+              int hc, int kern, int dil, int rows, void* stream, float* snap = nullptr, size_t snap_stride = 0,
+              unsigned bits = 0);
 // Qwen4's sparse attention (llama.cpp's build_qsa_top_k): an indexer picks the blocks of `ratio` positions a query
 // attends, by a pooled key a block.
 /// rows raw indexer keys (dim floats each) into an fp16 cache of dim values a position, at positions pos...

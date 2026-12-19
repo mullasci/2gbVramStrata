@@ -16,15 +16,17 @@ and test names they use are defined in [Appendix A](#appendix-a).
 
 ## 2. The numbers that matter now
 
-The engine on the GTX 1050 with no flags but the ones shown, the cores at their turbo clocks: commit `0070426d`, and
-`1859c7a0` for Qwen3.6 UD-Q2_K_XL without the draft, both MMQ builds (17 and 18 December 2026; 3 runs each, the mean;
-[Appendix L](#appendix-l), [Appendix M](#appendix-m), [Appendix N](#appendix-n)):
+The engine on the GTX 1050 with no flags but the ones shown, the cores at their turbo clocks: commit `0070426d`,
+`1859c7a0` for Qwen3.6 UD-Q2_K_XL without the draft, and the M6 commit for Qwen4's decode, all MMQ builds (17 to 19
+December 2026; 3 runs each, the mean; [Appendix L](#appendix-l), [Appendix M](#appendix-m), [Appendix N](#appendix-n),
+[Appendix R](#appendix-r)):
 
 | Model file | Decode p1 / p2 / p3, tok/s | Decode without the draft, p2 | plong: prompt read / decode after it | Same answer every run |
 |---|---|---:|---|---|
 | Qwen3.6 UD-Q2_K_XL | 41.9 / 46.6 / 45.1 | 32.2 | 148.7 / 37.0 | yes |
 | **Qwen3.6 UD-Q4_K_M, `--dense-type q5_k`** (the one to use) | **42.5 / 46.4 / 44.0** | 30.5 | 116.7 / 30.5 | yes |
-| Qwen4 UD-IQ2_XS (no draft yet: M6) | 19.0 / 19.0 / 19.0 | 19.0 | 73.7 / 16.0 | not checked |
+| Qwen4 UD-IQ2_XS, with its draft (M6) | 20.3 / 23.1 / 21.6 | 19.0 | 73.7 / 16.0 (M5, without the draft) | yes |
+| Qwen4 UD-Q3_K_XL, `--dense-type q5_k`, with its draft (M6) | 20.3 / 25.7 / 23.5 | 18.6 | not measured | yes |
 | llama.cpp 3cf0325, `-ub 128`, FA on (Qwen3.6 UD-Q2_K_XL) | 15.4 | 15.4 | 79.2 / 15.4 | — |
 
 - **The engine decodes 2.7–3.0× faster than llama.cpp on the same card**, and reads a long prompt 1.5–1.9× faster.
@@ -33,8 +35,8 @@ The engine on the GTX 1050 with no flags but the ones shown, the cores at their 
   and it gives the same likeliest token 94.7% of the time against 88.8%.
 - **The quality gate** (22 prompts, 3 attempts each): every Qwen3.6 file passes 21; the one missed, a plan of three
   tool calls, is a near-tie for UD-Q4_K_M and UD-Q2_K_XL (7 of 12 roundings pass) and a failure for UD-Q3_K_M.
-- **Qwen4 runs on the card** with the same tokens as llama.cpp on p2, at 19 tok/s; its long contexts and its draft
-  are the next milestones (M5, M6).
+- **Qwen4 runs on the card** with the same tokens as llama.cpp on p2, at 19 tok/s without its draft and 20–26 tok/s
+  with it (M6), the draft's tokens the same as without it in every run.
 
 ## 3. How it was measured
 
@@ -241,10 +243,36 @@ three runs failed is a line of comma-separated values with quoted fields: each t
 exception rather than a wrong answer; the directories were not kept, so the code is not known. Details: [Appendix
 Q](#appendix-q).
 
-### 4.16 What is next
+### 4.16 M6: Qwen4's draft
 
-The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"): the rest of the agentic
-tests, then M5 and M6 with the attention caches in RAM.
+Qwen4's MTP block (`blk.40`) is one more of its attention layers, with an indexer and hyper-connections of its own,
+and it reads the model's four streams, not one row: its input projection takes the token's embedding beside each
+stream, and its own streams are read for the output by a head of its own. Nothing ran it before: llama.cpp loads
+Qwen4 without it, and the upstream engine's drafter accepted none of 21 guesses. The engine now runs it (M6, 19
+December), and its guesses are right 50–82% of the time. **The draft's tokens are plain decoding's in every run, on
+all four Qwen4 files, and decode is 7–42% faster** (3 runs each, the mean; the larger files' first run after loading
+was slower, without the draft more than with it, which widens their gain: [Appendix R](#appendix-r)):
+
+| Model file | Without the draft, p1 / p2 / p3 | With it | Guesses right |
+|---|---|---|---|
+| UD-IQ2_XS | 19.0 / 19.0 / 19.0 | 20.3 / 23.1 / 21.6 | 58% / 80% / 70% |
+| UD-Q2_K_XL, `--dense-type q5_k` | 16.4 / 16.8 / 16.6 | 19.9 / 23.9 / 21.6 | 53% / 78% / 59% |
+| UD-Q3_K_XL, `--dense-type q5_k` | 17.2 / 18.6 / 18.2 | 20.3 / 25.7 / 23.5 | 50% / 82% / 68% |
+| UD-Q4_K_M, `--dense-type q5_k` | 17.7 / 20.0 / 19.8 | 19.7 / 23.8 / 23.0 | 55% / 76% / 73% |
+
+The draft needs room the card did not have: its layer (32 MB), and a copy of the delta net's state, 66 MB, which a
+window of two tokens keeps so that a wrong guess can be undone. On a card under 3 GiB, when Qwen4 guesses, the engine
+now keeps 8,192 of the head's rows on the card instead of 65,536, and the guesses are picked from those; the larger
+files fit only with their dense weights requantized to Q5_K (`--dense-type q5_k`), with or without the draft. Each
+token of a prompt goes through the draft's attention too, which reads a prompt 4–6% slower
+(5,068 tokens: 4%; 32k to 120k: 5–6%). On M5's long prompts the draft decodes 23% faster at 32k and 22% at 64k,
+but only 3% at 120k (13.2 → 13.5 tok/s), where reading the caches in system RAM for each extra row costs most of what
+the right guesses save.
+Details: [Appendix R](#appendix-r).
+
+### 4.17 What is next
+
+The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"); M0 to M6 are done.
 
 ## 5. Settings that did not help
 
@@ -258,6 +286,9 @@ tests, then M5 and M6 with the attention caches in RAM.
 | CPU kernels taking four weight rows a call | 0.93–1.01× the one-row kernels | [Appendix I](#appendix-i) |
 | `--dense-type q6_k` with the head split | a third closer to the reference for UD-Q4_K_M, but 13–22% slower: the CPU computes the head's other 117,248 rows | [Appendix M](#appendix-m) |
 | Qwen4 with prompt batches of 384 | the long prompt read 1.4× faster, but the card full and decode 9% slower | [Appendix N](#appendix-n) |
+| Qwen4's draft with 16,384 or 32,768 of the head's rows on the card | faster on short prompts, but out of VRAM on a 5,068-token one | [Appendix R](#appendix-r) |
+| Qwen4's draft with its state's copy in pinned RAM, written over the bus | 9% slower than on the card, and still no room for the head's 65,536 rows | [Appendix R](#appendix-r) |
+| Qwen4's draft with prompt batches of 64 | fits, but M5 measured the long prompt read 1.7× slower | [Appendix R](#appendix-r) |
 
 ## 6. Measuring your own
 
@@ -2547,3 +2578,131 @@ which the tests still run on what the model has written.
   What the model wrote is not known, as the directories were not kept (`--keep` keeps them).
 - **The time varies most where the model does not stop:** without a shell it cannot run the tests, so it cannot tell
   that it is done; three of the four timeouts had code that passed.
+
+<a id="appendix-r"></a>
+
+## Appendix R. M6: Qwen4's draft
+
+**Builds to reproduce:** the engine at the M6 commit (the one after `5010d167`), MMQ build, configured as
+[bench/2gb/m5/build.sh](../bench/2gb/m5/build.sh) does; the scripts in [bench/2gb/m6/](../bench/2gb/m6/):
+`m6r.sh` (the check), `m6opt.sh` (the settings, one run each), `m6long.sh` (the long contexts), `m6all.sh` (them in
+a row) and `m6_record.py` (the runs into `bench.db`, suites `m6-check` and `m6-long`). The models: Unsloth's Qwen4
+UD-IQ2_XS, UD-Q2_K_XL, UD-Q3_K_XL and UD-Q4_K_M, each with the n-gram table's shard of UD-IQ2_XS, which is the same
+file in every size. The prompts p1–p3 and M5's long ones ([Appendix N](#appendix-n)).
+
+### What it took
+
+- **The block loads as the model's 41st layer.** The loader already took a Qwen4 layer's hyper-connections, attention
+  and indexer; the engine had turned the block off for Qwen4. Its own parts beside the layer: `nextn.eh_proj` (the
+  input projection, 2 × 2,048 inputs), `nextn.enorm`, `nextn.hnorm` (2,048 and 4 × 2,048 weights) and
+  `nextn.hc_head_*` (its streams' read for the output, as the model's `output_hc_*`).
+- **The model's output the block reads is its four streams,** kept for every token of a call (8,192 floats a token
+  instead of 2,048), before the output's read of them.
+- **The input:** for each stream, the token's embedding normed with `enorm` beside the stream normed with its slice of
+  `hnorm`, through `eh_proj`: four rows, which are the block's four streams. Then its attention and its experts
+  through its hyper-connections, as a layer of the model, and its streams read by `nextn.hc_head_*` into the output
+  matrix. A prompt's tokens go through the block's whole attention, seven at a time, which also keeps its indexer's
+  keys.
+- **A window that goes wrong puts the state back.** The n-gram layer's convolution now keeps its history after each
+  token of a window, as the delta net's state does.
+- **The guesses are picked from the head's rows on the card.**
+
+### Room on the card (one run each, `m6opt.sh`)
+
+Without the draft the card has 40.6 MiB free after loading UD-IQ2_XS (`STRATA_VRAM_DUMP=1`). The draft adds its layer
+on the card (25.4 MiB), its own parts (6.8 MiB), a 4,096-cell window of its attention cache, and a copy of the delta
+net's state for the window (30 layers of 548,864 floats and the n-gram layer's history: 66 MB). With the defaults of
+M5 the prompt's buffers (62 MiB) did not fit.
+
+| Setting (UD-IQ2_XS) | 5,068-token prompt: read / decode, tok/s | p2: decode, tok/s | Guesses right (p2) |
+|---|---|---|---|
+| without the draft (M5's defaults) | 63.8 / 16.2 | 18.9 | — |
+| without the draft, `--no-graphs` | 63.7 / 17.0 | 18.9 | — |
+| without the draft, 16,384 of the head's rows | 63.6 / 15.6 | 18.8 | — |
+| the draft, 16,384 of the head's rows | out of VRAM | 24.4 | — |
+| the draft, 32,768 rows, `--stage-mib 16` | out of VRAM | 24.2 | 59 of 65 |
+| the draft, 32,768 rows, the state's copy in pinned RAM | 61.0 / 17.3 | 22.2 | 59 of 65 |
+| the draft, 65,536 rows, the state's copy in pinned RAM | out of VRAM at load | — | — |
+| **the draft, 8,192 of the head's rows (the new default)** | **60.9 / 19.4** | **23.0** | 55 of 69 |
+| the draft, `--prompt-batch 64 --stage-mib 16` | — | 22.0 | 28 of 33 (64 tokens) |
+
+- **Recorded launches did not matter:** none fit beside the draft, and without them decode is as fast.
+- **The head's rows on the card cost little:** 16,384 instead of 65,536 made decode without the draft 1–4% slower; the
+  guesses then come from fewer tokens, 80% right on p2 against 91% from 32,768.
+- **The state's copy over the bus costs 9%** (22.2 against 24.2 tok/s) and did not free enough for the whole head.
+- **Prompt batches of 64** fit, but M5 measured them reading a long prompt 1.7× slower (43.8 against 73.7 tok/s).
+- **The indexer's block keys** stay on the card up to 2 MiB a layer now, contexts of about 8,000 positions, instead of
+  6 MiB (M5): eleven layers of 6 MiB are 66 MB the card no longer has, and M5 measured them as fast in RAM.
+
+### The check (3 runs each, `m6r.sh`; decode in tok/s, the mean in bold, the spread; guesses right of those made)
+
+The larger files with `--dense-type q5_k`, without which their dense weights do not fit the card (UD-Q3_K_XL's are
+2,031 MiB, UD-Q4_K_M's 2,062; UD-Q2_K_XL's leave 62 MiB too few for the prompt's buffers), and one untimed run of each
+first. Peak VRAM is the card's whole use, the desktop's none.
+
+| Model file | Prompt | Draft | Decode, tok/s | Mean | Spread | Guesses right | Peak, MiB |
+|---|---|---|---|---:|---:|---|---:|
+| UD-IQ2_XS | p1 | without | 18.89 / 19.03 / 19.03 | **18.98** | 0.7% | — | 1966 |
+| UD-IQ2_XS | p1 | with | 20.32 / 20.35 / 20.36 | **20.34** | 0.2% | 19/33, 19/33, 19/33 | 1992 |
+| UD-IQ2_XS | p1 | with, one norm | 20.98 / 20.91 / 20.90 | **20.93** | 0.4% | 20/32, 20/32, 20/32 | 1992 |
+| UD-IQ2_XS | p2 | without | 19.01 / 19.04 / 18.94 | **19.00** | 0.5% | — | 1966 |
+| UD-IQ2_XS | p2 | with | 23.05 / 23.21 / 23.08 | **23.11** | 0.7% | 55/69, 55/69, 55/69 | 1992 |
+| UD-IQ2_XS | p2 | with, one norm | 23.29 / 23.15 / 23.23 | **23.22** | 0.6% | 55/68, 55/68, 55/68 | 1992 |
+| UD-IQ2_XS | p3 | without | 19.00 / 18.98 / 18.99 | **18.99** | 0.1% | — | 1966 |
+| UD-IQ2_XS | p3 | with | 21.47 / 21.65 / 21.71 | **21.61** | 1.1% | 51/73, 51/73, 51/73 | 1992 |
+| UD-IQ2_XS | p3 | with, one norm | 21.56 / 21.60 / 21.72 | **21.63** | 0.7% | 51/73, 51/73, 51/73 | 1992 |
+| UD-Q2_K_XL | p1 | without | 14.31 / 17.24 / 17.60 | **16.38** | 20.1% | — | 1894 |
+| UD-Q2_K_XL | p1 | with | 19.03 / 20.36 / 20.31 | **19.90** | 6.7% | 18/34, 18/34, 18/34 | 1958 |
+| UD-Q2_K_XL | p2 | without | 15.72 / 17.32 / 17.49 | **16.84** | 10.5% | — | 1894 |
+| UD-Q2_K_XL | p2 | with | 23.79 / 23.85 / 24.04 | **23.89** | 1.0% | 54/70, 54/69, 54/70 | 1958 |
+| UD-Q2_K_XL | p3 | without | 14.89 / 17.35 / 17.48 | **16.57** | 15.6% | — | 1894 |
+| UD-Q2_K_XL | p3 | with | 20.83 / 22.05 / 21.89 | **21.59** | 5.7% | 47/79, 47/79, 47/79 | 1958 |
+| UD-Q3_K_XL | p1 | without | 13.20 / 19.14 / 19.13 | **17.16** | 34.6% | — | 1894 |
+| UD-Q3_K_XL | p1 | with | 18.77 / 21.07 / 21.05 | **20.30** | 11.3% | 21/43, 21/42, 21/42 | 1958 |
+| UD-Q3_K_XL | p2 | without | 17.89 / 19.00 / 19.01 | **18.63** | 6.0% | — | 1894 |
+| UD-Q3_K_XL | p2 | with | 25.55 / 25.78 / 25.62 | **25.65** | 0.9% | 56/68, 56/68, 56/68 | 1958 |
+| UD-Q3_K_XL | p3 | without | 16.76 / 18.88 / 18.94 | **18.19** | 12.0% | — | 1894 |
+| UD-Q3_K_XL | p3 | with | 23.04 / 23.74 / 23.76 | **23.51** | 3.1% | 50/74, 50/74, 50/74 | 1958 |
+| UD-Q4_K_M | p1 | without | 12.82 / 20.08 / 20.13 | **17.68** | 41.4% | — | 1926 |
+| UD-Q4_K_M | p1 | with | 17.33 / 20.63 / 21.04 | **19.67** | 18.9% | 17/31, 20/37, 20/36 | 1968 |
+| UD-Q4_K_M | p2 | without | 19.85 / 20.07 / 20.10 | **20.01** | 1.2% | — | 1926 |
+| UD-Q4_K_M | p2 | with | 23.47 / 23.98 / 24.05 | **23.83** | 2.4% | 54/72, 54/71, 54/71 | 1968 |
+| UD-Q4_K_M | p3 | without | 19.42 / 20.01 / 19.98 | **19.80** | 3.0% | — | 1926 |
+| UD-Q4_K_M | p3 | with | 22.83 / 22.99 / 23.03 | **22.95** | 0.9% | 51/70, 51/70, 51/70 | 1968 |
+
+- **The tokens:** for each file and prompt, the 128 tokens (or the reply, where it ended first) are the same in every
+  run, with the draft and without.
+- **The larger files' first run** after the untimed one is the slow one, most of all on p1, the first prompt: the
+  untimed run read p2. Runs 2 and 3 alone: 17.4 → 20.3, 17.4 → 23.9 and 17.4 → 22.0 tok/s for UD-Q2_K_XL; 19.1 →
+  21.1, 19.0 → 25.7 and 18.9 → 23.8 for UD-Q3_K_XL; 20.1 → 20.8, 20.1 → 24.0 and 20.0 → 23.0 for UD-Q4_K_M: 4–38%
+  faster.
+- **Without the draft the K-quant files decode as fast as UD-IQ2_XS or faster** (19–20 tok/s in runs 2 and 3): the
+  CPU's products for K-quants cost less than for IQ2_XS, which it unpacks.
+- **p1 has the fewest guesses right** (50–58%): likely because it asks for an explanation in prose, whose next word
+  is less certain than in code or a list.
+- **One norm or one a stream:** `hnorm` normed as one row of 8,192 (`STRATA_MTP_HNORM=whole`) gives the same tokens and
+  as many guesses right, and decodes 3% faster on p1 and the same on p2 and p3. The default is one norm a stream, as the
+  model's own hyper-connections norm them.
+
+### Long contexts (`m6long.sh`; 3 runs each)
+
+Each prompt from M5's long-context set is read whole, then 64 tokens are generated with the end of text ignored, so
+that every run decodes the same 64 tokens (`--max-new 64 --eos-ids 248319 --max-context 131072`). UD-IQ2_XS, default
+settings; the mean of 3 runs, with each run's value after it.
+
+| Prompt | Draft | Prompt read, tok/s | Decode, tok/s | Guesses right | Peak VRAM | RSS |
+|---|---|---|---|---|---|---|
+| 31,960 tokens | no | 50.0 (50.0 / 50.0 / 50.0) | 13.79 (13.38 / 14.19 / 13.80) | – | 1,954 MiB | 27,160–27,426 MiB |
+| 31,960 tokens | yes | 47.2 (46.3 / 47.6 / 47.6) | 16.96 (16.58 / 17.15 / 17.14) | 75 of 105 (71%) | 1,992 MiB | 27,809–28,151 MiB |
+| 63,960 tokens | no | 45.2 (45.2 / 45.2 / 45.2) | 12.97 (12.85 / 13.13 / 12.94) | – | 1,956 MiB | 30,642–30,843 MiB |
+| 63,960 tokens | yes | 42.9 (42.8 / 42.9 / 42.9) | 15.77 (15.48 / 16.06 / 15.77) | 72 of 93 (77%) | 1,992 MiB | 31,282–31,565 MiB |
+| 119,960 tokens | no | 39.0 (39.0 / 39.0 / 38.9) | 13.17 (13.14 / 13.21 / 13.15) | – | 1,956 MiB | 32,235–32,236 MiB |
+| 119,960 tokens | yes | 36.7 (36.7 / 36.7 / 36.8) | 13.53 (13.41 / 13.59 / 13.58) | 72 of 96 (75%) | 1,992 MiB | 32,894–32,957 MiB |
+
+- **The answers:** every run, with the draft and without, answers `AMBER-7719`, and the first 12 tokens the log keeps are
+  the same.
+- **Decode:** 23% faster at 32k, 22% at 64k, 3% at 120k. The guesses are as often right at 120k as at 32k, so the
+  smaller gain likely comes from the cost of each verified row: a window of two reads the whole attention cache, which
+  is in system RAM past the last 4,096 positions, twice a step.
+- **Prompt read:** 5–6% slower with the draft, the cost of block 40's attention over every prompt position.
+- **Memory:** the draft adds 36–38 MiB to the card's peak and 650–725 MiB to the resident memory (RSS).

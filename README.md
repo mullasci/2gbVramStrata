@@ -4,10 +4,10 @@
 > tokens/s on the 2 GB card, 2.7–3.0× llama.cpp on the same card, with answers equal to plain greedy decoding and the
 > same in every run; UD-Q4_K_M with `--dense-type q5_k`, the recommended file, as fast. Built with llama.cpp's MMQ
 > kernels it reads a 2,541-token prompt at 149 tokens/s, 1.9× llama.cpp. Qwen4-35B-A3B UD-IQ2_XS runs at 19 tokens/s
-> without its draft. The attention caches live in system RAM, with the last 4,096 positions on the card, so prompts of
-> 120,000 tokens fit: Qwen4 reads one at 39 tokens/s. See [docs/BENCH-2GB.md](docs/BENCH-2GB.md) for the measurements
-> (an HPE ML350 Gen9 with its cores at their turbo clocks) and [docs/PLAN-2GB.md](docs/PLAN-2GB.md) for what is next.
-> Everything below is the upstream README.
+> without its draft and 20–23 with it, the answers the same. The attention caches live in system RAM, with the last
+> 4,096 positions on the card, so prompts of 120,000 tokens fit: Qwen4 reads one at 39 tokens/s. See
+> [docs/BENCH-2GB.md](docs/BENCH-2GB.md) for the measurements (an HPE ML350 Gen9 with its cores at their turbo clocks)
+> and [docs/PLAN-2GB.md](docs/PLAN-2GB.md) for what is next. Everything below is the upstream README.
 
 <div align="center">
   <picture>

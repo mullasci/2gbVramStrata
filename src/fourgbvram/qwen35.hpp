@@ -35,8 +35,9 @@ protected:
     size_t recurrent_floats() const override;
     bool snaps_spread() const override { return true; }
     // English answers write no token past 77,000, Chinese prose one in twenty past 131,072, and guesses from the
-    // first 131,072 still write a Chinese answer faster than from all 248,320
-    int guess_vocab() const override { return 131072; }
+    // first 131,072 still write a Chinese answer faster than from all 248,320; with --head-rows (Qwen4 on a small
+    // card) from the rows the card has
+    int guess_vocab() const override { return head_card_ > 0 ? std::min(131072, head_card_) : 131072; }
     void save_layer(int il, int64_t pos, uint8_t* dst) override;
     void load_extra(const uint8_t* src, int64_t pos) override;
     void alloc_caches() override;
@@ -57,6 +58,12 @@ protected:
     void moe_shared(const Layer& L, int il, int n) override;
     void block_attend(int64_t pos, int n) override;
     void block_rows(int64_t pos, int n) override;
+    // Qwen4's draft block (blk.40) reads the model's hc streams and writes its own (qwen4_draft_in())
+    int draft_width() const override { return qwen4_ ? hc_ * n_embd_ : n_embd_; }
+    void draft_out(int first, int rows, float* h) override;
+    void draft_block_rows(const int32_t* tokens, int64_t pos, const float* h, int n) override;
+    void draft_step(int32_t token, int i) override;
+    void load_drafter() override;
     int head_key(int il, int n) const override;
     bool batch_heads() const override { return true; }
     bool rows_snaps() const override { return true; }
@@ -175,8 +182,9 @@ private:
     /// those alone.  q_ holds the queries; att_ gets the attention.
     void qsa_attend(Block& B, int64_t pos, int n, int64_t first, const int32_t* axes);
     /// --kv-resident: a layer's block keys (idx_kb) of `bytes` in pinned RAM rather than on the card.  On the card up to
-    /// kQsaCardKb a layer (contexts of about 24,000 positions); STRATA_QSA_KB=card or host decides instead.
-    static constexpr size_t kQsaCardKb = size_t(6) << 20;
+    /// kQsaCardKb a layer (contexts of about 8,000 positions: with the draft block (M6) the 2 GB card has no room
+    /// for 11 layers of 6 MiB, and in RAM they read as fast); STRATA_QSA_KB=card or host decides instead.
+    static constexpr size_t kQsaCardKb = size_t(2) << 20;
     static bool qsa_kb_host(size_t bytes) {
         const char* v = std::getenv("STRATA_QSA_KB");
         if (v && std::string(v) == "host") return true;
@@ -204,6 +212,12 @@ private:
     bool qwen4_ = false;          ///< architecture qwen4exp
     int hc_ = 1, hc_lr_ = 0;      ///< Qwen4: residual streams, and the hyper-connections' rank
     Dev hc_head_norm_, hc_head_down_, hc_head_up_;   ///< Qwen4: the output's read of the streams
+    Dev mtp_hc_norm_, mtp_hc_down_, mtp_hc_up_;      ///< Qwen4: the draft block's read of its streams (nextn.hc_head_*)
+    float* dcat_ = nullptr;   ///< Qwen4's draft input: [enorm(embedding) | hnorm(stream)] for each token and stream
+    float* dstr_ = nullptr;   ///< Qwen4's draft block's streams, kDraftChunk tokens
+    static constexpr int kDraftChunk = 7;   ///< a call's tokens the draft block's input takes at a time: 28 rows, under
+                                            ///< kStageRows, so not the prompt's products, whose buffers decode lends
+    float* qwen4_draft_in(const int32_t* tokens, int64_t row, const float* h, int n);
     int ple_layer_ = -1;          ///< Qwen4: the layer with the n-gram embeddings, or -1
     int ple_ngram_ = 0, ple_per_ = 0, ple_kern_ = 0, ple_dim_ = 0, ple_heads_ = 0;
     int32_t ple_eos_ = 0;

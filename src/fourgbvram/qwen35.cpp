@@ -61,7 +61,8 @@ void hc_mix(const float*, const float*, float*, int, int, int, void*) { no_qwen4
 void hc_combine(const float*, const float*, int, float*, int, int, int, void*) { no_qwen4(); }
 void ple_gate(const float*, const float*, const float*, const float*, float*, int, int, int, float, void*) { no_qwen4(); }
 void ple_conv_in(const float*, const float*, const float*, float*, int, int, int, float, void*) { no_qwen4(); }
-void ple_conv(const float*, const float*, const float*, const float*, float*, float*, int, int, int, int, int, void*) {
+void ple_conv(const float*, const float*, const float*, const float*, float*, float*, int, int, int, int, int, void*,
+              float*, size_t, unsigned) {
     no_qwen4();
 }
 void gdn_sigmoid_gate(bool on) {
@@ -155,17 +156,11 @@ void Qwen35::load_geometry() {
     theta_scale_ = std::pow(shape_f("rope.freq_base"), -2.f / (float) n_rot_);
 
     // Qwen4: four residual streams and their hyper-connections, the n-gram layer's hash and table, and the delta
-    // net's output gated by a sigmoid.  Its block that guesses ahead reads the streams through hyper-connections of
-    // its own, which this engine does not run yet: the model goes without it (small_card_settings() counts none).
+    // net's output gated by a sigmoid.  Its block that guesses ahead (blk.40) reads the model's streams and keeps
+    // streams of its own (draft_step()).
     qwen4_ = gg_->get("general.architecture")->s == "qwen4exp";
     gdn_sigmoid_gate(qwen4_);
     if (qwen4_) {
-        if (draft_ || block_) {
-            std::fprintf(stderr, "strata-fourgbvram: Qwen4's block that guesses ahead is not run by this engine yet: "
-                                 "no guesses\n");
-            block_ = nullptr;
-            draft_ = block_layer_ = false;
-        }
         hc_ = shape_i("hyper_connection.count");
         hc_lr_ = shape_i("hyper_connection.low_rank");
         need(hc_ >= 2 && hc_ <= 8 && hc_lr_ > 0, "bad hyper_connection.count or low_rank");
@@ -716,6 +711,10 @@ void Qwen35::assign_scratch() {
         hlo_ = fbuf(n * hc_lr_);
         hda_ = fbuf(n * (hc_lr_ + hc_));
         hdf_ = fbuf(n * (hc_lr_ + hc_));
+        if (draft_) {   // the draft block's input and streams (qwen4_draft_in())
+            dcat_ = fbuf((size_t) kDraftChunk * hc_ * 2 * n_embd_);
+            dstr_ = fbuf((size_t) kDraftChunk * hc_ * n_embd_);
+        }
         if (idx_heads_ > 0) {   // the indexer's (attn())
             iq_ = fbuf(n * idx_heads_ * idx_dim_);
             iqn_ = fbuf(n * idx_heads_ * idx_dim_);
@@ -2086,7 +2085,6 @@ void Qwen35::hc_in(const Dev& norm, const Dev& di, const Dev& up, float* di_out,
 void Qwen35::ple(Block& B, int n) {
     if (!tok_) throw std::logic_error("Qwen4's n-gram layer needs the call's tokens (a guess's row has none)");
     if (rows_of_) throw std::runtime_error("Qwen4 runs one sequence at a time in this engine");
-    if (snap_bits_) throw std::runtime_error("Qwen4's n-gram layer keeps no snapshots of its convolution yet");
     const auto before = [&](int64_t p) -> int32_t {   // the token at position p, or -1 before the sequence's start
         if (p < 0) return -1;
         if (p >= pos_) return tok_[p - pos_];
@@ -2141,7 +2139,9 @@ void Qwen35::ple(Block& B, int n) {
     ple_gate(hg_, r_, fp(B.ple_nk), fp(B.ple_nq), pg_, n_embd_, hc_, n, rms_eps_, st_);
     dbg("ple_gate", il, pg_, hc_);
     ple_conv_in(pval_, pg_, fp(B.ple_nc), hx_, n_embd_, hc_, n, rms_eps_, st_);
-    ple_conv(hx_, pval_, pg_, fp(B.ple_conv), B.ple_hist, r_, n_embd_, hc_, ple_kern_, ple_ngram_, n, st_);
+    // a window's: the history after the tokens snap_tokens() names, as the delta net's state (keep())
+    ple_conv(hx_, pval_, pg_, fp(B.ple_conv), B.ple_hist, r_, n_embd_, hc_, ple_kern_, ple_ngram_, n, st_,
+             snap_bits_ ? snap_at_ + (B.ple_hist - state_) : nullptr, rec_n_, snap_bits_);
     dbg("ple_res", il, r_, hc_ * n_embd_);
 }
 
@@ -2221,5 +2221,107 @@ void Qwen35::moe_shared(const Layer& L, int il, int n) {
 // The draft block is one more attention layer.
 void Qwen35::block_attend(int64_t pos, int n) { attn(blocks_[(size_t) n_layer_], n_layer_, pos, n); }
 void Qwen35::block_rows(int64_t pos, int n) { attn_store(blocks_[(size_t) n_layer_], pos, n); }
+
+// Qwen4's draft block (blk.40) is one of its attention layers, with an indexer and hyper-connections of its own,
+// over hc streams of its own: eh_proj takes each token's normed embedding beside each of the model's streams normed
+// (nextn.enorm, nextn.hnorm), one stream at a time, and the block's streams are read for the output by
+// nextn.hc_head_*.  STRATA_MTP_HNORM=whole norms the hc streams as one row instead of one stream at a time.
+void Qwen35::load_drafter() {
+    if (!qwen4_) return Engine::load_drafter();
+    check_draft_block();
+    const int64_t wide = (int64_t) hc_ * n_embd_;
+    auto part = [&](const char* n, int64_t a, int64_t b, Want w) {
+        return upload(tensor(n_layer_, n), blk(n_layer_, n), a, b, w);
+    };
+    d_proj_ = part("nextn.eh_proj.weight", 2 * n_embd_, n_embd_, kAnyMat);
+    d_enorm_ = part("nextn.enorm.weight", n_embd_, 1, kF32);
+    d_hnorm_ = part("nextn.hnorm.weight", wide, 1, kF32);
+    mtp_hc_norm_ = part("nextn.hc_head_norm.weight", wide, 1, kF32);
+    mtp_hc_down_ = part("nextn.hc_head_down.weight", wide, hc_lr_, kAnyMat);
+    mtp_hc_up_ = part("nextn.hc_head_up.weight", hc_lr_, wide, kAnyMat);
+}
+
+// The model's streams for the draft block: what the output reads (output_rows()), before it reads them.
+void Qwen35::draft_out(int first, int rows, float* h) {
+    if (!qwen4_) return Engine::draft_out(first, rows, h);
+    const size_t w = (size_t) hc_ * n_embd_;
+    ck(cudaMemcpyAsync(h, r_ + (size_t) first * w, (size_t) rows * w * sizeof(float), cudaMemcpyDeviceToDevice,
+                       cs(st_)),
+       "draft rows");
+}
+
+// The draft block's streams for n <= kDraftChunk tokens from position `row`: h is the streams of the token before
+// each (hn_'s rows, or the block's own).
+float* Qwen35::qwen4_draft_in(const int32_t* tokens, int64_t row, const float* h, int n) {
+#if defined(STRATA_GPU_METAL)
+    (void) tokens, (void) row, (void) h, (void) n;
+    throw std::runtime_error("Qwen4 needs the CUDA build of this engine");
+#else
+    static const bool whole = [] {
+        const char* v = std::getenv("STRATA_MTP_HNORM");
+        return v && std::string(v) == "whole";
+    }();
+    const int e = n_embd_, rows = n * hc_;
+    draft_embed(tokens, row, n);   // cur_
+    // eh_proj's input, n * hc rows of 2 * n_embd: the embedding normed, beside a stream normed
+    const size_t half = (size_t) e * sizeof(float), pitch = 2 * half;
+    rms_norm(cur_, fp(d_enorm_), dcat_, e, n, rms_eps_, st_, 2 * e * hc_);
+    for (int c = 1; c < hc_; ++c)
+        ck(cudaMemcpy2DAsync(dcat_ + (size_t) c * 2 * e, pitch * hc_, dcat_, pitch * hc_, half, (size_t) n,
+                             cudaMemcpyDeviceToDevice, cs(st_)),
+           "draft input");
+    if (whole) rms_norm(h, fp(d_hnorm_), hx_, e * hc_, n, rms_eps_, st_);
+    else hc_norm(h, fp(d_hnorm_), hx_, e, hc_, n, rms_eps_, st_);
+    ck(cudaMemcpy2DAsync(dcat_ + e, pitch, hx_, half, half, (size_t) rows, cudaMemcpyDeviceToDevice, cs(st_)),
+       "draft input");
+    lin(d_proj_, dcat_, dstr_, rows);
+    return dstr_;
+#endif
+}
+
+// The draft block's rows of a call's tokens: its whole attention, which keeps the indexer's keys as well.
+void Qwen35::draft_block_rows(const int32_t* tokens, int64_t pos, const float* h, int n) {
+    if (!qwen4_) return Engine::draft_block_rows(tokens, pos, h, n);
+    Block& B = blocks_[(size_t) n_layer_];
+    const size_t w = (size_t) hc_ * n_embd_;
+    const int stride = hc_lr_ + hc_;
+    for (int at = 0; at < n; at += kDraftChunk) {
+        const int m = std::min(kDraftChunk, n - at);
+        float* x = qwen4_draft_in(tokens + at, pos + at, h + (size_t) at * w, m);
+        hc_in(B.hc_attn_norm, B.hc_attn_di, B.hc_attn_up, hda_, stride, x, xn_, m);
+        kernels::native_quantize_q8_1(xn_, xq_, n_embd_ * m, 1, st_);
+        attn(B, n_layer_, pos + at, m);
+    }
+}
+
+// One guess through Qwen4's draft block, as layer_head() and layer_tail() run a layer of the model's, then its
+// streams read for the output.  hn_'s second row keeps the block's streams for the next guess.
+void Qwen35::draft_step(int32_t token, int i) {
+    if (!qwen4_) return Engine::draft_step(token, i);
+    Layer& L = layers_[(size_t) n_layer_];
+    Block& B = blocks_[(size_t) n_layer_];
+    const size_t w = (size_t) hc_ * n_embd_;
+    const int stride = hc_lr_ + hc_;
+    float* own = hn_ + w;
+    float* x = qwen4_draft_in(&token, pos_ + i, i == 0 ? hn_ : own, 1);
+    hc_in(B.hc_attn_norm, B.hc_attn_di, B.hc_attn_up, hda_, stride, x, xn_, 1);
+    kernels::native_quantize_q8_1(xn_, xq_, n_embd_, 1, st_);
+    block_attend(pos_ + i, 1);
+    hc_combine(ao_, hda_ + hc_lr_, stride, x, n_embd_, hc_, 1, st_);
+    hc_in(B.hc_ffn_norm, B.hc_ffn_di, B.hc_ffn_up, hdf_, stride, x, xn_, 1);
+    kernels::native_quantize_q8_1(xn_, xq_, n_embd_, 1, st_);
+    moe_router(L, 1);
+    ck(cudaEventRecord((cudaEvent_t) ev_, cs(st_)), "router");
+    moe_shared(L, n_layer_, 1);
+    tok_ = nullptr;   // a guess's row has no token of the sequence
+    if (moe(L, n_layer_, 1)) moe_add(1);
+    hc_combine(fo_, hdf_ + hc_lr_, stride, x, n_embd_, hc_, 1, st_);
+    copy2(x, own, (int) w, nullptr, nullptr, 0, st_);
+    hc_in(mtp_hc_norm_, mtp_hc_down_, mtp_hc_up_, hda_, hc_lr_, x, xn_, 1);
+    Dev head = output_;   // the matrix's first rows are the common tokens'
+    head.n_out = draft_rows();
+    lin(head, xn_, logits_, 1);
+    finish_logits(logits_, 1);
+}
 
 }  // namespace strata::fourgbvram

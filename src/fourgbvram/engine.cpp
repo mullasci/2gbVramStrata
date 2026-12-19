@@ -859,13 +859,15 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     const MetaValue* blocks = file.get(name + ".block_count");
     const MetaValue* nextn = file.get(name + ".nextn_predict_layers");
     const int at = blocks && nextn ? (int) (blocks->u - nextn->u) : -1;
-    // Qwen4's block guesses through hyper-connections of its own, which the engine does not run yet: no block
-    const bool block = name != "qwen4exp" && (!o.draft_model.empty() ||
+    const bool block = !o.draft_model.empty() ||
                        (at >= 0 && nextn->u == 1 && file.find(blk(at, "nextn.eh_proj.weight")) &&
                         !file.find(blk(at, "nextn.embed_tokens.weight")) &&
-                        !file.find(blk(at, "nextn.shared_head_head.weight"))));
+                        !file.find(blk(at, "nextn.shared_head_head.weight")));
     const bool guesses = block && o.draft && o.window != 1;
     if (left(kGivenWindow)) o.window = guesses ? 2 : 1;
+    // Qwen4's draft block (M6) and the recurrent state's snapshot for its windows (66 MB) need room the head's rows
+    // gave up: 8,192 of them on the card, and the guesses picked from those (docs/BENCH-2GB.md, Appendix R)
+    if (qwen4 && guesses && left(kGivenHeadRows)) o.head_rows = 8192;
     if (left(kGivenGpuExperts)) o.gpu_experts = false;
     const std::string guess = o.window == 1 ? std::string("no guesses")
                               : o.window > 0 ? "windows of " + std::to_string(o.window) : "the model's windows";
@@ -4686,8 +4688,9 @@ void Engine::alloc() {
     const size_t most = std::min<size_t>(kReadBytes / ((size_t) streams() * n_embd_ * sizeof(float)), opt_.max_context);
     read_rows_ = rows_ < kStageRows ? rows_ : std::max(rows_, (int) most / rows_ * rows_);
     rec_n_ = recurrent_floats();
-    state_n_ = rec_n_ + (draft_ ? (size_t) n_embd_ : 0);
-    const size_t state_floats = state_n_ + (draft_ ? (size_t) rows_ * n_embd_ : 0);
+    const size_t dw = (size_t) draft_width();
+    state_n_ = rec_n_ + (draft_ ? dw : 0);
+    const size_t state_floats = state_n_ + (draft_ ? (size_t) rows_ * dw : 0);
     state_ = (float*) dmalloc(state_floats * sizeof(float), "the recurrent state");
     if (draft_) {
         hn_ = state_ + rec_n_;
@@ -4696,8 +4699,14 @@ void Engine::alloc() {
     if (block_guess_) h_block_ = (Likeliest*) hmalloc((size_t) opt_.window * sizeof(Likeliest), "pinned memory");
     // window(): the state after tokens of it, for keep(), and every token's logits
     snap_places_ = snaps_spread() ? std::min(opt_.window - 1, kSnapPlaces) : opt_.window - 1;
-    if (snap_places_ > 0)
-        snap_ = (float*) dmalloc(size_t(snap_places_) * rec_n_ * sizeof(float), "the recurrent state");
+    if (snap_places_ > 0) {
+        // STRATA_SNAP=host: in pinned RAM, which the kernels write over the bus (Qwen4's is 66 MB, a third of what
+        // a 2 GB card has left)
+        const char* where = std::getenv("STRATA_SNAP");
+        const size_t bytes = size_t(snap_places_) * rec_n_ * sizeof(float);
+        snap_ = where && std::string(where) == "host" ? (float*) hmalloc(bytes, "the recurrent state's snapshots")
+                                                      : (float*) dmalloc(bytes, "the recurrent state");
+    }
     // step() with guesses: every sequence's state after its first row
     if (opt_.batch_mtp && opt_.batch > 0 && rec_n_ > 0)
         step_snap_ = (float*) dmalloc(size_t(opt_.batch + 1) * rec_n_ * sizeof(float), "the recurrent state");
@@ -5136,7 +5145,7 @@ std::vector<uint8_t*> Engine::stage_marks(const Mark* marks, int n_marks) {
 // next one with.  It lies behind the layers' state.
 void Engine::save_last(uint8_t* dst) {
     if (!draft_) return;
-    ck(cudaMemcpyAsync(dst + rec_n_ * sizeof(float), hn_, (size_t) n_embd_ * sizeof(float), cudaMemcpyDeviceToHost,
+    ck(cudaMemcpyAsync(dst + rec_n_ * sizeof(float), hn_, (size_t) draft_width() * sizeof(float), cudaMemcpyDeviceToHost,
                        cs(st_)),
        "save state");
 }
@@ -9312,9 +9321,13 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
     if (want_logits || draft_) {
         const bool replay = opt_.graphs && n == 1 && want_logits && !opt_.dump && !prompt_scratch_ &&
                             head_card_ >= n_vocab_;   // head_logits() waits for the card with --head-rows
-        const int m = draft_ ? n : 1;
-        float* h = draft_ ? hn_ + n_embd_ : xn_;
+        // the draft block reads the normed output, or rows of its own (draft_width())
+        const bool own_rows = draft_ && draft_width() != n_embd_;
+        const int m = draft_ && !own_rows ? n : 1;
+        float* h = draft_ && !own_rows ? hn_ + n_embd_ : xn_;
         const auto tail = [&] {
+            if (own_rows) draft_out(0, n, hn_ + draft_width());
+            if (own_rows && !want_logits) return;
             output_rows(n - m, m, h);
             dbg("out_norm", n_layer_, h, n_embd_);
             if (!want_logits) return;
@@ -9766,7 +9779,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
                         if (il < n_layer_) {
                             layer(il, call.m);
                         } else {
-                            output_rows(0, call.m, hn_ + n_embd_);
+                            draft_out(0, call.m, hn_ + draft_width());
                             draft_rows(call.tok, ahead_pos_ == pos_ && call.tok[0] == ahead_tok_ ? 1 : 0, call.m);
                             ++read_draft_calls_;
                         }
@@ -10050,7 +10063,9 @@ void Engine::window(const int32_t* tokens, int t) {
         return;
     }
     picks_ = picks;
-    float* h = draft_ ? hn_ + n_embd_ : xn_;
+    const bool own_rows = draft_ && draft_width() != n_embd_;
+    float* h = draft_ && !own_rows ? hn_ + n_embd_ : xn_;
+    if (own_rows) draft_out(0, t, hn_ + draft_width());
     output_rows(0, t, h);
     head_logits(h, wlogits_, t);
     finish_logits(wlogits_, t);
@@ -10105,7 +10120,7 @@ void Engine::keep(int n) {
         const unsigned left = snap_tokens(win_) & ((1u << n) - 1u);   // the right tokens that left their state
         const int from = (int) std::bit_width(left);                  // the tokens the state at hand is after
         ck(cudaMemcpyAsync(state_, snap_ + size_t(std::popcount(left) - 1) * rec_n_, rec_n_ * sizeof(float),
-                           cudaMemcpyDeviceToDevice, cs(st_)),
+                           cudaMemcpyDefault, cs(st_)),
            "keep");
         if (from < n) {
             pos_ += from;
@@ -10134,6 +10149,18 @@ void Engine::keep(int n) {
 // call after another without waiting for the card in between.
 float* Engine::draft_input(const int32_t* tokens, int64_t row, const float* h, int n) {
     const size_t e = (size_t) n_embd_, rows = (size_t) n;
+    draft_embed(tokens, row, n);
+    rms_norm(cur_, fp(d_enorm_), r_, n_embd_, n, rms_eps_, st_, 2 * n_embd_);
+    rms_norm(h, fp(d_hnorm_), r_ + e, n_embd_, n, rms_eps_, st_, 2 * n_embd_);
+    float* x = r_ + 2 * rows * e;
+    lin(d_proj_, r_, x, n);
+    rms_norm(x, fp(layers_[(size_t) n_layer_].attn_norm), xn_, n_embd_, n, rms_eps_, st_);
+    kernels::native_quantize_q8_1(xn_, xq_, n_embd_ * n, 1, st_);
+    return x;
+}
+
+void Engine::draft_embed(const int32_t* tokens, int64_t row, int n) {
+    const size_t e = (size_t) n_embd_, rows = (size_t) n;
     // read()'s draft turn calls this for one call after another without waiting for the card: the copy of the call
     // before may still be reading h_r_, so the host waits for it before writing the next call's rows
     if (!ev_hr_) {
@@ -10157,25 +10184,15 @@ float* Engine::draft_input(const int32_t* tokens, int64_t row, const float* h, i
     if (n < kStageRows) copy2(h_r_, cur_, n * n_embd_, nullptr, nullptr, 0, st_);
     else ck(cudaMemcpyAsync(cur_, h_r_, rows * e * sizeof(float), cudaMemcpyHostToDevice, cs(st_)), "embed");
     ck(cudaEventRecord((cudaEvent_t) ev_hr_, cs(st_)), "embed");
-    rms_norm(cur_, fp(d_enorm_), r_, n_embd_, n, rms_eps_, st_, 2 * n_embd_);
-    rms_norm(h, fp(d_hnorm_), r_ + e, n_embd_, n, rms_eps_, st_, 2 * n_embd_);
-    float* x = r_ + 2 * rows * e;
-    lin(d_proj_, r_, x, n);
-    rms_norm(x, fp(layers_[(size_t) n_layer_].attn_norm), xn_, n_embd_, n, rms_eps_, st_);
-    kernels::native_quantize_q8_1(xn_, xq_, n_embd_ * n, 1, st_);
-    return x;
 }
 
 // The rows the draft block's attention keeps for tokens [first, n) of a call that has run: token i is at pos() + i,
 // and hn_'s row i is the model's output for the token before it.  A row is all a later guess reads of a token, so
 // the rest of the block is not computed for it.  Then the call's last output is the one the next token pairs with.
 void Engine::draft_rows(const int32_t* tokens, int first, int n) {
-    const size_t e = (size_t) n_embd_;
-    if (block_layer_ && first < n) {
-        draft_input(tokens + first, pos_ + first, hn_ + (size_t) first * e, n - first);
-        block_rows(pos_ + first, n - first);
-    }
-    copy2(hn_ + (size_t) n * e, hn_, n_embd_, nullptr, nullptr, 0, st_);
+    const size_t e = (size_t) draft_width();
+    if (block_layer_ && first < n) draft_block_rows(tokens + first, pos_ + first, hn_ + (size_t) first * e, n - first);
+    copy2(hn_ + (size_t) n * e, hn_, (int) e, nullptr, nullptr, 0, st_);
     ahead_pos_ = -1;
 }
 

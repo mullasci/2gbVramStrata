@@ -679,6 +679,16 @@ protected:
     /// its output, and the tokens leave their rows in its caches.  block_rows() only leaves the rows.
     virtual void block_attend(int64_t pos, int n) { (void) pos, (void) n; }
     virtual void block_rows(int64_t pos, int n) { (void) pos, (void) n; }
+    /// The floats of a token's row the draft block reads of the model's output (hn_'s rows): the normed output,
+    /// n_embd_ of them, or what the architecture keeps instead (Qwen4: its hc streams before the output's read).
+    virtual int draft_width() const { return n_embd_; }
+    /// The rows hn_ keeps for `rows` tokens from row `first` of the call, when draft_width() is not n_embd_.
+    virtual void draft_out(int first, int rows, float* h) { output_rows(first, rows, h); }
+    /// The draft block's rows for n tokens at `pos`, h the model's output for the token before each (hn_'s rows).
+    virtual void draft_block_rows(const int32_t* tokens, int64_t pos, const float* h, int n) {
+        draft_input(tokens, pos, h, n);
+        block_rows(pos, n);
+    }
     /// Which recording of a layer's head fits n tokens from pos().  Launches that are sized by the rows they read
     /// are recorded once for each size (room()), and the architecture numbers the sizes from 0.
     virtual int head_key(int il, int n) const { (void) il, (void) n; return 0; }
@@ -786,6 +796,8 @@ protected:
     void alloc();
     void shared_scratch();
     float* draft_input(const int32_t* tokens, int64_t row, const float* h, int n);
+    /// The tokens' embeddings into cur_ (draft_input()'s first part).
+    void draft_embed(const int32_t* tokens, int64_t row, int n);
     void draft_rows(const int32_t* tokens, int first, int n);
     /// A window's guesses after `token` into h_block_ (block_n_ of them): the model's own layers over a block of
     /// block_mask() rows, or the family's drafter (own_blocks()).
