@@ -100,6 +100,10 @@ class ChatTemplate:
                     j += 1
                 i = j
             messages = enriched
+        # Qwen4's own template (Unsloth's GGUF) knows the efforts xhigh, high, low and off, and raises on "medium",
+        # which a thinking budget of 2K-8K tokens gives (budget_effort()): the next level up there.
+        if kwargs.get("reasoning_effort") == "medium" and "'medium'" not in self.source and "'high'" in self.source:
+            kwargs = {**kwargs, "reasoning_effort": "high"}
         return self.template.render(messages=messages, tools=tools, add_generation_prompt=add_generation_prompt,
                                     **kwargs)
 

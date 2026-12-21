@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -730,7 +731,15 @@ void Qwen35::assign_scratch() {
 }
 
 // A recurrent layer's convolution and delta-rule state lie one behind the other in state_ (alloc_caches()).
-void Qwen35::save_layer(int il, int64_t, uint8_t* dst) {
+void Qwen35::save_layer(int il, int64_t pos, uint8_t* dst) {
+    if (il == ple_layer_ && extra_bytes() > 0) {   // the n-gram layer's last tokens (extra_bytes())
+        int32_t* t = (int32_t*) (dst + state_n_ * sizeof(float));
+        for (int k = 0; k < kPleKeep; ++k) {
+            const int64_t p = pos - kPleKeep + k;
+            const int slot = (int) (((p % kPleRing) + kPleRing) % kPleRing);
+            t[k] = p < 0 ? -1 : ple_tok_at_[slot] == p ? ple_tok_[slot] : INT32_MIN;
+        }
+    }
     const Block& B = blocks_[(size_t) il];
     if (!B.past) return;
     const size_t n = size_t(3) * conv_dim_ + size_t(v_heads_) * s_dim_ * s_dim_ + (B.ple_hist ? ple_hist_floats() : 0);
@@ -919,8 +928,24 @@ void Qwen35::sync_hot_ring(int64_t pos) {
     }
 }
 
-// The engine's state for a position is brought back: the ring follows it.
-void Qwen35::load_extra(const uint8_t*, int64_t pos) { sync_hot_ring(pos); }
+// Qwen4: the n-gram layer's tokens before a state's position, which its ring may no longer have when the sequence
+// comes back there (a prompt that reuses another's start after a long answer, a parked conversation).
+size_t Qwen35::extra_bytes() const {
+    return ple_layer_ >= 0 && runs(ple_layer_) ? (size_t) kPleKeep * sizeof(int32_t) : 0;
+}
+
+// The engine's state for a position is brought back: the ring follows it, and so do the n-gram layer's tokens.
+void Qwen35::load_extra(const uint8_t* src, int64_t pos) {
+    sync_hot_ring(pos);
+    if (extra_bytes() == 0) return;
+    const int32_t* t = (const int32_t*) src;
+    for (int k = 0; k < kPleKeep; ++k) {
+        const int64_t p = pos - kPleKeep + k;
+        if (p < 0 || t[k] == INT32_MIN) continue;
+        ple_tok_[(size_t) (p % kPleRing)] = t[k];
+        ple_tok_at_[(size_t) (p % kPleRing)] = p;
+    }
+}
 
 void Qwen35::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)

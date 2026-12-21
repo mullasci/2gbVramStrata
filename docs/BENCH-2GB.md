@@ -309,7 +309,41 @@ each, the mean; [Appendix S](#appendix-s)):
 
 Details: [Appendix S](#appendix-s).
 
-### 4.18 What is next
+### 4.18 Sampling, and Qwen4 behind the server
+
+The worker samples (temperature 1.0, top-k 20, top-p 0.95), and every number before this one is greedy. C1–C3 measure
+the draft when sampling: Qwen3.6 UD-Q4_K_M on 18 December (not written up then) and Qwen4 UD-IQ2_XS on 21 December,
+both through the repository's server ([Appendix T](#appendix-t)).
+
+| Model | Decode, greedy, p1 / p2 / p3 (tok/s) | Decode, sampled | Guesses right, greedy → sampled |
+|---|---|---|---|
+| Qwen3.6 UD-Q4_K_M, `--dense-type q5_k` | 45.0 / 47.5 / 42.6 | 45.4 / 47.3 / 41.9 | 87% / 98% / 79% → 87% / 97% / 76% |
+| Qwen4 UD-IQ2_XS | 22.0 / 24.6 / 22.8 | 22.5 / 24.8 / 21.6 | 70% / 91% / 79% → 75% / 94% / 72% |
+
+- **Sampling costs the draft almost nothing:** its guesses are right as often as when greedy, and decode is as fast.
+- **The draft does not change what is sampled** (C2): with the same seeds, 300 answers with it and 300 without came out
+  the same for Qwen3.6 on both prompts, and for Qwen4 but about 5 of 300 whole answers on the open one (a story's first
+  sentence: 88 different answers, chi-squared p = 1.0).
+- **Long answers with a thinking budget** (C3, up to 8,192 tokens): Qwen3.6 decodes at 39 tok/s at first and 24–25 by
+  4,000 tokens, as its dense attention reads a longer context; Qwen4 at 20 and then 17–19 to 8,192 tokens, as its
+  indexer reads the same number of cells whatever the context. Qwen4 thinks longer: 7,739–8,192 tokens against
+  Qwen3.6's 4,043–4,732.
+
+Qwen4 had not been through the server before, and it took three fixes:
+- **Its own template:** the server reads a model's chat template from its tokenizer folder, and Qwen4's differs from
+  Qwen3.6's (an effort line in the system turn, tool results in a role of their own); the folder is now written from
+  the model file, as upstream's setup does.
+- **A thinking budget of 2,000–8,000 tokens** asked the template for the effort "medium", which Qwen4's does not know
+  (it raised an error); the server now asks for "high" from a template without "medium".
+- **Two engine faults only a server shows:** a prompt of 436 tokens after a short chat failed with "out of memory", as
+  the first decode's recorded launch, which does not fit beside the draft, left the card without room for the prompt
+  products: with the draft Qwen4 now has no recorded launches, which M6 measured as fast. And a prompt that reused
+  another's start after an answer longer than 64 tokens failed, as the n-gram layer's tokens before that point were
+  gone: they are now saved with each checkpoint.
+
+Details: [Appendix T](#appendix-t).
+
+### 4.19 What is next
 
 The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"); M0 to M7 are done.
 
@@ -2873,3 +2907,88 @@ Each prompt is read whole, then 256 tokens are generated with the end of text ig
 - **The ring changes nothing at 32k and 64k,** where the first ids already hold the answer's tokens, and is 1% slower
   at 120k with as many guesses right. Where that 1% goes was not measured.
 - **Memory:** the ring adds no VRAM and up to 10 MiB of RSS.
+
+
+<a id="appendix-t"></a>
+
+## Appendix T. C1–C3: the draft when sampling
+
+**Builds to reproduce:** Qwen3.6: the engine at `1859c7a0`, MMQ build (`bin/strata-fourgbvram.m4-final`), on 18
+December. Qwen4: the commit after M7 (`d9c7de0c`) with its three fixes, MMQ build as
+[bench/2gb/m7/build.sh](../bench/2gb/m7/build.sh) configures it (`~/2gbvram/ag/` on the ML350). The server of this
+repository; the script [bench/agentic/agentic.py](../bench/agentic/agentic.py) `c1 c2 c3`, thinking off but in C3.
+Qwen3.6 UD-Q4_K_M with `--dense-type q5_k` and its tokenizer folder; Qwen4 UD-IQ2_XS with the folder
+`tools/strata_tokenizer.py --gguf` writes from its file. Results: `agentic/agentic.jsonl` (Qwen3.6), `ag/c.jsonl`
+and `ag/c3fix.jsonl` (Qwen4); in `bench.db`, suites `c-qwen36` and `c-qwen4`.
+
+### C1: decode and the guesses right (3 runs each; 256 tokens at most; the mean, each run after it)
+
+Sampled: temperature 1.0, top-k 20, top-p 0.95, the seed the run's number. The guesses right are the three runs'
+together.
+
+| Model | Mode | Prompt | Decode, tok/s | Guesses right |
+|---|---|---|---|---|
+| Qwen3.6 | greedy | p1 | 45.0 (44.0 / 47.1 / 43.8) | 132 of 151 (87%) |
+| Qwen3.6 | greedy | p2 | 47.5 (47.3 / 47.9 / 47.4) | 319 of 326 (98%) |
+| Qwen3.6 | greedy | p3 | 42.6 (42.8 / 41.3 / 43.8) | 336 of 424 (79%) |
+| Qwen3.6 | sampled | p1 | 45.4 (45.5 / 45.2 / 45.6) | 146 of 168 (87%) |
+| Qwen3.6 | sampled | p2 | 47.3 (47.9 / 46.3 / 47.8) | 336 of 345 (97%) |
+| Qwen3.6 | sampled | p3 | 41.9 (44.3 / 41.0 / 40.4) | 328 of 431 (76%) |
+| Qwen4 | greedy | p1 | 22.0 (20.6 / 22.9 / 22.5) | 130 of 186 (70%) |
+| Qwen4 | greedy | p2 | 24.6 (24.1 / 24.8 / 24.8) | 364 of 399 (91%) |
+| Qwen4 | greedy | p3 | 22.8 (21.7 / 23.4 / 23.2) | 329 of 418 (79%) |
+| Qwen4 | sampled | p1 | 22.5 (21.8 / 22.9 / 22.7) | 149 of 200 (75%) |
+| Qwen4 | sampled | p2 | 24.8 (24.9 / 25.0 / 24.4) | 368 of 392 (94%) |
+| Qwen4 | sampled | p3 | 21.6 (21.5 / 21.5 / 21.9) | 314 of 436 (72%) |
+
+- **The greedy answers are the same in every run.** Qwen4's first run guessed right less often (p1: 60% against
+  74–77%): the head ring keeps the context's tokens from one request to the next, and the first request found it
+  empty.
+
+### C2: the sampled answers with the draft and without (300 each way; 4 tokens; seeds 1 to 300)
+
+| Model | Prompt | Answers | Different answers | Total variation distance | Chi-squared, p |
+|---|---|---|---|---:|---|
+| Qwen3.6 | a fruit | first word / whole | 1 / 1 ("apple", 300) | 0 | — |
+| Qwen3.6 | a story's first sentence | first word / whole | 1 / 39 | 0 / 0 | 1.0 |
+| Qwen4 | a fruit | first word / whole | 2 / 2 (apple 228, mango 72, both ways) | 0 | 1.0 |
+| Qwen4 | a story's first sentence | first word / whole | 3 / 88 | 0 / 0.017 | 1.0 |
+
+- **The same seed gives the same answer with the draft and without,** but for about 5 of Qwen4's 300 story openings
+  (a total variation distance of 0.017 on 300). That is a stronger result than the test asks for, which is only the
+  same distribution. Why those few differ was not looked into; near-ties rounded otherwise by a window's read are
+  the likely cause.
+- **The fruit prompt alone did not test anything for Qwen3.6,** which names an apple every time; the story's opening
+  was added on 21 December.
+
+### C3: long answers with a thinking budget of 6,000 tokens (3 runs; 8,192 tokens at most)
+
+| Model | Run | Tokens | Decode, tok/s | Decode by 512 tokens, tok/s |
+|---|---|---:|---:|---|
+| Qwen3.6 | 1 | 4,043 | 31.5 | 38.9, 38.6, 35.0, 29.9, 28.0, 27.0, 25.7 |
+| Qwen3.6 | 2 | 4,732 | 29.8 | 38.9, 35.6, 34.1, 32.9, 28.9, 27.0, 25.3, 23.5 |
+| Qwen3.6 | 3 | 4,303 | 30.6 | 39.3, 35.3, 34.0, 32.5, 28.2, 27.7, 25.4, 24.6 |
+| Qwen4 | 1 | 8,192 | 18.1 | 20.2, 19.0, 18.1, 17.3, 18.0, 17.4, 17.5, 17.8, 17.6, 18.2, 17.9, 17.7, 17.0, 18.0, 17.1 |
+| Qwen4 | 2 | 8,192 | 18.2 | 20.3, 18.9, 18.1, 17.6, 18.6, 18.1, 18.4, 18.2, 17.4, 17.5, 17.8, 17.6, 17.6, 17.0, 17.7 |
+| Qwen4 | 3 | 7,739 | 18.3 | 20.4, 19.0, 18.1, 17.3, 17.7, 18.6, 18.5, 18.2, 18.2, 19.0, 18.3, 17.1, 17.2, 17.0 |
+
+- **Qwen4's second run reached the budget:** the server ended its thinking at 6,001 tokens and asked for the answer,
+  reading 18 new tokens after 6,065 it reused.
+- **The first try of Qwen4's C3 lost its second run** to the n-gram fault (below): the same prompt again, after 8,192
+  tokens. Runs 1 and 3 of it (18.2 and 18.7 tok/s) were as fast as the runs above.
+
+### What Qwen4 needed through the server
+
+- **Its tokenizer folder,** with its own chat template, from its file: `tools/strata_tokenizer.py --gguf <file> --out
+  <dir>`, as upstream's `setup.py` does.
+- **The effort "high" for a thinking budget of 2,000–8,000 tokens** (`serve/frontend.py`): Qwen4's template knows
+  xhigh, high, low and off.
+- **No recorded launches beside the draft** (`small_card_settings()`): after a short chat, a 436-token prompt failed
+  ("mmq quantize: out of memory") whenever the first decode's recording had failed for VRAM; with `--no-graphs` it
+  did not, in either order.
+- **The n-gram layer's last 7 tokens saved with each checkpoint** (`Qwen35::extra_bytes()`, `load_extra()`), and its
+  ring of tokens 4,096 long instead of 64: a prompt that went on from a checkpoint after a longer answer found the
+  tokens before it overwritten ("Qwen4's n-gram layer has not seen the token at position 62"). Checked: the same
+  prompt three times with a 300-token answer, another chat before the third, gives the same answer each time, with
+  the conversation cache and without; and the build gives p1–p3's and c1's answers token for token as M7's plain
+  greedy decoding did.

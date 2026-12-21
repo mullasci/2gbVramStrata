@@ -39,6 +39,7 @@ protected:
     // card) from the rows the card has
     int guess_vocab() const override { return head_card_ > 0 ? std::min(131072, head_card_) : 131072; }
     void save_layer(int il, int64_t pos, uint8_t* dst) override;
+    size_t extra_bytes() const override;
     void load_extra(const uint8_t* src, int64_t pos) override;
     void alloc_caches() override;
     void assign_scratch() override;
@@ -227,7 +228,11 @@ private:
     size_t ple_row_ = 0;
     uint32_t ple_type_ = 0;
     /// The tokens the n-gram layer took, by position modulo kPleRing: a call's predecessors are the last ones.
-    static constexpr int kPleRing = 64;
+    /// More than a call's tokens, so that a checkpoint inside a long read still finds the ones before it.
+    static constexpr int kPleRing = 4096;
+    /// The tokens before a state's position that the n-gram layer needs to go on from it, kept with the state
+    /// (extra_bytes()): an n-gram is at most 8 tokens (ple()'s ctx).
+    static constexpr int kPleKeep = 7;
     int32_t ple_tok_[kPleRing] = {};
     int64_t ple_tok_at_[kPleRing] = {};
     // Qwen4 scratch: the streams normed, the gates, the low-rank activations, the attention's and the FFN's

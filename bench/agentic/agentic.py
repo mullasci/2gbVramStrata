@@ -489,22 +489,35 @@ def chi2_sf(x: float, k: int) -> float:
     return min(1.0, math.exp(-s + a_ * math.log(s) - math.lgamma(a_)) * h)
 
 
+C2_PROMPTS = {  # "fruit": nearly one answer (Qwen3.6 gave "apple" 300 times of 300); "story": many first words
+    "fruit": "Name one fruit. Answer with the word only.",
+    "story": "Write the opening sentence of a short story. Answer with the sentence only.",
+}
+
+
 def t_c2(a, out, logs):
-    """Sampling with and without the draft: --samples answers of a few tokens each way, seeds 1..N; the first
-    token's and the first three tokens' distributions compared (chi-squared on the shared categories, and the
-    total variation distance)."""
-    q = "Name one fruit. Answer with the word only."
-    got = {}
+    """Sampling with and without the draft: --samples answers of a few tokens each way and prompt (--c2-prompts),
+    seeds 1..N; the first word's and the whole answer's distributions compared (chi-squared on the shared
+    categories, and the total variation distance)."""
+    names = [p for p in a.c2_prompts.split(",") if p]
+    got = {p: {} for p in names}
     for mode, extra in (("draft", []), ("no draft", ["--no-draft"])):
         srv = Server(a, f"c2-{mode.replace(' ', '')}", base_args(a) + extra, logs)
         try:
-            ans = []
-            for seed in range(1, a.samples + 1):
-                r = srv.ask([{"role": "user", "content": q}], max_tokens=4, sampling=dict(SAMPLED, seed=seed))
-                ans.append(r["text"].strip())
-            got[mode] = ans
+            for p in names:
+                ans = []
+                for seed in range(1, a.samples + 1):
+                    r = srv.ask([{"role": "user", "content": C2_PROMPTS[p]}], max_tokens=4,
+                                sampling=dict(SAMPLED, seed=seed))
+                    ans.append(r["text"].strip())
+                got[p][mode] = ans
         finally:
             srv.stop()
+    for p in names:
+        c2_compare(out, a, p, got[p])
+
+
+def c2_compare(out, a, prompt, got):
     for depth, key in ((1, lambda t: t.split()[0].lower() if t.split() else ""), (3, lambda t: t.lower())):
         ca, cb = {}, {}
         for t in got["draft"]:
@@ -526,7 +539,8 @@ def t_c2(a, out, logs):
             ex, ey = tot * na / (na + nb), tot * nb / (na + nb)
             x2 += (x - ex) ** 2 / ex + (y - ey) ** 2 / ey
         dof = max(1, len(rows) - 1)
-        out("c2", depth="first word" if depth == 1 else "whole answer", samples=a.samples, categories=len(cats),
+        out("c2", prompt=prompt, depth="first word" if depth == 1 else "whole answer", samples=a.samples,
+            categories=len(cats),
             tv_distance=round(tv, 3), chi2=round(x2, 2), dof=dof, p_value=round(chi2_sf(x2, dof), 4),
             draft_top=sorted(ca.items(), key=lambda kv: -kv[1])[:5],
             nodraft_top=sorted(cb.items(), key=lambda kv: -kv[1])[:5])
@@ -609,6 +623,7 @@ def main(argv=None):
     ap.add_argument("--conversation-cache-slots", type=int, default=4, help="how many chats it parks")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--samples", type=int, default=300, help="c2's answers each way")
+    ap.add_argument("--c2-prompts", default="fruit,story", help="c2's prompts, of " + ",".join(C2_PROMPTS))
     ap.add_argument("--hours", type=float, default=3.0, help="f1's length")
     ap.add_argument("--out", required=True, help="JSON lines, appended")
     ap.add_argument("--logs", default=None, help="the servers' logs and configs (default: beside --out)")

@@ -868,6 +868,10 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     // Qwen4's draft block (M6) and the recurrent state's snapshot for its windows (66 MB) need room the head's rows
     // gave up: 8,192 of them on the card, and the guesses picked from those (docs/BENCH-2GB.md, Appendix R)
     if (qwen4 && guesses && left(kGivenHeadRows)) o.head_rows = 8192;
+    // No recorded launches beside it either: none fit (Appendix R measured decode as fast without them), and a
+    // recording that failed for VRAM at the first decode left the card unable to launch the prompt products of a
+    // later request ("mmq quantize: out of memory" for a 436-token prompt after a short chat, through the server).
+    if (qwen4 && guesses) o.graphs = false;
     if (left(kGivenGpuExperts)) o.gpu_experts = false;
     const std::string guess = o.window == 1 ? std::string("no guesses")
                               : o.window > 0 ? "windows of " + std::to_string(o.window) : "the model's windows";
