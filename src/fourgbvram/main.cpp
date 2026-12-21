@@ -2361,6 +2361,9 @@ void usage() {
                  "                         (default: every row on the card; on a card under 3 GiB, Qwen4's\n"
                  "                         first 65,536, or 8,192 when it guesses ahead, and the guesses from\n"
                  "                         those)\n"
+                 "  --head-ring N          with --head-rows and guesses: the last N of the card's head rows hold\n"
+                 "                         tokens the context has had, the oldest replaced first, for the guesses\n"
+                 "                         to pick (default 2,048; 0: the matrix's first rows only)\n"
                  "  --loop-bf16            Inkling 2: its loop controllers' matrices in BF16, not F32;\n"
                  "                         --no-loop-bf16 says the default (F32; the last one counts)\n"
                  "  --prompt-int8          Inkling 2 on an RTX 20 (Turing): its prompt products on the int8 tensor\n"
@@ -2429,7 +2432,7 @@ int main(int argc, char** argv) {
                 "--conversation-cache-slots", "--cpu-share", "--dense-type", "--draft-model", "--draft-vocab",
                 "--dump-layers",
                 "--eos-ids", "--expert-gpu", "--expert-gpu-reserve-mib", "--expert-profile", "--expert-swaps",
-                "--follow", "--gap-warn-ms", "--gap-warnings", "--head-rows", "--help", "--image-pad", "--images", "--kv",
+                "--follow", "--gap-warn-ms", "--gap-warnings", "--head-ring", "--head-rows", "--help", "--image-pad", "--images", "--kv",
                 "--kv-policy", "--kv-resident", "--kv-vram-min-experts-mib", "--kv-whole", "--layer-split",
                 "--list-flags", "--lock-experts", "--lookup", "--loop-bf16", "--max-context", "--max-new",
                 "--min-p", "--metal-memory", "--metal-optimize", "--model", "--no-draft", "--no-gpu-experts",
@@ -2626,6 +2629,8 @@ int main(int argc, char** argv) {
             for (char& c : t) c = (char) std::tolower((unsigned char) c);
             o.dense_type = (t == "off" || t == "none") ? std::string() : t;
         }
+        else if (a == "--head-ring")
+            o.head_ring = std::atoi(val());
         else if (a == "--head-rows") {
             o.head_rows = std::atoi(val());
             o.given |= strata::fourgbvram::kGivenHeadRows;

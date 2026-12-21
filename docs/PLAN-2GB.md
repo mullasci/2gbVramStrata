@@ -294,6 +294,9 @@ greedy decoding (`docs/BENCH-2GB.md`, Appendix L).
 4. **M5, with the attention caches in system RAM.** Done for UD-IQ2_XS on 19 December; the other Qwen4 sizes were
    measured in M6, with `--dense-type q5_k`.
 5. **M6.** Done on 19 December (`docs/BENCH-2GB.md`, Appendix R).
+6. **M7, the head ring.** Done on 21 December (`docs/BENCH-2GB.md`, Appendix S): with the draft, the last 2,048 of
+   the 8,192 head rows on the card hold the context's tokens; the same answers, decode 0–5% faster (1% slower at
+   120k). Rows ranked by a corpus did not help, and lending the prompt's buffers to more rows was not built.
 
 ### The agentic tests
 

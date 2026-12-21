@@ -12,6 +12,7 @@ them name that directory by its full path, `/home/mullasci/2gbvram`: read it as 
 | `m4/` | `llref.cpp` (llama.cpp's logits, the KL reference) and `klcmp.cpp` (KL between two files of logits) |
 | `m5/` | Qwen4's prompts in its template, and llama.cpp's answers to them; M5's runs with the attention caches in host RAM: `build.sh` (the MMQ build of the working tree in `m5/src`), `m5r.sh` (the check), `m5next.sh`, `m5long.sh` (long contexts) and `mklong.py`, which made `long/n32000.ids`, `n64000.ids` and `n120000.ids` from the engine's source on the machine (kept as token ids, as that source was an uncommitted checkout) |
 | `m6/` | M6, Qwen4's draft: `m6r.sh` (p1–p3 with the draft and without, any Qwen4 file), `m6opt.sh` (settings, one run each), `m6long.sh` (M5's long prompts with the draft and without), `m6all.sh` (them in a row) and `m6_record.py` (their logs into `bench.db`) |
+| `m7/` | M7, the head ring: `build.sh`, `mkcode.py` (c1–c3), `mkspeed.py` (s1, upstream's speed prompt), `mkagent.py` (the long coding prompts), `headorder.py` and `cover.py` (rows ranked by a corpus), `sim.py` (the ring's simulation), `m7r.sh` (the check), `m7long.sh` (the long prompts) and `m7_record.py` (their logs into `bench.db`) |
 | `proto/` | the probes: `ghz2.c` (the cores' clock under load), the kernel prototypes of the card-side work |
 | `fetch_queue.sh`, `fetch_qwen4.sh` | the model files, each checked against Unsloth's SHA-256 at the revision `setup.py` pins |
 

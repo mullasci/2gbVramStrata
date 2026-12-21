@@ -17,15 +17,15 @@ and test names they use are defined in [Appendix A](#appendix-a).
 ## 2. The numbers that matter now
 
 The engine on the GTX 1050 with no flags but the ones shown, the cores at their turbo clocks: commit `0070426d`,
-`1859c7a0` for Qwen3.6 UD-Q2_K_XL without the draft, and the M6 commit for Qwen4's decode, all MMQ builds (17 to 19
-December 2026; 3 runs each, the mean; [Appendix L](#appendix-l), [Appendix M](#appendix-m), [Appendix N](#appendix-n),
-[Appendix R](#appendix-r)):
+`1859c7a0` for Qwen3.6 UD-Q2_K_XL without the draft, the M6 commit for Qwen4 UD-Q3_K_XL and the M7 commit for
+Qwen4 UD-IQ2_XS, all MMQ builds (17 to 21 December 2026; 3 runs each, the mean; [Appendix L](#appendix-l),
+[Appendix M](#appendix-m), [Appendix N](#appendix-n), [Appendix R](#appendix-r), [Appendix S](#appendix-s)):
 
 | Model file | Decode p1 / p2 / p3, tok/s | Decode without the draft, p2 | plong: prompt read / decode after it | Same answer every run |
 |---|---|---:|---|---|
 | Qwen3.6 UD-Q2_K_XL | 41.9 / 46.6 / 45.1 | 32.2 | 148.7 / 37.0 | yes |
 | **Qwen3.6 UD-Q4_K_M, `--dense-type q5_k`** (the one to use) | **42.5 / 46.4 / 44.0** | 30.5 | 116.7 / 30.5 | yes |
-| Qwen4 UD-IQ2_XS, with its draft (M6) | 20.3 / 23.1 / 21.6 | 19.0 | 73.7 / 16.0 (M5, without the draft) | yes |
+| Qwen4 UD-IQ2_XS, with its draft and the head ring (M7) | 20.9 / 23.4 / 21.7 | 19.0 | 73.7 / 16.0 (M5, without the draft) | yes |
 | Qwen4 UD-Q3_K_XL, `--dense-type q5_k`, with its draft (M6) | 20.3 / 25.7 / 23.5 | 18.6 | not measured | yes |
 | llama.cpp 3cf0325, `-ub 128`, FA on (Qwen3.6 UD-Q2_K_XL) | 15.4 | 15.4 | 79.2 / 15.4 | — |
 
@@ -270,9 +270,48 @@ but only 3% at 120k (13.2 → 13.5 tok/s), where reading the caches in system RA
 the right guesses save.
 Details: [Appendix R](#appendix-r).
 
-### 4.17 What is next
+### 4.17 M7: the head's rows follow the context
 
-The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"); M0 to M6 are done.
+With the draft the card holds 8,192 of the head's 248,320 rows (M6), and a guess can only be one of their tokens: until
+now the first 8,192 ids. The tokens the answers needed and did not find there were the topic's own words (sky,
+molecules, TCP, Fibonacci) and the names in the code the prompt held. Rows ranked by how often each token occurs in
+12 MB of code and English held these answers' tokens no more often than the first ids. So the last 2,048 of the 8,192
+rows now hold the tokens the context has had, the prompt's and the answer's, the oldest replaced first (the head ring:
+`--head-ring`, on by default with the draft and the head split). A token not yet on the card has its row copied there
+when it comes in. The logits are the same as before, since the CPU computes the rows not on the card: **every answer
+is plain decoding's, token for token, and decode is 0–5% faster than with the first ids alone** (UD-IQ2_XS, 3 runs
+each, the mean; [Appendix S](#appendix-s)):
+
+| Prompt | Plain decoding, tok/s | The draft, the first 8,192 ids | The draft, the ring | Guesses right, without → with the ring |
+|---|---:|---:|---:|---|
+| p1 | 19.00 | 20.21 | **20.91** (+3.4%) | 19/33 → 21/32 |
+| p2 | 18.99 | 23.08 | **23.38** (+1.3%) | 55/69 → 56/68 |
+| p3 | 18.97 | 21.64 | 21.65 | 51/73 → 51/73 |
+| s1 (upstream's speed prompt) | 14.89 | 18.73 | **19.34** (+3.2%) | 40/55 → 43/55 |
+| c1 | 14.85 | 22.42 | 22.41 | 125/130 → 125/130 |
+| c2 | 14.73 | 22.08 | 22.25 (+0.8%) | 122/128 → 125/129 |
+| c3 | 14.95 | 19.00 | **19.96** (+5.1%) | 100/139 → 107/131 |
+| a32000 | 13.81 | 20.44 | 20.44 | 127/128 → 127/128 |
+| a64000 | 13.09 | 17.23 | 17.35 (+0.7%) | 116/130 → 116/128 |
+| a120000 | 13.18 | 14.96 | 14.80 (−1.1%) | 113/128 → 113/130 |
+
+- **The gain is smaller than the share of the answers' tokens the card now holds** (c1: 86% → 99%). A token that was
+  missing is most often one the draft would have guessed wrong anyway, so having its row helps only when the guess
+  would have been right.
+- **It gains most where the answer goes beyond the prompt's words:** c3 explains and criticizes code, p1 and s1 answer
+  in prose. It gains nothing where the first ids already hold almost every token: c1, and the 32k prompt, which asks
+  for a file of the prompt rewritten.
+- **At 120k it is 1% slower**, more than the runs' spread (0.2–0.5%), with as many guesses right.
+- **On coding prompts the draft alone decodes 27–51% faster than plain decoding** at 4k–64k tokens, and 12–14% at 120k.
+- **A ring of 1,024 is as fast as 2,048**, with the same guesses right; the default stays 2,048.
+- **Lending the prompt's buffers to more head rows was not built.** It would give about 40,000 rows between prompts,
+  but the first 40,960 ids hold 96–97% of c1's and c2's answers, which the ring reaches with 8,192.
+
+Details: [Appendix S](#appendix-s).
+
+### 4.18 What is next
+
+The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"); M0 to M7 are done.
 
 ## 5. Settings that did not help
 
@@ -289,6 +328,7 @@ The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of
 | Qwen4's draft with 16,384 or 32,768 of the head's rows on the card | faster on short prompts, but out of VRAM on a 5,068-token one | [Appendix R](#appendix-r) |
 | Qwen4's draft with its state's copy in pinned RAM, written over the bus | 9% slower than on the card, and still no room for the head's 65,536 rows | [Appendix R](#appendix-r) |
 | Qwen4's draft with prompt batches of 64 | fits, but M5 measured the long prompt read 1.7× slower | [Appendix R](#appendix-r) |
+| The head's rows on the card ranked by how often each token occurs in code and English | held the answers' tokens no more often than the first ids | [Appendix S](#appendix-s) |
 
 ## 6. Measuring your own
 
@@ -333,7 +373,7 @@ other appendixes, use them as defined here.
 | LLM | large language model |
 | MoE | mixture of experts: each layer sends each token to a few of its many "expert" sub-networks (8 of 256 here) |
 | MTP | multi-token prediction: a small block of the model that guesses the next tokens ("the draft"), which the full model then checks in one step ("a window") |
-| M0, M1, M2, M3, M4, M5, M6 | the milestones of [docs/PLAN-2GB.md](PLAN-2GB.md): M0 the upstream engine built for this card, M1 its own settings, M2 the prompt, M3 decode speed, M4 the larger model files, M5 Qwen4, M6 Qwen4's draft |
+| M0, M1, M2, M3, M4, M5, M6, M7 | the milestones of [docs/PLAN-2GB.md](PLAN-2GB.md): M0 the upstream engine built for this card, M1 its own settings, M2 the prompt, M3 decode speed, M4 the larger model files, M5 Qwen4, M6 Qwen4's draft, M7 the head ring |
 | tok/s | tokens a second |
 | ms, µs, s | milliseconds, microseconds, seconds |
 | GB/s | gigabytes a second |
@@ -375,6 +415,11 @@ other appendixes, use them as defined here.
 | EPB | `energy_perf_bias`: the CPU's power/performance bias, 0 (performance) to 15 (power saving) |
 | RSS | resident set size: a process's memory in RAM |
 | p1, p2, p3 | the three short chat prompts (19–23 tokens): why the sky is blue, a Fibonacci function in Python, and two network protocols compared |
+| s1 | upstream Strata's speed prompt (`bench/speed/prompt.txt`): a 1,905-token document on how the engine keeps an MoE model on a small card, and a question about it |
+| c1, c2, c3 | coding prompts of about 3,940 tokens, a source file and a task: unit tests for llama.cpp's top-k and top-p samplers, type hints and smaller helpers for Python's `textwrap`, and the bugs of llama.cpp's `common/arg.cpp` |
+| a32000, a64000, a120000 | coding-agent prompts of 31,960, 63,960 and 119,960 tokens: the engine's own source files, then a request to rewrite its GGUF reader so that every error names the file and the byte offset |
+| head, head split, the head's rows | the output matrix (one row a vocabulary token, 248,320 rows); the split keeps its first rows on the card and has the CPU compute the others |
+| head ring | M7: the last rows of the head's share on the card, which hold the context's tokens, the oldest replaced first |
 | plong, plong3 | a 2,541-token prompt (the fork's README and a request to summarize it), and a 7,623-token one |
 | pp512, tg32, d4096, `-ub` | `llama-bench`'s tests: reading a prompt of 512 tokens, generating 32, at a depth of 4,096 tokens of context; `-ub`, its micro-batch |
 | JSON, CSV, SQLite, API, UI, OS, SHA-256 | data formats, a database, a programming interface, a user interface, the operating system, a checksum |
@@ -464,6 +509,7 @@ setting of [Appendix L](#appendix-l).
 | `0070426` | `0070426d` | MMQ |
 | `way-fix` | `bbead542` | MMQ |
 | `m4-final` | `1859c7a0` | MMQ |
+| `m7/build/strata-fourgbvram` | the M7 commit (branch `head-ring`, after `0a1743dc`) | MMQ |
 | `llama-bench`, `llref` | llama.cpp `3cf0325`, built with CUDA for `sm_61` and flash attention | — |
 
 The three builds never committed were experiments that did not stay; each appendix that uses one says what it changed,
@@ -486,6 +532,7 @@ On the ML350, under `~/2gbvram/`:
 | The runs under the old power setting | `results/archive/2026-12-16-dynamic-power-savings/` (its own `bench.db`, `runs.jsonl`, `runs.csv`, `summary.csv`, `raw/` and a README), `gate-2026-12-17-dynamic-power-savings/` (the gate's first runs), and the first runs' drivers, logs, tables and profiles: `bench/night.sh` to `night18.sh` and the other drivers, `night/` to `night17/`, `m2x/` to `m2x4/`, `m3x/`, `m3x2/`, `m3iq/`, `m4c/`, `c2/`, `fa-ub512/`. In the repository, `docs/archive/BENCH-2GB-dynamic-power-savings.md` is this report as it stood then |
 | What does not depend on the clock | [Appendix M](#appendix-m): `m4/` (the references `ref-Q3_K_M.f32` and `ref-Q4_K_M.f32`, `llref.cpp`, `klcmp.cpp`, `code.txt` and `code.ids`, the engine's dumps' logs). [Appendix N](#appendix-n): `m5/` (the prompts, llama.cpp's references, each check's directory, the indexer's rows and picks, `q36/`, the Qwen3.6 baseline), `models/Qwen4-35B-A3B-UD-IQ2_XS-llama.gguf` (llama.cpp's GGUF of Qwen4, `bench/q4split.py`), `bench/llgen.cpp`, `llcb.cpp`, `gate_exact.py`, `picks_why.py` |
 | The quality gate | `gate-fix/` (18 December, the fixed share; `bench/gate-fix.sh`) and `gate/` (17 December; `bench/gate.sh`): the gate's log, each model's run config, server log, `run.py`'s JSON and text. Suites m4-gate-fix and m4-gate, one row an attempt. `tlsweep/` (`bench/tlsweep.sh`, suite tl-sweep): `tool_loop` at each share: for each run its config, server and engine logs, and `run.py`'s JSON and text |
+| M7 | `m7/`: the prompts' ids (`c1.ids` to `c3.ids`, `s1.ids`, `a32000.ids`, `a64000.ids`, `a120000.ids`), `order.txt` (the ranked tokens), `m7r/`, `m7s/` and `m7long/` (each run's answer and stderr, and the log) |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -2706,3 +2753,123 @@ settings; the mean of 3 runs, with each run's value after it.
   is in system RAM past the last 4,096 positions, twice a step.
 - **Prompt read:** 5–6% slower with the draft, the cost of block 40's attention over every prompt position.
 - **Memory:** the draft adds 36–38 MiB to the card's peak and 650–725 MiB to the resident memory (RSS).
+
+
+<a id="appendix-s"></a>
+
+## Appendix S. M7: the head ring
+
+**Builds to reproduce:** the engine at the M7 commit (the `head-ring` branch, after `0a1743dc`), MMQ build, configured
+as [bench/2gb/m7/build.sh](../bench/2gb/m7/build.sh) does; the scripts in [bench/2gb/m7/](../bench/2gb/m7/):
+`mkcode.py` (c1–c3), `mkspeed.py` (s1), `mkagent.py` (a32000–a120000), `headorder.py` and `cover.py` (the ranked
+rows), `sim.py` (the ring's simulation), `m7r.sh` (p1–p3, c1–c3 and s1), `m7long.sh` (the long prompts) and
+`m7_record.py` (the runs into `bench.db`, suites `m7-ring`, `m7-ring-speed`, `m7-ring-long` and `m7-ring1k`). The model: Unsloth's
+Qwen4 UD-IQ2_XS. The prompts p1–p3 ([Appendix N](#appendix-n)) and the ones of [Appendix A](#appendix-a).
+
+### What it does
+
+- **The ring is the last N of the head's rows on the card** (`--head-ring N`, 2,048 of 8,192 by default; 0 turns it
+  off). It is on when the model guesses, the head is split and the head's format on the card is the file's. The rows
+  before it stay the first ids.
+- **Each token the engine reads or generates** that has no row on the card takes the ring's oldest slot. Its row is
+  copied from the mapped model file through a pinned buffer of 3.4 MB, on the card's stream, and an event keeps the
+  next copy from overwriting the buffer before the card has read it. The card's VRAM use does not change.
+- **The logits:** the card computes its rows. The CPU computes every id past the first ids that has no slot, from the
+  file's rows. They are put in the vocabulary's order and copied to the card as one row, so the greedy pick and the
+  draft's check see the same logits as without the ring.
+- **The draft's guesses** are picked from the card's rows, so a slot is mapped back to its token.
+
+### Choosing the rows (`headorder.py`, `cover.py`, `sim.py`; the plain answers of p1–p3 and c1–c3)
+
+The share of each answer's tokens that were on the card's 8,192 rows when they were picked:
+
+| Prompt | The first 8,192 ids | The ring (6,144 ids and 2,048 slots) | 16,384 ids | 40,960 ids |
+|---|---:|---:|---:|---:|
+| p1 | 67% | 67% | 80% | 89% |
+| p2 | 88% | 90% | 92% | 94% |
+| p3 | 76% | 77% | 80% | 91% |
+| c1 | 86% | 99% | 91% | 96% |
+| c2 | 80% | 97% | 88% | 96% |
+| c3 | 84% | 89% | 92% | 97% |
+
+- **The tokens ranked by how often they occur** in 12 MB of llama.cpp's sources and docs and Python's standard
+  library (`headorder.py`) held p1–p3's answers as often as the first ids, or less often.
+- **A ring of 4,096** held p1 and p3's answers less often (62% and 70%), as the first ids it replaces are common in
+  prose. **A ring of 1,024 held as many or more** (p1 71%, p2 91%, p3 78%, c1 99%, c2 97%, c3 91%), but on the
+  card it is as fast as 2,048, with the same guesses right (below).
+
+### The check (3 runs each, `m7r.sh`; decode in tok/s, the mean in bold, the spread; guesses right of those made)
+
+p1–p3 and s1 generate up to 128 tokens (p1 and s1 end first, at 55 and 102), c1–c3 256. One untimed run of p2 first.
+Each answer's tokens are compared with the first run of plain decoding's.
+
+| Prompt | Setting | Decode, tok/s | Mean | Spread | Guesses right | Prompt read, tok/s | Same as plain |
+|---|---|---|---:|---:|---|---:|---|
+| p1 | plain | 19.00 / 18.98 / 19.02 | **19.00** | 0.2% | — | 31.3 | yes |
+| p1 | the first ids | 20.19 / 20.32 / 20.13 | **20.21** | 0.9% | 19/33 | 30.4 | yes |
+| p1 | the ring | 20.88 / 20.95 / 20.90 | **20.91** | 0.3% | 21/32 | 30.7 | yes |
+| p2 | plain | 18.94 / 18.98 / 19.04 | **18.99** | 0.5% | — | 31.1 | yes |
+| p2 | the first ids | 23.06 / 23.06 / 23.11 | **23.08** | 0.2% | 55/69 | 30.8 | yes |
+| p2 | the ring | 23.37 / 23.38 / 23.39 | **23.38** | 0.1% | 56/68 | 30.8 | yes |
+| p3 | plain | 18.91 / 19.06 / 18.95 | **18.97** | 0.8% | — | 29.4 | yes |
+| p3 | the first ids | 21.60 / 21.66 / 21.66 | **21.64** | 0.3% | 51/73 | 29.0 | yes |
+| p3 | the ring | 21.73 / 21.63 / 21.60 | **21.65** | 0.6% | 51/73 | 29.2 | yes |
+| s1 | plain | 14.60 / 15.13 / 14.95 | **14.89** | 3.6% | — | 83.7 | yes |
+| s1 | the first ids | 18.71 / 18.74 / 18.75 | **18.73** | 0.2% | 40/54, 40/55, 40/55 | 80.0 | yes |
+| s1 | the ring | 19.35 / 19.34 / 19.32 | **19.34** | 0.2% | 43/55 | 80.0 | yes |
+| c1 | plain | 14.85 / 14.85 / 14.84 | **14.85** | 0.1% | — | 65.7 | yes |
+| c1 | the first ids | 22.45 / 22.42 / 22.38 | **22.42** | 0.3% | 125/130 | 63.0 | yes |
+| c1 | the ring | 22.37 / 22.46 / 22.39 | **22.41** | 0.4% | 125/130 | 62.8 | yes |
+| c2 | plain | 14.76 / 14.88 / 14.56 | **14.73** | 2.2% | — | 65.4 | yes |
+| c2 | the first ids | 22.06 / 22.09 / 22.08 | **22.08** | 0.1% | 122/128 | 62.6 | yes |
+| c2 | the ring | 22.33 / 22.20 / 22.21 | **22.25** | 0.6% | 125/129 | 62.7 | yes |
+| c3 | plain | 14.93 / 14.96 / 14.96 | **14.95** | 0.2% | — | 64.9 | yes |
+| c3 | the first ids | 18.94 / 19.03 / 19.02 | **19.00** | 0.5% | 100/139 | 62.2 | yes |
+| c3 | the ring | 19.98 / 19.97 / 19.94 | **19.96** | 0.2% | 107/130, 107/131, 107/131 | 62.2 | yes |
+
+- **s1 is upstream's speed prompt** as one chat turn, with the thinking block empty, given to the engine as token ids
+  as the others are. Upstream's `bench/speed/run.py` sends it through the server.
+- **The prompt read** is 1–5% slower with the draft, as in M6; the ring does not change it.
+
+### A ring of 1,024 (3 runs each, `m7r.sh`, suite `m7-ring1k`; decode in tok/s, the mean, the spread)
+
+Plain decoding, the ring of 2,048 and one of 1,024 (`--head-ring 1024`) run in turn, a day after the check above.
+
+| Prompt | Plain | The ring of 2,048 | The ring of 1,024 | Guesses right, 2,048 → 1,024 |
+|---|---|---|---|---|
+| p1 | **18.99** (0.5%) | **20.87** (0.1%) | **20.89** (0.0%) | 21/32 → 21/32 |
+| p2 | **18.91** (0.4%) | **23.41** (0.2%) | **23.39** (0.1%) | 56/68 → 56/68 |
+| p3 | **18.94** (0.3%) | **21.64** (0.5%) | **21.65** (0.1%) | 51/73 → 51/73 |
+| s1 | **14.69** (1.0%) | **19.36** (0.5%) | **19.47** (1.1%) | 43/55 → 44/55, 43/55, 43/55 |
+| c1 | **14.82** (2.6%) | **22.43** (0.3%) | **22.41** (0.2%) | 125/130 → 125/130 |
+| c2 | **14.76** (0.8%) | **22.29** (0.3%) | **22.25** (0.2%) | 125/129 → 125/129 |
+| c3 | **14.87** (0.6%) | **19.98** (0.2%) | **19.97** (0.5%) | 107/131 → 107/132, 107/132, 107/131 |
+
+- **Every answer is plain decoding's** with either ring.
+- **The two rings are as fast** (within 0.6%, inside the runs' spread), and the guesses right are the same: the
+  tokens the smaller ring adds are ones the draft did not guess. The default stays 2,048.
+- **The check above repeats** within 0.5%, but for s1's plain decoding (1.3% slower).
+
+### Long prompts (`m7long.sh`; 3 runs each)
+
+Each prompt is read whole, then 256 tokens are generated with the end of text ignored (`--max-new 256 --eos-ids
+248319 --max-context 131072`). Each run's tokens are compared with the same run's plain decoding.
+
+| Prompt | Setting | Prompt read, tok/s | Decode, tok/s | Mean | Spread | Guesses right | Peak VRAM, MiB | RSS, MiB |
+|---|---|---:|---|---:|---:|---|---:|---|
+| a32000 | plain | 50.0 | 14.10 / 13.65 / 13.67 | **13.81** | 3.3% | — | 1,954 | 27,419–27,420 |
+| a32000 | the first ids | 47.7 | 20.47 / 20.45 / 20.41 | **20.44** | 0.3% | 127/128 | 1,992 | 28,142–28,143 |
+| a32000 | the ring | 47.7 | 20.48 / 20.41 / 20.44 | **20.44** | 0.3% | 127/128 | 1,992 | 28,147–28,149 |
+| a64000 | plain | 45.3 | 13.23 / 13.01 / 13.02 | **13.09** | 1.7% | — | 1,956 | 30,872–30,877 |
+| a64000 | the first ids | 42.9 | 17.23 / 17.25 / 17.22 | **17.23** | 0.2% | 116/130 | 1,992 | 31,594–31,598 |
+| a64000 | the ring | 42.9 | 17.25 / 17.38 / 17.41 | **17.35** | 0.9% | 117/131, 116/127, 116/127 | 1,992 | 31,594–31,602 |
+| a120000 | plain | 39.0 | 13.19 / 13.21 / 13.15 | **13.18** | 0.5% | — | 1,956 | 32,271–32,272 |
+| a120000 | the first ids | 36.8 | 15.00 / 14.93 / 14.95 | **14.96** | 0.5% | 113/128 | 1,992 | 32,991–32,993 |
+| a120000 | the ring | 36.8 | 14.81 / 14.78 / 14.81 | **14.80** | 0.2% | 113/130 | 1,992 | 33,000–33,001 |
+
+- **The tokens:** every run, with the draft and without, with the ring and without, generates plain decoding's 256.
+- **The draft gains more here than on M6's long prompts** (32k: +48% against +23%): these ask for a file of the prompt
+  rewritten, which the draft guesses right 88–99% of the time, against 71–77% on M6's.
+- **The ring changes nothing at 32k and 64k,** where the first ids already hold the answer's tokens, and is 1% slower
+  at 120k with as many guesses right. Where that 1% goes was not measured.
+- **Memory:** the ring adds no VRAM and up to 10 MiB of RSS.

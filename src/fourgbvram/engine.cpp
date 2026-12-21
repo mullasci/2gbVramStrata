@@ -4280,11 +4280,27 @@ void Engine::load(const Options& o) {
                                              std::to_string(draft_rows()) + " rows the guesses are picked from");
                 head_type_ = ht->type;
                 head_row_ = gg_->payload(*ht) / (size_t) n_vocab_;
-                head_host_ = gg_->data(*ht) + (size_t) head_card_ * head_row_;
+                head_file_ = gg_->data(*ht);
+                head_host_ = head_file_ + (size_t) head_card_ * head_row_;
                 ht = row_view(ht, 0, head_card_);
             }
             output_ = upload(ht, "output.weight", n_embd_, head_card_, kAnyMat);
             bf16_max_ = bf16_layers;
+            // --head-ring: the guesses come from the card's rows, and the tokens a context needs most past the
+            // vocabulary's common ones are its own (names, a topic's words): the last rows take the context's tokens
+            // as it goes.  The logits stay every row's, the card's and the CPU's (head_logits()).
+            const int ring = opt_.head_ring >= 0 ? opt_.head_ring : 2048;
+            if (dense_ && draft_ && !split_ && head_card_ < n_vocab_ && ring > 0 && ring < head_card_ &&
+                output_.type == head_type_ && head_file_) {
+                head_base_ = head_card_ - ring;
+                head_next_ = 0;
+                head_ids_.resize((size_t) head_card_);
+                std::iota(head_ids_.begin(), head_ids_.end(), 0);
+                head_slot_.assign((size_t) n_vocab_, -1);
+                for (int s = 0; s < head_card_; ++s) head_slot_[(size_t) s] = s;
+                head_dirty_.assign((size_t) ring, 0);
+                h_ring_ = (uint8_t*) hmalloc((size_t) ring * head_row_, "the head ring's rows");
+            }
         }
         const size_t before_draft = dense_at_;
         if (draft_) load_drafter();
@@ -5641,22 +5657,78 @@ void Engine::lin(const Dev& w, const float* x, float* y, int n, const void* xq, 
     if (w.scale != 1.0f) axpy(y, w.scale, y, n * w.n_out, false, st_);
 }
 
+// The tokens of a call into --head-ring's rows: a token the card has no row of takes the oldest ring row, and the
+// rows that changed go to the card on the stream, ahead of the call's launches.  A prompt that goes round the ring
+// sends each row once, its last token's.
+void Engine::head_note(const int32_t* tokens, int n) {
+    if (head_ids_.empty() || n < 1) return;
+    const int ring = head_card_ - head_base_;
+    bool any = false;
+    for (int i = 0; i < n; ++i) {
+        const int32_t t = tokens[i];
+        if (t < 0 || t >= n_vocab_ || head_slot_[(size_t) t] >= 0) continue;
+        const int s = head_base_ + head_next_;
+        head_slot_[(size_t) head_ids_[(size_t) s]] = -1;
+        head_ids_[(size_t) s] = t;
+        head_slot_[(size_t) t] = s;
+        head_dirty_[(size_t) head_next_] = 1;
+        any = true;
+        head_next_ = (head_next_ + 1) % ring;
+    }
+    if (!any) return;
+    if (!ev_ring_) {
+        cudaEvent_t ev = nullptr;
+        ck(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming), "cudaEventCreate");
+        ev_ring_ = ev;
+    } else {
+        ck(cudaEventSynchronize((cudaEvent_t) ev_ring_), "head ring");   // h_ring_'s last copy has left
+    }
+    uint8_t* card = (uint8_t*) output_.p;
+    for (int k = 0; k < ring;) {
+        if (!head_dirty_[(size_t) k]) {
+            ++k;
+            continue;
+        }
+        int j = k;
+        for (; j < ring && head_dirty_[(size_t) j]; ++j) {
+            std::memcpy(h_ring_ + (size_t) j * head_row_,
+                        head_file_ + (size_t) head_ids_[(size_t) (head_base_ + j)] * head_row_, head_row_);
+            head_dirty_[(size_t) j] = 0;
+        }
+        ck(cudaMemcpyAsync(card + (size_t) (head_base_ + k) * head_row_, h_ring_ + (size_t) k * head_row_,
+                           (size_t) (j - k) * head_row_, cudaMemcpyHostToDevice, cs(st_)),
+           "head ring");
+        k = j;
+    }
+    ck(cudaEventRecord((cudaEvent_t) ev_ring_, cs(st_)), "head ring");
+}
+
 // The output's logits.  With --head-rows the card has the matrix's first head_card_ rows: their products a row of h at
 // a time (a row of dst is n_vocab_ wide), the rest on the CPU's threads with the quant layer's dot product of the
 // output's type (ggml-cpu's bits), after the rows have come to the host; their logits go after the card's.  The host
 // waits for the card here, so a call with it is not recorded as a graph.
 void Engine::head_logits(const float* h, float* dst, int m) {
     if (head_card_ >= n_vocab_) return lin(output_, h, dst, m);
-    const size_t e = (size_t) n_embd_, v = (size_t) n_vocab_, rest = v - (size_t) head_card_;
+    // with --head-ring the card's rows are tokens of their own (head_ids_): the CPU's logits go to their tokens'
+    // places in a whole row on the host, the card's come over and go to theirs, and the row goes back whole
+    const bool ring = !head_ids_.empty();
+    const size_t e = (size_t) n_embd_, v = (size_t) n_vocab_, rest = v - (size_t) head_card_, card = (size_t) head_card_;
+    const size_t wide = ring ? v : rest;
     for (int r = 0; r < m; ++r) lin(output_, h + (size_t) r * e, dst + (size_t) r * v, 1);
     if (m > head_cap_) {
         hfree(h_head_);
-        h_head_ = (float*) hmalloc((size_t) m * (e + rest) * sizeof(float), "the output's CPU rows");
+        h_head_ = (float*) hmalloc((size_t) m * (e + wide + (ring ? card : 0)) * sizeof(float), "the output's CPU rows");
         head_cap_ = m;
     }
     float* hx = h_head_;
     float* hy = h_head_ + (size_t) head_cap_ * e;
+    float* hc = hy + (size_t) head_cap_ * wide;
     ck(cudaMemcpyAsync(hx, h, (size_t) m * e * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)), "head rows");
+    if (ring)
+        for (int r = 0; r < m; ++r)
+            ck(cudaMemcpyAsync(hc + (size_t) r * card, dst + (size_t) r * v, card * sizeof(float),
+                               cudaMemcpyDeviceToHost, cs(st_)),
+               "head rows");
     ck(cudaStreamSynchronize(cs(st_)), "head rows");
     const Q::TypeInfo* ti = Q::type_info((int) head_type_);
     const Q::TypeInfo* ta = Q::type_info(ti->act);
@@ -5667,6 +5739,28 @@ void Engine::head_logits(const float* h, float* dst, int m) {
         Q::act_kernel(ti->act, Q::default_arith())->fn(hx + (size_t) r * e, head_act_.data() + (size_t) r * act_row,
                                                        (int64_t) e);
     constexpr int kChunks = 64;
+    if (ring) {
+        // the tokens from head_base_ on that the card has no row of, from the whole matrix in the file
+        const size_t from = (size_t) head_base_, span = v - from, per = (span + kChunks - 1) / kChunks;
+        const auto chunk = [&](int c) {
+            for (size_t id = from + (size_t) c * per; id < std::min(v, from + (size_t) (c + 1) * per); ++id) {
+                if (head_slot_[id] >= 0) continue;
+                for (int r = 0; r < m; ++r)
+                    dot((int) e, hy + (size_t) r * v + id, head_file_ + id * head_row_,
+                        head_act_.data() + (size_t) r * act_row);
+            }
+        };
+        if (workers_) workers_->run(kChunks, chunk);
+        else
+            for (int c = 0; c < kChunks; ++c) chunk(c);
+        for (int r = 0; r < m; ++r) {
+            float* row = hy + (size_t) r * v;
+            const float* got = hc + (size_t) r * card;
+            for (size_t s = 0; s < card; ++s) row[head_ids_[s]] = got[s];
+        }
+        ck(cudaMemcpyAsync(dst, hy, (size_t) m * v * sizeof(float), cudaMemcpyHostToDevice, cs(st_)), "head rows");
+        return;
+    }
     const size_t per = (rest + kChunks - 1) / kChunks;
     const auto chunk = [&](int c) {
         for (size_t row = (size_t) c * per; row < std::min(rest, (size_t) (c + 1) * per); ++row)
@@ -9212,7 +9306,7 @@ void Engine::draft_many(const int* seqs, const int32_t* tokens, int n, int32_t* 
             hold(rows[r].seq);
             ahead_pos_ = rows[r].pos;
             ahead_tok_ = toks[r];
-            guesses[of[r]] = h_guesses_[r].token;
+            guesses[of[r]] = head_token(h_guesses_[r].token);
         }
     }
     hold(home);
@@ -9303,6 +9397,7 @@ static void way_dump(const char* kind, long long pos, const int32_t* tokens, con
 void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
     const bool picks = !next_ && std::exchange(eval_picks_, false) && want_logits && n == 1 && d_picks_;
     OnCard here(device_, split_);
+    head_note(tokens, n);
     try {
         run(tokens, n);
     } catch (...) {
@@ -9489,6 +9584,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
         }
     }
     if (all >= kStageRows && !short_win_read) take_prompt();
+    head_note(tokens, n);
     for (const Image& im : images_)
         if (im.at < pos_ + n && im.at + im.n > pos_)
             throw std::logic_error("read takes no rows of a picture: eval() does, a picture a call");
@@ -10014,6 +10110,7 @@ void Engine::window(const int32_t* tokens, int t) {
     }
     OnCard here(device_, split_);
     end_read();
+    head_note(tokens, t);
     // the two ways are a choice only with experts on the CPU; a call that records launches says nothing of them
     const bool timed = t > 1 && !card_routes();
     const bool recorded = std::exchange(recorded_, false);
@@ -10258,7 +10355,7 @@ int32_t Engine::draft(int32_t token, int i, float* prob) {
     if (block_guess_) {
         if (i == 0) guess_block(token);
         *prob = i < block_n_ ? h_block_[i].prob : 0.f;
-        return i < block_n_ ? h_block_[i].token : 0;
+        return i < block_n_ ? head_token(h_block_[i].token) : 0;
     }
     cover(pos_ + i + 1);
     ck(cudaStreamSynchronize(cs(st_)), "draft");
@@ -10272,7 +10369,7 @@ int32_t Engine::draft(int32_t token, int i, float* prob) {
         ahead_tok_ = token;
     }
     *prob = h_guess_->prob;
-    return h_guess_->token;
+    return head_token(h_guess_->token);
 }
 
 int most_likely(const float* logits, int n) {

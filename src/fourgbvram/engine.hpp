@@ -156,6 +156,9 @@ struct Options {
                                   ///< file's types
     int head_rows = 0;            ///< the output matrix's first this many rows on the card, the others' products on
                                   ///< the CPU's threads (--head-rows); 0: every row on the card
+    int head_ring = -1;           ///< with --head-rows and guesses: the last this many of the card's rows hold the
+                                  ///< tokens the context has had, first in first out, for the guesses to pick
+                                  ///< (--head-ring); 0: the matrix's first rows only; -1: 2,048
     bool loop_bf16 = false;       ///< Inkling 2: its loop controllers' matrices in BF16, not the file's F32 (--loop-bf16)
     int prompt_int8 = -1;         ///< Inkling 2: on Turing its prompt products on the int8 tensor cores, as on Ampere
                                   ///< (gemm_iq_i8_turing()); -1: the default, off; 1: --prompt-int8; 0: --no-prompt-int8,
@@ -787,6 +790,21 @@ protected:
     float* h_head_ = nullptr;            ///< pinned: head_logits()' rows (n_embd_ each) and the CPU's logits
     std::vector<uint8_t> head_act_;      ///< the rows quantized for the CPU's dot products
     int head_cap_ = 0;                   ///< the rows h_head_ holds
+    // --head-ring: the card's rows from head_base_ on hold tokens the context has had, the oldest one replaced
+    // first (head_note()).  The card's row s is token head_ids_[s], token t is the card's row head_slot_[t] or not
+    // on the card (-1).  Without a ring both are empty and row s is token s.
+    int head_base_ = 0, head_next_ = 0;
+    std::vector<int32_t> head_ids_, head_slot_;
+    std::vector<uint8_t> head_dirty_;
+    const uint8_t* head_file_ = nullptr;   ///< every row of the output's matrix, in the mapped file
+    uint8_t* h_ring_ = nullptr;            ///< pinned: the ring's rows on their way to the card
+    void* ev_ring_ = nullptr;              ///< h_ring_'s last copy
+    /// The tokens a call takes into the ring, their rows to the card (on the stream, before the call's launches).
+    void head_note(const int32_t* tokens, int n);
+    /// The token of the card's head row `slot` (a guess's).
+    int32_t head_token(int32_t slot) const {
+        return head_ids_.empty() || slot < 0 || slot >= (int32_t) head_ids_.size() ? slot : head_ids_[(size_t) slot];
+    }
     const MetaValue* meta_in(const Shards& g, const char* key) const;
     /// A number of the model's shape, which its file must have.
     int shape_i(const char* key) const;
