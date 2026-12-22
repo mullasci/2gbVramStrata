@@ -1334,6 +1334,13 @@ def gemma_model_turn(prompt: str, thinking: bool) -> str:
     return prompt
 
 
+def think_end_glued(source: str) -> bool:
+    """The template writes </think> with nothing after it but the answer (Qwen4's '<think>' + reasoning + '</think>' +
+    content), never a line break: its model ends its thinking the same way, so a quote right before the tag is no sign
+    of a quoted tag (OutputParser's glued_end)."""
+    return "</think>" in source and not any(s in source for s in ("</think>\\n", "</think>\n"))
+
+
 def ends_in_a_quote(parser) -> bool:
     """The answer so far ends just inside a quote the model opened: one quote character whose count on its line is
     odd, from the parser's `line` (a parser without one never ends in a quote). A turn-end marker coming there is
@@ -1355,7 +1362,8 @@ class OutputParser:
     until it is complete, so clients never see `<tool_` or `</thi`."""
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
-                 recover: bool = False, call_format: str = "function", opened: bool = False):
+                 recover: bool = False, call_format: str = "function", opened: bool = False,
+                 glued_end: bool = False):
         # GLM's <arg_key>/<arg_value> calls and Gemma's call:NAME{...} instead of <function=...>: such a call is
         # announced when its name is complete and its arguments follow whole.  (its name, its end, its parser)
         # What tells a <function=...> call from a quoted one, or recovers one written beside the template's form
@@ -1379,7 +1387,9 @@ class OutputParser:
             else ("<think>", THINK_END) if call_format == "glm" else ("", THINK_END)
         # #537 tells a quoted </think> by the line break the end has after it.  GLM's and Gemma's answers follow
         # their end tag at once ('say "Paris."</think>Paris'), so there every end tag ends the reasoning
-        self.quotes_end = call_format == "function"
+        # glued_end: a template that writes its </think> with the answer right after it, no line break (Qwen4's
+        # '<think>' + reasoning + '</think>' + content), so its model does too: there as well every end tag ends it
+        self.quotes_end = call_format == "function" and not glued_end
         # the reply may still start with think_open.  Asked not to think, Gemma can still open with a thought
         # (an empty one, after a tool's answer): it is read either way
         self.opening = bool(self.think_open) and not opened
@@ -2077,7 +2087,7 @@ class InklingOutputParser(OutputParser):
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  recover: bool = False, declared_only: bool = False, deferred: bool = False,
-                 call_format: str = "inkling", opened: bool = False):
+                 call_format: str = "inkling", opened: bool = False, glued_end: bool = False):
         self.ink = ""            # the text not read yet
         # between | header | reasoning | content | call.  `opened`: the prompt ended on INK_TEXT_OPEN (a reply that
         # must not think), so the reply starts inside its text block

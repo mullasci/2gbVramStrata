@@ -297,6 +297,11 @@ greedy decoding (`docs/BENCH-2GB.md`, Appendix L).
 6. **M7, the head ring.** Done on 21 December (`docs/BENCH-2GB.md`, Appendix S): with the draft, the last 2,048 of
    the 8,192 head rows on the card hold the context's tokens; the same answers, decode 0–5% faster (1% slower at
    120k). Rows ranked by a corpus did not help, and lending the prompt's buffers to more rows was not built.
+7. **Sampling (C1–C3), and Qwen4 behind the server.** Done on 21 December (`docs/BENCH-2GB.md`, Appendix T).
+8. **Qwen4 through the quality gate, B1, B2, D1, E3 and F1.** Done on 21–22 December (`docs/BENCH-2GB.md`, Appendix
+   U): every D1 and E3 task passed; prompts are read at half Qwen3.6's rate, decode holds at 17–20 tok/s to 100,000
+   tokens.
+9. **Qwen4's long-prompt read**, then the draft's decode at 120k (one cache read a window), then A1, A3, D2 and E2.
 
 ### The agentic tests
 
@@ -307,17 +312,17 @@ The suites so far are short chat prompts; the target workload has long, growing 
 | A1 | Load at 16k, 32k, 64k and 128k context; VRAM and RAM | whether 120k works at all on 2 GB |
 | A2 | Decode speed with 4k–120k tokens already in context | the attention cache is read from host RAM |
 | A3 | Time to the first token for a prompt of about 25k tokens | Claude Code's system prompt and tools come first |
-| B1 | 20 turns, each adding 1–3k tokens of tool output; time to first token per turn | only the new tokens should be processed. **Run 18 December:** they were not, because Qwen3.6's template drops an empty thinking block once a new user message comes; with `preserve_thinking`, now the server's default on a card under 3 GiB, each turn read only its own 1–3k tokens, 16–51 s against 51–267 s (`docs/BENCH-2GB.md`, Appendix O) |
-| B2 | An edited last message, and small side requests between turns | the prompt cache must survive both. **Run 18 December:** it survives the edit (14,336 of 16,883 tokens reused), not the side request: the chat's next turn read all of it again, 156 s; **19 December:** with the conversation cache on (`--conversation-cache-mib 4096`) it survives the side request too: 1.1 s in three runs (`docs/BENCH-2GB.md`, Appendix O) |
+| B1 | 20 turns, each adding 1–3k tokens of tool output; time to first token per turn | only the new tokens should be processed. **Run 18 December:** they were not, because Qwen3.6's template drops an empty thinking block once a new user message comes; with `preserve_thinking`, now the server's default on a card under 3 GiB, each turn read only its own 1–3k tokens, 16–51 s against 51–267 s (`docs/BENCH-2GB.md`, Appendix O). **Qwen4, 21 December, 3 runs:** each turn read only its own tokens too, but at 39 tok/s: 29–83 s; decode 18–20 tok/s to 65,000 tokens (Appendix U) |
+| B2 | An edited last message, and small side requests between turns | the prompt cache must survive both. **Run 18 December:** it survives the edit (14,336 of 16,883 tokens reused), not the side request: the chat's next turn read all of it again, 156 s; **19 December:** with the conversation cache on (`--conversation-cache-mib 4096`) it survives the side request too: 1.1 s in three runs (`docs/BENCH-2GB.md`, Appendix O). **Qwen4, 21 December, 3 runs:** the same, 1.1–2.3 s (Appendix U) |
 | C1 | Speed and draft acceptance at temperature 1.0, top-k 20, top-p 0.95 | the worker samples; the suites so far are greedy. **Run 18 December (Qwen3.6) and 21 December (Qwen4):** guesses right as often as greedy, decode as fast (`docs/BENCH-2GB.md`, Appendix T) |
 | C2 | A statistical check that drafting does not change the sampled output | the greedy identity check does not cover sampling. **Run 18 and 21 December:** the same seed gives the same answer with the draft and without, but about 5 of Qwen4's 300 story openings (Appendix T) |
 | C3 | 4k–8k-token generations with a thinking budget | sustained speed as the context grows. **Run 18 and 21 December:** Qwen3.6 39 → 24 tok/s over 4,000 tokens, Qwen4 20 → 17–19 over 8,192 (Appendix T) |
-| D1 | Claude Code against the repo's server, ten trivial edit tasks | tool calls and thinking come through intact. **Run 19 December, 3 runs:** 29 of 30 passed, 84–99 s a task on average; the one failure, a comment above a function, passed in the other two runs (`docs/BENCH-2GB.md`, Appendix Q) |
+| D1 | Claude Code against the repo's server, ten trivial edit tasks | tool calls and thinking come through intact. **Run 19 December, 3 runs:** 29 of 30 passed, 84–99 s a task on average; the one failure, a comment above a function, passed in the other two runs (`docs/BENCH-2GB.md`, Appendix Q). **Qwen4, 22 December, 3 runs:** 30 of 30, 97 s a task after the first two (Appendix U) |
 | D2 | The server's own tests, run on the box | overflow, cancel and parallel requests |
-| E1 | The repo's quality gate | done (`docs/BENCH-2GB.md`, Appendix M) |
+| E1 | The repo's quality gate | done (`docs/BENCH-2GB.md`, Appendix M). **Qwen4 behind the server, 21 December:** 21/22, missing `summary_moe`, after a fix to the server's end of Qwen4's thinking (Appendix U) |
 | E2 | Probability comparison on a longer code corpus of 16k+ tokens | firmer quality numbers (with M4's longer text) |
-| E3 | About ten small coding tasks with tests, driven end to end | the deciding measure, but hours of box time. **Run 19 December, 3 runs:** 27 of 30 passed, 9 in each run; csvline (quoted comma-separated fields) failed all three with an exception; 4 of 30 ran into the 30-minute limit, as the model, with no shell, cannot run the tests (`docs/BENCH-2GB.md`, Appendix Q) |
-| F1 | A session of several hours | slowdown over time, memory growth, crashes. **Run 18 December, 3 hours:** seven chats of 27k–100k tokens, 228 turns, no errors; 35 s mean to the first token after a chat's first turn, decode 16 → 9.5 tok/s as a chat grows, RAM steady at about 22,000 MiB (`docs/BENCH-2GB.md`, Appendix O) |
+| E3 | About ten small coding tasks with tests, driven end to end | the deciding measure, but hours of box time. **Run 19 December, 3 runs:** 27 of 30 passed, 9 in each run; csvline (quoted comma-separated fields) failed all three with an exception; 4 of 30 ran into the 30-minute limit, as the model, with no shell, cannot run the tests (`docs/BENCH-2GB.md`, Appendix Q). **Qwen4, 22 December, 3 runs:** 30 of 30, csvline too, 206 s a task on average, 840 s at most (Appendix U) |
+| F1 | A session of several hours | slowdown over time, memory growth, crashes. **Run 18 December, 3 hours:** seven chats of 27k–100k tokens, 228 turns, no errors; 35 s mean to the first token after a chat's first turn, decode 16 → 9.5 tok/s as a chat grows, RAM steady at about 22,000 MiB (`docs/BENCH-2GB.md`, Appendix O). **Qwen4, 21 December, 3 hours:** 147 turns in five chats, no errors; 58 s mean to the first token after a chat's first turn, decode 19.7 → 17.4 tok/s, RAM 29,666 → 31,965 MiB (Appendix U) |
 
 ### The attention caches in system RAM (from M5 on)
 

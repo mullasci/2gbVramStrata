@@ -343,7 +343,37 @@ Qwen4 had not been through the server before, and it took three fixes:
 
 Details: [Appendix T](#appendix-t).
 
-### 4.19 What is next
+### 4.19 Qwen4 in the agentic tests
+
+On 21–22 December Qwen4 UD-IQ2_XS went through the quality gate, B1, B2, F1, D1 and E3, behind the repository's
+server with the settings of Qwen3.6's runs (a 131,072-token context, the attention caches past 4,096 positions in RAM,
+`preserve_thinking` and the conversation cache on), three runs each and F1 for three hours ([Appendix U](#appendix-u)).
+
+| Test | Qwen3.6 UD-Q4_K_M (18–19 December) | Qwen4 UD-IQ2_XS (21–22 December) |
+|---|---|---|
+| Quality gate, 3 attempts a prompt | 21/22, missing `tool_loop` | 21/22, missing `summary_moe` (49 words for at most 45) |
+| B1: the first turn, 26,500 tokens | 261 s | 537 s |
+| B1: turns 2–20, read / waited | 38,847 tokens / 572 s | 38,582 tokens / 987 s |
+| B1: decode, turn 1 → 20 | 16.3 → 11.8 tok/s | 19.0 → 18.3 tok/s |
+| B2: the chat's turn after a side request | 1.1 s | 1.1–2.3 s |
+| F1: decode from 25,000 to past 100,000 tokens | 15.7 → 9.5 tok/s | 19.7 → 17.4 tok/s |
+| F1: turns in three hours, errors | 228, none | 147, none |
+| D1: passed, mean time a task | 29/30, 92 s | 30/30, 97 s (runs 2 and 3) |
+| E3: passed, mean time a task | 27/30, 471 s | 30/30, 206 s |
+
+- **Qwen4 reads a prompt at half Qwen3.6's rate** (49 tok/s against about 100 for a fresh one, 39 against 68 for a
+  turn's new 1,100–3,100 tokens), so every first token comes later; how to read it faster is the next item.
+- **Its decode hardly falls as a chat grows:** its indexer reads the same number of cache cells whatever the context,
+  where Qwen3.6's attention reads all of them. Past 75,000 tokens Qwen4 decodes 1.8× faster.
+- **E3 passed every task, csvline too,** which Qwen3.6 failed in all three runs, and in less than half the time: no
+  task came near the 30-minute limit (840 s at most). Qwen4 stops when its code is done.
+- **The gate found a server fault:** Qwen4's template writes its answer right after `</think>`, with no line break,
+  and the server took such an end after a quote (`..."Die Katze sitzt auf der Matte."</think>Die Katze...`) for a
+  quoted tag: the whole answer stayed in the reasoning and `lang_german` failed three times out of three with an empty
+  answer. The server now ends the reasoning at every `</think>` for a template that writes it so; the gate run again
+  passed it.
+
+### 4.20 What is next
 
 The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"); M0 to M7 are done.
 
@@ -2992,3 +3022,153 @@ together.
   prompt three times with a 300-token answer, another chat before the third, gives the same answer each time, with
   the conversation cache and without; and the build gives p1–p3's and c1's answers token for token as M7's plain
   greedy decoding did.
+
+<a id="appendix-u"></a>
+
+## Appendix U. Qwen4 in the agentic tests
+
+**Builds to reproduce:** the engine at `bd3cb462` (the C1–C3 commit), MMQ build, configured as
+[bench/2gb/m5/build.sh](../bench/2gb/m5/build.sh) does (`~/2gbvram/ag/build/strata-fourgbvram`); the server of this
+repository at the commit after `bd3cb462` (the `</think>` fix below), with Qwen4's tokenizer folder written by
+`tools/strata_tokenizer.py --gguf <file> --out <dir>`. The model: Unsloth's Qwen4 UD-IQ2_XS with the card's own
+settings and `--max-context 131072 --kv-resident 4096`; `preserve_thinking` on (the server's default on this card).
+Scripts in [bench/2gb/ag/](../bench/2gb/ag/): `gate.sh` (the quality gate), `item2.sh` (it, then B1 and B2 three times
+each and F1 for three hours, with [bench/agentic/agentic.py](../bench/agentic/agentic.py) as Appendix O's runs),
+`sum2.py` and `tab2.py` (the tables), `ag_record.py` (the runs into `bench.db`: suites `q4-gate`, `q4-gate-fixed`,
+`q4-b1`, `q4-b2`, `q4-f1` and `q4-d1e3`), and `d1e3/`: the server for D1 and E3 (`serve.sh`, `strata.json`) and
+`run.sh`, which runs [bench/agentic/claude_tasks.py](../bench/agentic/claude_tasks.py) on the PC, with Claude Code
+2.1.261 as in Appendix Q. 21 December (the ML350's clock): the gate 18:25–18:36, B1 18:36–19:55, B2 19:55–20:14, F1
+20:14–23:21, the gate again with the fixed server 23:38–23:49; 22 December: D1 05:45–06:43, E3 06:43–08:26.
+
+### The quality gate
+
+22 prompts, three attempts each, greedy. The first run passed 20: `summary_moe` (a summary of at most 45 words; the
+model wrote 49 every time) and `lang_german`, an empty answer every time. The model had answered; its reply was
+`The user wants a German translation ... "Die Katze sitzt auf der Matte."</think>Die Katze sitzt auf der Matte.`,
+and the server returned all of it as reasoning. The server tells a `</think>` the model quotes while it thinks from
+the end of its thinking by what is around it: written after a quote and followed by anything but a line break, it is
+a quote. Qwen3.6's template writes `</think>` and then two line breaks, and its model does the same; Qwen4's writes
+`'<think>' + reasoning + '</think>' + content`, and its model puts the answer right after the tag. The server now
+ends the reasoning at every `</think>` for a template that never writes a line break after it (`think_end_glued()`
+and the parser's `glued_end` in `serve/frontend.py`; [serve/test_qwen4_think.py](../serve/test_qwen4_think.py)). The
+gate again: 21/22, only `summary_moe` missing, 648 s.
+
+### B1: 20 tool turns on a system prompt of 24,576 tokens (3 runs)
+
+Appendix O's chat: each turn a tool call reading a file, 1,100–3,100 tokens of it back, an answer of at most 128
+tokens and "Go on.". Prompt, reused and read are the three runs' means.
+
+| Turn | Tokens it added | Prompt / reused / read | First token, runs 1 / 2 / 3 | Mean | Decode, tok/s |
+|---:|---:|---|---|---:|---:|
+| 1 | 1,282 | 26,528 / 0 / 26,528 | 537.0 / 537.9 / 536.2 | 537.0 s | 19.0 |
+| 2 | 1,506 | 28,117 / 26,527 / 1,590 | 36.9 / 36.8 / 36.9 | 36.8 s | 19.8 |
+| 3 | 2,865 | 31,053 / 28,116 / 2,937 | 69.2 / 69.1 / 68.7 | 69.0 s | 19.7 |
+| 4 | 2,578 | 33,706 / 31,052 / 2,654 | 63.3 / 63.1 / 63.1 | 63.2 s | 19.7 |
+| 5 | 1,408 | 35,164 / 33,705 / 1,459 | 35.5 / 35.4 / 35.5 | 35.5 s | 20.2 |
+| 6 | 1,140 | 36,362 / 35,163 / 1,199 | 29.5 / 29.4 / 29.5 | 29.5 s | 20.2 |
+| 7 | 2,796 | 39,227 / 36,361 / 2,867 | 69.1 / 69.0 / 69.1 | 69.0 s | 19.3 |
+| 8 | 2,848 | 42,120 / 39,226 / 2,894 | 71.5 / 71.4 / 71.5 | 71.5 s | 19.1 |
+| 9 | 1,961 | 44,148 / 42,119 / 2,029 | 51.2 / 51.1 / 51.0 | 51.1 s | 19.2 |
+| 10 | 2,324 | 46,514 / 44,153 / 2,361 | 60.3 / 60.2 / 59.6 | 60.1 s | 19.3 |
+| 11 | 1,115 | 47,682 / 46,531 / 1,151 | 30.3 / 30.2 / 30.2 | 30.2 s | 19.2 |
+| 12 | 1,061 | 48,800 / 47,699 / 1,101 | 28.9 / 28.8 / 28.9 | 28.9 s | 19.2 |
+| 13 | 1,911 | 50,788 / 48,817 / 1,971 | 51.9 / 51.7 / 51.8 | 51.8 s | 18.9 |
+| 14 | 1,142 | 51,991 / 50,805 / 1,186 | 31.1 / 31.0 / 31.0 | 31.1 s | 18.9 |
+| 15 | 1,932 | 53,986 / 52,008 / 1,978 | 52.8 / 52.7 / 52.8 | 52.7 s | 18.8 |
+| 16 | 3,054 | 57,089 / 54,003 / 3,086 | 82.4 / 82.4 / 82.6 | 82.5 s | 18.6 |
+| 17 | 1,978 | 59,125 / 57,106 / 2,019 | 55.9 / 55.8 / 55.8 | 55.8 s | 18.5 |
+| 18 | 1,969 | 61,139 / 59,142 / 1,997 | 54.9 / 54.8 / 54.9 | 54.8 s | 18.4 |
+| 19 | 2,906 | 64,093 / 61,156 / 2,937 | 80.9 / 80.8 / 80.8 | 80.8 s | 18.2 |
+| 20 | 1,112 | 65,277 / 64,110 / 1,167 | 32.6 / 32.5 / 32.5 | 32.5 s | 18.3 |
+| **2–20** | 37,606 | read **38,582** | **988 / 986 / 986 s** | **987 s** | |
+
+- **Every turn reused everything up to the previous prompt's end** and read only what it added, as Qwen3.6 did with
+  `preserve_thinking`: Qwen4's template keeps the thinking of earlier turns too (its `preserve_thinking` is on by
+  default).
+- **Reading is the cost:** 49 tok/s for the first turn's 26,528 tokens and 39 tok/s for the later turns' new
+  tokens, against Qwen3.6's 102 and 68. Turns 2–20 waited 987 s in all, against 572.
+- **Decode stays at 18–20 tok/s** to 65,000 tokens, where Qwen3.6's fell from 16.3 to 11.8.
+- **The three runs are the same to 0.1–0.6 s a turn.**
+
+### B2: an edited message and a side request, with the conversation cache (3 runs)
+
+`--conversation-cache-mib 4096 --conversation-cache-slots 4`, a system prompt of 16,384 tokens.
+
+| Step | Run 1: prompt / reused / first token | Run 2 | Run 3 | Mean first token |
+|---|---|---|---|---:|
+| The first request | 16,811 / 0 / 322.1 s | 16,811 / 0 / 322.6 s | 16,811 / 0 / 322.6 s | 322.4 s |
+| The same request, its last message edited | 16,811 / 14,336 / 53.6 s | 16,811 / 14,336 / 53.6 s | 16,811 / 14,336 / 53.3 s | 53.5 s |
+| The next turn | 16,844 / 16,810 / 1.8 s | 16,849 / 16,810 / 1.3 s | 16,889 / 16,810 / 1.9 s | 1.7 s |
+| A side request: a new chat, "What is 17 times 23?" | 33 / 0 / 1.1 s | 33 / 0 / 0.9 s | 33 / 0 / 0.9 s | 1.0 s |
+| The chat's next turn, after the side request | 16,877 / 16,843 / 1.6 s | 16,877 / 16,848 / 1.1 s | 16,961 / 16,888 / 2.3 s | 1.7 s |
+
+- **As with Qwen3.6, the chat survives both:** the edit reuses the last checkpoint before it, and after the side
+  request the chat's turn reads only its own new message. The checkpoints now carry the n-gram layer's last tokens
+  (Appendix T), and a restored chat goes on with them.
+
+### F1: three hours of B1's turns, a new chat past 100,000 tokens (1 run)
+
+| Chat | Started at minute | Turns | Prompt, first → last turn | First turn's wait | Later turns: wait mean / most | Later turns: read mean / most | Decode, first → last turn | RAM, MiB |
+|---:|---:|---:|---|---:|---|---|---|---|
+| 1 | 9.1 | 37 | 26,878 → 101,609 | 543.9 s | 58.0 / 98.2 s | 2,063 / 3,090 | 18.1 → 17.5 | 29,666–31,621 |
+| 2 | 53.8 | 36 | 26,649 → 101,617 | 538.5 s | 59.5 / 90.2 s | 2,121 / 3,056 | 20.6 → 17.2 | 31,622–31,854 |
+| 3 | 98.9 | 36 | 27,662 → 100,238 | 560.9 s | 57.6 / 97.2 s | 2,060 / 3,063 | 20.1 → 17.6 | 31,860–31,935 |
+| 4 | 142.7 | 37 | 27,670 → 101,266 | 561.5 s | 56.9 / 99.0 s | 2,027 / 3,083 | 18.7 → 17.3 | 31,937–31,963 |
+| 5 | 186.9 | 1 | 27,063 (the three hours ended) | 547.4 s | – | – | 20.2 | 31,965 |
+
+- **147 turns, no errors,** and every turn after a chat's first read only what it added.
+- **Decode by the chat's length:** 19.7 tok/s on average at 25,000–50,000 tokens, 19.2 at 50,000–75,000, 17.8 at
+  75,000–100,000 and 17.4 past 100,000 (Qwen3.6: 15.7, 12.6, 10.3 and 9.5).
+- **Memory:** 1,956 MiB of the card throughout; RAM 29,666 MiB at the first turn and 31,965 at the last (peak
+  32,857), 2,300 MiB more over three hours, most of it in the first chat (1,955 MiB) and 1–232 MiB a chat after it.
+  Qwen3.6's 22,000 MiB did not grow. Where the difference goes was not looked into.
+- **Fewer turns than Qwen3.6's 228:** each chat's first turn takes 9 minutes, and the later ones 58 s on average
+  against 35.
+
+### D1 and E3: Claude Code against the server (3 runs each)
+
+The same tasks and checks as Appendix Q; each cell is the result, the time and Claude Code's turns.
+
+**D1:**
+
+| Task | Run 1 | Run 2 | Run 3 | Passed | Mean time |
+|---|---|---|---|---:|---:|
+| rename | pass, 370 s, 4 | pass, 100 s, 4 | pass, 100 s, 4 | 3 | 190 s |
+| constant | pass, 394 s, 4 | pass, 98 s, 4 | pass, 97 s, 4 | 3 | 196 s |
+| docstring | pass, 103 s, 4 | pass, 100 s, 4 | pass, 99 s, 4 | 3 | 101 s |
+| default | pass, 98 s, 4 | pass, 100 s, 4 | pass, 98 s, 4 | 3 | 99 s |
+| fstring | pass, 98 s, 4 | pass, 98 s, 4 | pass, 99 s, 4 | 3 | 98 s |
+| json | pass, 93 s, 3 | pass, 96 s, 4 | pass, 96 s, 4 | 3 | 95 s |
+| version | pass, 94 s, 3 | pass, 98 s, 4 | pass, 99 s, 4 | 3 | 97 s |
+| readme | pass, 95 s, 3 | pass, 95 s, 3 | pass, 94 s, 3 | 3 | 95 s |
+| newfile | pass, 88 s, 2 | pass, 88 s, 2 | pass, 87 s, 2 | 3 | 88 s |
+| comment | pass, 98 s, 4 | pass, 98 s, 4 | pass, 98 s, 4 | 3 | 98 s |
+| **Run** | **10/10, 153.2 s, 25.5 min** | **10/10, 96.8 s, 16.1 min** | **10/10, 96.8 s, 16.1 min** | **30/30** | **115.6 s** |
+
+- **The first two tasks of run 1 took 370 and 394 s,** as the server had just started and the engine read Claude
+  Code's prompt of about 18,100 tokens with nothing cached (Qwen3.6's runs had a trial task before them, 238 s).
+  After them each task read about 4,000 tokens fresh, the rest from the engine's cache, and took 87–103 s.
+
+**E3:**
+
+| Task | Run 1 | Run 2 | Run 3 | Passed | Mean time |
+|---|---|---|---|---:|---:|
+| palindrome | pass, 127 s, 7 | pass, 116 s, 6 | pass, 128 s, 6 | 3 | 123 s |
+| roman | pass, 168 s, 8 | pass, 257 s, 7 | pass, 163 s, 6 | 3 | 196 s |
+| intervals | pass, 139 s, 5 | pass, 168 s, 6 | pass, 260 s, 7 | 3 | 189 s |
+| wordcount | pass, 148 s, 6 | pass, 154 s, 5 | pass, 149 s, 5 | 3 | 150 s |
+| flatten | pass, 182 s, 6 | pass, 165 s, 6 | pass, 140 s, 6 | 3 | 162 s |
+| dedupe | pass, 180 s, 6 | pass, 161 s, 7 | pass, 192 s, 7 | 3 | 178 s |
+| bsearch | pass, 211 s, 7 | pass, 176 s, 6 | pass, 175 s, 6 | 3 | 187 s |
+| csvline | pass, 227 s, 6 | pass, 310 s, 6 | pass, 205 s, 6 | 3 | 248 s |
+| transpose | pass, 132 s, 6 | pass, 126 s, 6 | pass, 143 s, 6 | 3 | 134 s |
+| rle | pass, 302 s, 6 | pass, 327 s, 6 | pass, 840 s, 10 | 3 | 490 s |
+| **Run** | **10/10, 181.6 s, 30.3 min** | **10/10, 195.9 s, 32.7 min** | **10/10, 239.5 s, 39.9 min** | **30/30** | **205.7 s** |
+
+- **csvline passed in all three runs,** which Qwen3.6 failed in all three.
+- **No task came near the 30-minute limit** (840 s at most, 5–10 turns). Qwen3.6 ran into it four times, three of them
+  with code that already passed; Qwen4 stopped once its code was written, although it cannot run the tests either.
+- **A first attempt at D1 and E3 does not count:** two copies of `run.sh` ran at once against the one server
+  (21 December 23:49 to 22 December 04:43, the PC's clock), each task's time doubled by the other's requests. Its
+  results are kept apart and not in `bench.db`. Of its 117 finished tasks, 116 passed; the failure was rle, in one
+  E3 run, with tests that failed.

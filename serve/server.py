@@ -62,7 +62,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.sh) as well as a module
 from serve import frontend as serve_frontend  # noqa: E402
 from serve.frontend import (INK_END, INK_MSG, INK_TEXT_OPEN, THINK_END, ChatTemplate, Event, InklingOutputParser,  # noqa: E402
-                            OutputParser, anthropic_to_messages, ends_in_a_quote, forced_call, gemma_model_turn,
+                            OutputParser, anthropic_to_messages, ends_in_a_quote, think_end_glued, forced_call, gemma_model_turn,
                             images_of, inkling_forced_call, literal_tags, mark_think_literals, openai_to_messages,
                             tool_choice_of, unmark_think_literals, use_family)
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
@@ -6445,7 +6445,8 @@ class Service:
         if self.text_open_ids:                          # Inkling 2: the prompt opened the reply's text block
             opened = ids[-len(self.text_open_ids):] == self.text_open_ids
         parser = self.parser_cls(thinking=thinking, tools=tools, stream_tools=True, recover=self.tool_call_recovery,
-                                 call_format=self.call_format, opened=opened)
+                                 call_format=self.call_format, opened=opened,
+                                 glued_end=think_end_glued(getattr(self.template, "source", "") or ""))
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         run_tok, run_len, repeated = None, 0, False     # #606: the current run of one repeated token
         thinking_n = 0                                  # tokens written while thinking (Responses' reasoning_tokens)
