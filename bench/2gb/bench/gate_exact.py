@@ -2,12 +2,12 @@
 weights dequantized from the GGUF), against the engine's and llama.cpp's: which of the two is nearer.
    xn (identical in both) -> down = W_down xn (Q8_0 rows 0..255 of hc_attn_down_inject) -> lo = silu(down / 4)
    -> gate = W_up lo (Q6_K hc_attn_up)."""
-import array, math, struct, sys
-sys.path.insert(0, "/home/mullasci/2gbvram/bench")
+import array, math, os, struct, sys
+sys.path.insert(0, os.path.expanduser("~/2gbvram/bench"))
 import gguf_reader as G
 
 VE, VL = sys.argv[1:3]
-PATH = "/home/mullasci/2gbvram/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"
+PATH = os.path.expanduser("~/2gbvram/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf")
 g = G.GGUFFile(PATH)
 T = {t.name: t for t in g.tensors}
 

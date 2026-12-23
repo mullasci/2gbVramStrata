@@ -12,11 +12,11 @@ echo "$(date "+%F %T") post3: relabel m5-grid-h32k-pb384 as -pb128, then the gri
 (
     exec 9>"$W/bench.lock"; flock 9
     python3 - <<'PY'
-import json, sqlite3
-c = sqlite3.connect("/home/mullasci/2gbvram/results/bench.db")
+import json, os, sqlite3
+c = sqlite3.connect(os.path.expanduser("~/2gbvram/results/bench.db"))
 n = c.execute("UPDATE runs SET suite = 'm5-grid-h32k-pb128' WHERE suite = 'm5-grid-h32k-pb384'").rowcount
 c.commit()
-p = "/home/mullasci/2gbvram/results/runs.jsonl"
+p = os.path.expanduser("~/2gbvram/results/runs.jsonl")
 lines = open(p).read().splitlines()
 out, m = [], 0
 for l in lines:

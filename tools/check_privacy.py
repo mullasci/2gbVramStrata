@@ -11,6 +11,9 @@ The check walks `git ls-files` and reads every tracked text file. It ignores the
 community result archives (bench/results/2026-09-*, -10-*, -11-*), which are historical
 donor records rather than this fork's own evidence, and skips binary files.
 
+Any home directory counts as a personal path but the example names in EXAMPLES, and any
+private network address but the ones the server's own tests and tools need.
+
 Exit status is 1 with `file:line` diagnostics on any violation, 0 otherwise.
 """
 from __future__ import annotations
@@ -34,11 +37,17 @@ ROOT_FILE_RULES = (
     ("local run script is tracked", re.compile(r"^run-[^/]*\.sh$")),
 )
 
+# Accounts that are nobody's here: the docs' and the tests' examples, and upstream's test machines.
+EXAMPLES = r"(?:you|me|user|bob|zed|someone|someone_else|ai|ai-server)"
+# Files whose private addresses are examples or address ranges.
+ADDRESSES_OK = re.compile(r"^(?:serve/|sycl/|tools/test_)")
+
 # Personal paths, private workflow names, and credentials, searched in file contents.
 CONTENT_RULES = (
-    ("personal path", re.compile(r"/home/ilia")),
-    ("personal path", re.compile(r"C:\\Users\\ilia")),           # C:\Users\ilia
-    ("personal path", re.compile(r"C:\\\\Users\\\\ilia")),       # C:\\Users\\ilia in JSON
+    # /home/NAME, and C:\Users\NAME with either slash, once or (in JSON) twice
+    ("personal path", re.compile(rf"/home/(?!{EXAMPLES}\b(?!-))[A-Za-z0-9_][\w.-]*", re.I)),
+    ("personal path", re.compile(rf"\b[A-Z]:[\\/]+Users[\\/]+(?!{EXAMPLES}\b(?!-))[A-Za-z0-9_][\w.-]*", re.I)),
+    ("private address", re.compile(r"(?<![\d.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?!\.?\d)")),
     ("personal path", re.compile(r"Документы/OpenCode")),
     ("personal path", re.compile(r"\\u0414\\u043e\\u043a\\u0443\\u043c\\u0435\\u043d\\u0442\\u044b/OpenCode")),
     ("agent scratch path", re.compile(r"\.gemini/antigravity")),
@@ -97,6 +106,8 @@ def content_violations(path: str, text: str) -> list[str]:
     hits = []
     for number, line in enumerate(text.splitlines(), 1):
         for reason, pattern in CONTENT_RULES:
+            if reason == "private address" and ADDRESSES_OK.match(path):
+                continue
             if pattern.search(line):
                 hits.append(f"{path}:{number}: {reason}: {line.strip()[:160]}")
     return hits

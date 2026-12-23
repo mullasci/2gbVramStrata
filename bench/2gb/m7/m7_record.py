@@ -1,7 +1,7 @@
 """m7_record.py SUITE LOG - the head ring's runs from m7r.sh's or m7long.sh's log into bench.db (record.py), one row a
 run that ended (exit 0): tok/s, prompt tok/s, the guesses right, the answer against plain greedy's, peak VRAM and RSS
 (m7long.sh only)."""
-import json, re, subprocess, sys
+import json, os, re, subprocess, sys
 
 suite, log = sys.argv[1], sys.argv[2]
 gov = open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read().strip()
@@ -23,7 +23,7 @@ for line in open(log):
            "prompt_tps": float(g(r"prompt \d+ tokens ([0-9.]+) tok/s") or 0),
            "guesses_right": int(guessed.group(1)) if guessed and cfg != "plain" else None,
            "guesses": int(guessed.group(2)) if guessed and cfg != "plain" else None, "same_as_plain": same,
-           "time_logged": t, "rss_mib": int(rss) if rss else None, "stats": stats}
-    subprocess.run(["python3", "/home/mullasci/2gbvram/bench/record.py"], input=json.dumps(rec), text=True, check=True)
+           "time": t, "rss_mib": int(rss) if rss else None, "stats": stats}
+    subprocess.run(["python3", os.path.expanduser("~/2gbvram/bench/record.py")], input=json.dumps(rec), text=True, check=True)
     n += 1
 print("%d rows recorded (suite %s)" % (n, suite))

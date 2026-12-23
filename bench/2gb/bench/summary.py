@@ -38,8 +38,9 @@ for (s, tool, test, fa, th), rs in groups.items():
         print("| tool | test | FA | threads | " + " | ".join(f"run {i} t/s" for i in range(1, n + 1))
               + " | mean | min-max | spread | peak VRAM MiB, each run |")
         print("|---|---|---|---:|" + "---:|" * n + "---:|---:|---:|---|")
-    good = [r["tps"] for r in rs if r["exit"] == 0 and r["tps"] is not None]
-    cells = [f"{r['tps']:.2f}" if r["exit"] == 0 and r["tps"] is not None else f"failed ({r['exit']})" for r in rs]
+    # a run that ended well may have no rate: a gate's prompt, a whole task of an agent (0 in some old rows)
+    good = [r["tps"] for r in rs if r["exit"] == 0 and r["tps"]]
+    cells = [f"{r['tps']:.2f}" if r["exit"] == 0 and r["tps"] else f"failed ({r['exit']})" if r["exit"] else "-" for r in rs]
     cells += [""] * (n - len(cells))
     if good:
         mean = statistics.mean(good)

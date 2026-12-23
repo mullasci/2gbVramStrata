@@ -18,10 +18,10 @@ one() {   # one NAME MODEL SHARE TAG ENGINE-ARGS...
         say "STOP: the governor or the bias changed"; exit 1
     fi
     python3 - "$G/$id.cfg.json" "$E" "$model" "$name" "$G/$id.engine.log" "$PORT" "$@" --cpu-share "$share" <<'PY'
-import json, sys
+import json, os, sys
 cfg, exe, model, name, log, port, *extra = sys.argv[1:]
 json.dump({"exe": exe, "args": ["--model", model, "--max-context", "24576", "--threads", "10"] + extra,
-           "cwd": "/home/mullasci/2gbvram/2gbVramStrata", "tokenizer": "/home/mullasci/2gbvram/tok/qwen36/tokenizer",
+           "cwd": os.path.expanduser("~/2gbvram/2gbVramStrata"), "tokenizer": os.path.expanduser("~/2gbvram/tok/qwen36/tokenizer"),
            "model_name": name, "display_name": name, "log": log, "port": int(port)}, open(cfg, "w"), indent=1)
 PY
     (
@@ -60,7 +60,7 @@ for row in d["rows"]:
                "governor": open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read().strip(),
                "wall_ms": int(a["seconds"] * 1000), "n_prompt": u.get("prompt_tokens"), "n_gen": u.get("completion_tokens"),
                "variant": name, "pass": a["pass"], "reasoning_chars": a["reasoning_chars"], "answer": a["answer"][:400]}
-        subprocess.run(["python3", "/home/mullasci/2gbvram/bench/record.py"], input=json.dumps(rec), text=True, check=True)
+        subprocess.run(["python3", os.path.expanduser("~/2gbvram/bench/record.py")], input=json.dumps(rec), text=True, check=True)
 PY
 }
 M2=$W/models/Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf; M3=$W/models/Qwen3.6-35B-A3B-UD-Q3_K_M.gguf; M4=$W/models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf

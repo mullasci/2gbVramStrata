@@ -7,7 +7,7 @@ mkdir -p "$N"; rm -f "$N/DONE"
 say() { echo "$(date "+%F %T") $*" | tee -a "$LOG" >&2; }
 cd "$W" || exit 1
 until [ -f "$W/night4/DONE" ]; do
-    pgrep -f "^bash /home/mullasci/2gbvram/bench/night4.sh" > /dev/null || break
+    pgrep -f "^bash $HOME/2gbvram/bench/night4.sh" > /dev/null || break
     sleep 15
 done
 python3 bench/fix_hostbw2.py >> "$LOG" 2>&1

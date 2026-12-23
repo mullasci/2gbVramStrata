@@ -12,9 +12,10 @@ L=$N/long; mkdir -p "$L"
 if [ ! -s "$L/ref.ids" ]; then
     cd "$W/2gbVramStrata" || exit 1
     PYTHONPATH=$W/pylib:$W/2gbVramStrata/tools python3 - "$W/prompts/plong.ids" "$L/plong.ids" <<'PY'
+import os
 import sys, strata_tokenizer as ST
-q36 = ST.Tokenizer.from_dir("/home/mullasci/2gbvram/tok/qwen36/tokenizer")
-q4 = ST.Tokenizer.from_gguf("/home/mullasci/2gbvram/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf")
+q36 = ST.Tokenizer.from_dir(os.path.expanduser("~/2gbvram/tok/qwen36/tokenizer"))
+q4 = ST.Tokenizer.from_gguf(os.path.expanduser("~/2gbvram/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"))
 text = q36.decode([int(x) for x in open(sys.argv[1]).read().split(",")])
 # Qwen4's assistant turn with thinking off: "<think></think>" where Qwen3.6's has "<think>\n\n</think>\n\n"
 head, sep, _ = text.rpartition("<|im_start|>assistant\n")

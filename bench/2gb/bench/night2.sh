@@ -16,7 +16,7 @@ fail() { say "FAILED: $*"; echo "$*" > "$N/FAILED"; exit 1; }
 cd "$W" || exit 1
 say "waiting for night.sh"
 until [ -f "$W/night/DONE" ]; do
-    pgrep -f "^bash /home/mullasci/2gbvram/bench/night.sh" > /dev/null || [ -f "$W/night/DONE" ] || fail "night.sh ended without DONE"
+    pgrep -f "^bash $HOME/2gbvram/bench/night.sh" > /dev/null || [ -f "$W/night/DONE" ] || fail "night.sh ended without DONE"
     sleep 60
 done
 E=bench/ebench.sh

@@ -1,7 +1,7 @@
 """m6_record.py SUITE LOG [SINCE] - M6's runs from m6r.sh's or m6long.sh's log into bench.db (record.py), one row a
 run that ended (exit 0): tok/s, prompt tok/s, the guesses right, tokens against plain decoding, peak VRAM, RSS, the
 answer. SINCE ("YYYY-MM-DD HH:MM:SS") skips older lines."""
-import json, re, subprocess, sys
+import json, os, re, subprocess, sys
 
 suite, log = sys.argv[1], sys.argv[2]
 since = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -24,10 +24,10 @@ for line in open(log):
            "args": {"draft": "", "plain": "--no-draft", "whole": "STRATA_MTP_HNORM=whole"}[cfg],
            "variant": cfg, "prompt_tps": float(g(r"^prompt \d+ tokens ([0-9.]+) tok/s") or 0),
            "guesses_right": int(guessed.group(1)) if guessed else None,
-           "guesses": int(guessed.group(2)) if guessed else None, "same_as_plain": same, "time_logged": t,
+           "guesses": int(guessed.group(2)) if guessed else None, "same_as_plain": same, "time": t,
            "rss_mib": int(rss) if rss else None, "stats": stats}
     if " | answer " in rest:
         rec["answer"] = rest.split(" | answer ", 1)[1]
-    subprocess.run(["python3", "/home/mullasci/2gbvram/bench/record.py"], input=json.dumps(rec), text=True, check=True)
+    subprocess.run(["python3", os.path.expanduser("~/2gbvram/bench/record.py")], input=json.dumps(rec), text=True, check=True)
     n += 1
 print("%d rows recorded (suite %s)" % (n, suite))

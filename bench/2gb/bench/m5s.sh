@@ -29,12 +29,12 @@ M=$W/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf
             ngen=$(echo "$line" | sed -n 's/.*generated \([0-9]*\) tokens.*/\1/p')
             say "[$SUITE] $p run $run: exit $rc, $tps tok/s ($ngen tokens), prompt $ptps tok/s, peak $peak MiB"
             python3 - "$SUITE" "$p" "$run" "$rc" "${tps:-0}" "$peak" "$(( (t1 - t0) / 1000000 ))" "${ngen:-0}" "$gov" "$*" "$line" <<'PY'
-import json, subprocess, sys
+import json, os, subprocess, sys
 suite, p, run, rc, tps, peak, ms, ngen, gov, args, line = sys.argv[1:]
 rec = {"suite": suite, "tool": "strata-fourgbvram", "test": p, "run": int(run), "exit": int(rc), "tps": float(tps),
        "peak_mib": int(peak), "wall_ms": int(ms), "n_gen": int(ngen), "governor": gov,
        "model": "Qwen4-35B-A3B-UD-IQ2_XS", "args": args, "stats": line}
-subprocess.run(["python3", "/home/mullasci/2gbvram/bench/record.py"], input=json.dumps(rec), text=True, check=True)
+subprocess.run(["python3", os.path.expanduser("~/2gbvram/bench/record.py")], input=json.dumps(rec), text=True, check=True)
 PY
         done
     done

@@ -15,12 +15,12 @@ PORT=8095
 gate() {   # gate NAME MODEL ENGINE-ARGS...
     local name=$1 model=$2; shift 2
     python3 - "$G/$name.cfg.json" "$E" "$model" "$name" "$@" <<'EOF'
-import json, sys
+import json, os, sys
 cfg, exe, model, name, *extra = sys.argv[1:]
 args = ["--model", model, "--max-context", "24576", "--threads", "10"] + extra
-json.dump({"exe": exe, "args": args, "cwd": "/home/mullasci/2gbvram/2gbVramStrata",
-           "tokenizer": "/home/mullasci/2gbvram/tok/qwen36/tokenizer", "model_name": name,
-           "display_name": name, "log": f"/home/mullasci/2gbvram/gate/{name}.engine.log", "port": 8095},
+json.dump({"exe": exe, "args": args, "cwd": os.path.expanduser("~/2gbvram/2gbVramStrata"),
+           "tokenizer": os.path.expanduser("~/2gbvram/tok/qwen36/tokenizer"), "model_name": name,
+           "display_name": name, "log": os.path.expanduser(f"~/2gbvram/gate/{name}.engine.log"), "port": 8095},
           open(cfg, "w"), indent=1)
 EOF
     (
@@ -68,7 +68,7 @@ for row in d["rows"]:
                "wall_ms": int(a["seconds"] * 1000), "n_prompt": u.get("prompt_tokens"),
                "n_gen": u.get("completion_tokens"), "variant": name, "pass": a["pass"],
                "reasoning_chars": a["reasoning_chars"], "answer": a["answer"][:400]}
-        subprocess.run(["python3", "/home/mullasci/2gbvram/bench/record.py"], input=json.dumps(rec), text=True,
+        subprocess.run(["python3", os.path.expanduser("~/2gbvram/bench/record.py")], input=json.dumps(rec), text=True,
                        check=True)
 print(f"{name}: {d['passed']}/{d['total']} every attempt, {d['passed_any']}/{d['total']} at least once")
 EOF

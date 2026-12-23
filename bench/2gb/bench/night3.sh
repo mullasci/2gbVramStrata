@@ -14,7 +14,7 @@ say() { echo "$(date "+%F %T") $*" | tee -a "$LOG" >&2; }
 cd "$W" || exit 1
 say "waiting for night2.sh"
 until [ -f "$W/night2/DONE" ] || [ -f "$W/night2/FAILED" ]; do
-    pgrep -f "^bash /home/mullasci/2gbvram/bench/night2.sh" > /dev/null || break
+    pgrep -f "^bash $HOME/2gbvram/bench/night2.sh" > /dev/null || break
     sleep 30
 done
 L=bench/lbench.sh; E=bench/ebench.sh

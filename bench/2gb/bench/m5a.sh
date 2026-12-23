@@ -34,8 +34,9 @@ EOF
     say "$p: llama.cpp 128 tokens, exit $? after $(( $(date +%s) - t0 )) s: $(cut -c1-200 "$N/ref-$p.ids")"
 done
 PYTHONPATH=$W/pylib:$W/2gbVramStrata/tools python3 - "$N" <<'EOF' >> "$LOG" 2>&1
+import os
 import sys, strata_tokenizer as ST
-t = ST.Tokenizer.from_gguf("/home/mullasci/2gbvram/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf")
+t = ST.Tokenizer.from_gguf(os.path.expanduser("~/2gbvram/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"))
 for p in ("p1", "p2", "p3"):
     ids = [int(x) for x in open(f"{sys.argv[1]}/ref-{p}.ids").read().split(",")]
     print(f"--- {p}: {t.decode(ids)!r}")

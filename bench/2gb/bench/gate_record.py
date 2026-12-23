@@ -12,7 +12,7 @@ for row in d["rows"]:
                "wall_ms": int(a["seconds"] * 1000), "n_prompt": u.get("prompt_tokens"),
                "n_gen": u.get("completion_tokens"), "variant": name, "pass": a["pass"],
                "reasoning_chars": a["reasoning_chars"], "answer": a["answer"][:400]}
-        subprocess.run(["python3", "/home/mullasci/2gbvram/bench/record.py"], input=json.dumps(rec), text=True,
+        subprocess.run(["python3", os.path.expanduser("~/2gbvram/bench/record.py")], input=json.dumps(rec), text=True,
                        check=True)
         n += 1
 print("%s: %d/%d every attempt, %d/%d at least once; %d rows recorded" %
