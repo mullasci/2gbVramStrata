@@ -15,6 +15,7 @@
 #pragma once
 
 #include "cpu_experts.hpp"
+#include "head_ring.hpp"
 #include "kv_policy.hpp"
 #include "miss_policy.hpp"
 #include "strata/fourgbvram/kernels.hpp"
@@ -325,6 +326,10 @@ public:
 
     /// Forget the sequence.
     void reset();
+    /// A request that goes on from these tokens (load_state(), or the sequence as it stands) begins: --head-ring's
+    /// rows become the ones these tokens alone leave, so that its answer does not depend on the requests before it.
+    /// reset() does this with none.
+    void head_context(const int32_t* tokens, int64_t n);
     /// STRATA_FREEZE_EXPERTS: lift the freeze for the caller's own cache change (the serve VRAM
     /// resize); refreeze_experts() puts it back, and the resized cache is what every request reads.
     void unfreeze_experts();
@@ -791,20 +796,17 @@ protected:
     float* h_head_ = nullptr;            ///< pinned: head_logits()' rows (n_embd_ each) and the CPU's logits
     std::vector<uint8_t> head_act_;      ///< the rows quantized for the CPU's dot products
     int head_cap_ = 0;                   ///< the rows h_head_ holds
-    // --head-ring: the card's rows from head_base_ on hold tokens the context has had, the oldest one replaced
-    // first (head_note()).  The card's row s is token head_ids_[s], token t is the card's row head_slot_[t] or not
-    // on the card (-1).  Without a ring both are empty and row s is token s.
-    int head_base_ = 0, head_next_ = 0;
-    std::vector<int32_t> head_ids_, head_slot_;
-    std::vector<uint8_t> head_dirty_;
+    HeadRing head_;                      ///< --head-ring: which tokens the card's rows are
     const uint8_t* head_file_ = nullptr;   ///< every row of the output's matrix, in the mapped file
     uint8_t* h_ring_ = nullptr;            ///< pinned: the ring's rows on their way to the card
     void* ev_ring_ = nullptr;              ///< h_ring_'s last copy
     /// The tokens a call takes into the ring, their rows to the card (on the stream, before the call's launches).
     void head_note(const int32_t* tokens, int n);
+    /// The ring's rows the card does not have yet, to the card.
+    void head_send();
     /// The token of the card's head row `slot` (a guess's).
     int32_t head_token(int32_t slot) const {
-        return head_ids_.empty() || slot < 0 || slot >= (int32_t) head_ids_.size() ? slot : head_ids_[(size_t) slot];
+        return !head_.on() || slot < 0 || slot >= head_card_ ? slot : head_.token((size_t) slot);
     }
     const MetaValue* meta_in(const Shards& g, const char* key) const;
     /// A number of the model's shape, which its file must have.

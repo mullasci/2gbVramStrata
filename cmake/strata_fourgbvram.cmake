@@ -17,6 +17,8 @@ if(STRATA_BUILD_TESTS)
   add_executable(fourgbvram_guesses_test src/fourgbvram/guesses_test.cpp src/spec/draft_policy.cpp)
   target_include_directories(fourgbvram_guesses_test PRIVATE include)
   add_test(NAME fourgbvram_guesses_test COMMAND fourgbvram_guesses_test)
+  add_executable(fourgbvram_head_ring_test src/fourgbvram/head_ring_test.cpp)
+  add_test(NAME fourgbvram_head_ring_test COMMAND fourgbvram_head_ring_test)
 
 endif()
 
