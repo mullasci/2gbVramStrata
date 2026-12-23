@@ -44,7 +44,7 @@ prompt reads are the build of section 4.20's (23 December, [Appendix V](#appendi
   tool calls, is a near-tie for UD-Q4_K_M and UD-Q2_K_XL (7 of 12 roundings pass) and a failure for UD-Q3_K_M.
 - **Qwen4 runs on the card** at 19 tok/s without its draft and 20–26 tok/s with it (M6), the draft's tokens the same as
   without it in every run. Its tokens are llama.cpp's on p2; on p1 and p3 the two part after 5 and 14 tokens, and on
-  source code they are much further apart than on the model's own answers, most of it by rounding (section 4.20).
+  plain source code both have the same likeliest token at 97.8% of the positions (section 4.20).
 
 ## 3. How it was measured
 
@@ -418,10 +418,10 @@ context:
   work Qwen3.6 does not have.
 - **Peak VRAM is the same,** and the quality gate too (21/22, the same prompt missed); three of its answers are worded
   differently, as the CPU's experts and the tiled product round differently.
-- **The change did not move Qwen4 away from llama.cpp:** over 2,050 positions of source code the KL to llama.cpp is
-  0.43 with it and 0.44 without. **Both are far above [Appendix N](#appendix-n)'s 0.002–0.031,** which came from the
-  model's own answers. Most of it is rounding: llama.cpp is 0.32 from itself when only its micro-batch size changes, so
-  sensitive is this 2-bit file. The rest is a real difference, not explained yet.
+- **The change did not move Qwen4 away from llama.cpp:** over 2,050 positions the KL to llama.cpp is 0.43 with it and
+  0.44 without. That text was a poor yardstick: code inside a chat's user turn, where llama.cpp is 0.32 from itself. **On
+  the same code as plain text the engine is 0.009 from llama.cpp, with the same likeliest token at 97.8% of 3,073
+  positions,** and llama.cpp 0.006 from itself ([Appendix V](#appendix-v)).
 - **The times in sections 4.13 to 4.19 are from before this change:** first tokens there, and the 780M's lead in section
   4.14, would now be smaller. B1, F1, D1 and E3 were not run again.
 
@@ -659,7 +659,7 @@ On the ML350, under `~/2gbvram/`:
 | The quality gate | `gate-fix/` (18 December, the fixed share; `bench/gate-fix.sh`) and `gate/` (17 December; `bench/gate.sh`): the gate's log, each model's run config, server log, `run.py`'s JSON and text. Suites m4-gate-fix and m4-gate, one row an attempt. `tlsweep/` (`bench/tlsweep.sh`, suite tl-sweep): `tool_loop` at each share: for each run its config, server and engine logs, and `run.py`'s JSON and text |
 | M7 | `m7/`: the prompts' ids (`c1.ids` to `c3.ids`, `s1.ids`, `a32000.ids`, `a64000.ids`, `a120000.ids`), `order.txt` (the ranked tokens), `m7r/`, `m7s/` and `m7long/` (each run's answer and stderr, and the log) |
 | The prompt read (section 4.20) | `i3/`: `var.txt` and `var/` (the variants), `long/` (the long prompts' answers, stderr and log), `gate/`, `i3plong.txt`, and `kl/past/` and `kl/dense/` (each position's distance from llama.cpp, TSV) |
-| The review of 23 December | `review/`: `llspec/` (llama.cpp with its draft), `cpuonly.txt`, `ring/` (the head ring before), and `rf/check/` and `rf/check.txt` (after) |
+| The review of 23 December | `review/`: `llspec/` (llama.cpp with its draft), `cpuonly.txt`, `ring/` (the head ring before), `kl4/` (Qwen4 against llama.cpp on both texts: each position's distance, TSV), and `rf/check/` and `rf/check.txt` (the head ring after) |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -3383,9 +3383,30 @@ each.
   One lasting difference is known, llama.cpp's coarser quantization in the hyper-connections' gate
   ([Appendix N](#appendix-n)); whether it explains this is not measured. Perplexity shows no loss: three of the
   engine's four lie between llama.cpp's two, the fourth ("before", 6.96) above them.
-- **[Appendix N](#appendix-n)'s 0.002–0.031 came from the model's own greedy answers,** where it is sure of nearly every
-  token. Here the text is given. The two are not comparable, and these are the harder test.
-- **One greedy run says little about this file's quality,** as rounding alone changes what it writes.
+
+### The same code as plain text: the distances above come from the chat wrapper
+
+The text above starts with `<|im_start|>user`, so all of it is a user's turn, which a chat model is not trained to
+predict: the end of the text was one side's likeliest token at 8–22% of the positions. The first version of this page
+took the distances for the 2-bit file's sensitivity to rounding. That was wrong. UD-Q4_K_M is no steadier on that text:
+llama.cpp is 0.62 from itself in the dense span and 0.30 with the indexer, and the engine is not measurably further from
+it (0.68–0.73 and 0.31–0.32, every interval of the difference includes zero). Without the wrapper's three tokens both
+files are steady.
+
+23 December, 10:40–11:37, scripts in [bench/2gb/review/kl4/](../bench/2gb/review/kl4/): `kl4.sh` (UD-Q4_K_M on the text
+above), `raw.sh` (llama.cpp against itself without the wrapper) and `plain.sh` (this table: positions 1,023–4,095, the
+engine at `1f9281f9`). The card needs `--dense-type q5_k` for UD-Q4_K_M, so llama.cpp runs that file with the same
+matrices in the same Q5_K, made by the engine's own quantizer (`q4parts.py`):
+
+| File | KL, llama.cpp 512 against 64 | KL, llama.cpp 512 against the engine | Same likeliest token: llama.cpp's own / the engine | Perplexity, llama.cpp → engine | More than llama.cpp's own |
+|---|---:|---:|---|---|---|
+| UD-IQ2_XS | 0.0061 | 0.0089 | 97.9% / 97.8% | 1.859 → 1.857 | +0.0028 (+0.0019 to +0.0038) |
+| UD-Q4_K_M | 0.0094 | 0.0104 | 97.4% / 97.4% | 1.873 → 1.875 | +0.0010 (+0.0001 to +0.0020) |
+
+- **The engine runs Qwen4 as llama.cpp does:** what is left beyond llama.cpp's own rounding is 0.001–0.003, and the
+  perplexities agree within 0.2%.
+- **The 2-bit file's rest is larger,** which fits llama.cpp's coarser product in the hyper-connections' gate
+  ([Appendix N](#appendix-n)): its matrices are Q6_K there and Q8_0 in UD-Q4_K_M. That was not tested by itself.
 
 <a id="appendix-w"></a>
 
