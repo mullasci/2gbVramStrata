@@ -24,6 +24,8 @@ int pascal_launches();
 /// a plain matrix-vector product; a smaller value gives each group of rows its own input (the per-head MLA
 /// projections), so a token's x is n_in * n_out / rows_per_x long.
 void gemv_f32(const float* w, const float* x, float* y, int n_in, int n_out, int rows_per_x, int rows, void* stream);
+/// gemv_bf16: 32 rows or more of a plain product (rows_per_x == n_out) go as a tiled matrix product (CUDA and HIP),
+/// which sums in another order than gemv_f32.
 void gemv_bf16(const uint16_t* w, const float* x, float* y, int n_in, int n_out, int rows_per_x, int rows,
                void* stream);
 /// gemv_f32() (type 0) or gemv_bf16() (type 1) of two matrices on one input, each a plain product (rows_per_x ==

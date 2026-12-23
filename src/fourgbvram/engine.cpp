@@ -855,6 +855,13 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     if (left(kGivenKvResident) && qwen35 && o.kv_grow && o.batch <= 0 && o.max_context > kSmallCardRing)
         o.kv_resident = kSmallCardRing;
     if (left(kGivenCpuShare) && o.cpu_share < 0) o.cpu_share = kSmallCardCpuShare;
+    // No batch copies its experts ahead of its routing, however long the prompt: from stage_ahead tokens in all every
+    // batch of a read did (shared_ahead_), and then the CPU took none of them.  A batch of 128-384 tokens routes to
+    // most of a layer's experts with a few rows each, and copied them all over the bus while the CPU's threads
+    // waited; with kSmallCardCpuShare of them on the CPU, the GTX 1050 read 4,096 tokens of Qwen4 at 99 tok/s against
+    // 69, and of Qwen3.6 UD-Q4_K_M at 203 against 115 (31,960 tokens at 150 against 95)
+    // (docs/BENCH-2GB.md, Appendix V).
+    if (left(kGivenStageAhead)) o.stage_ahead = INT_MAX;
     // the block load_shape() takes: the model's own, or one from --draft-model
     const MetaValue* blocks = file.get(name + ".block_count");
     const MetaValue* nextn = file.get(name + ".nextn_predict_layers");

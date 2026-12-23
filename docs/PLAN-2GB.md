@@ -301,7 +301,10 @@ greedy decoding (`docs/BENCH-2GB.md`, Appendix L).
 8. **Qwen4 through the quality gate, B1, B2, D1, E3 and F1.** Done on 21–22 December (`docs/BENCH-2GB.md`, Appendix
    U): every D1 and E3 task passed; prompts are read at half Qwen3.6's rate, decode holds at 17–20 tok/s to 100,000
    tokens.
-9. **Qwen4's long-prompt read**, then the draft's decode at 120k (one cache read a window), then A1, A3, D2 and E2.
+9. **Qwen4's long-prompt read.** Done on 22 December (`docs/BENCH-2GB.md`, Appendix V): the CPU now takes its share of
+   a long prompt's experts, and Qwen4's BF16 products go a batch at a time. Qwen4 and Qwen3.6 both read 1.3–1.7×
+   faster (120,000 tokens in 41 and 24 minutes).
+10. **The draft's decode at 120k** (one cache read a window), then A1, A3, D2 and E2.
 
 ### The agentic tests
 

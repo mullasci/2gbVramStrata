@@ -410,9 +410,10 @@ template <int N> struct Floats;
 template <> struct Floats<2> { using type = float2; };
 template <> struct Floats<4> { using type = float4; };
 
-template <int TT, int TO, int PT, int PO>
+// W: float, or uint16_t for BF16 weights read as floats (ldw()), the same products as from their float copy.
+template <int TT, int TO, int PT, int PO, typename W = float>
 __global__ void __launch_bounds__(TT * TO / (PT * PO))
-gemm_tile_kernel(const float* __restrict__ w, const float* __restrict__ x, float* __restrict__ y, int n_in, int n_out,
+gemm_tile_kernel(const W* __restrict__ w, const float* __restrict__ x, float* __restrict__ y, int n_in, int n_out,
                  int rows) {
     constexpr int THREADS = TT * TO / (PT * PO);
     // a step's inputs and weights by input, so a thread reads its PT tokens' and PO outputs' values at once
@@ -436,7 +437,7 @@ gemm_tile_kernel(const float* __restrict__ w, const float* __restrict__ x, float
 #pragma unroll
         for (int j = 0; j < WN; ++j) {
             const int i = threadIdx.x + j * THREADS, o = o0 + i / TILE_K, k = k0 + i % TILE_K;
-            wr[j] = o < n_out && k < n_in ? w[size_t(o) * n_in + k] : 0.0f;
+            wr[j] = o < n_out && k < n_in ? ldw(w, size_t(o) * n_in + k) : 0.0f;
         }
     };
     fetch(0);
@@ -476,9 +477,9 @@ gemm_tile_kernel(const float* __restrict__ w, const float* __restrict__ x, float
         }
 }
 
-template <int TT, int TO, int PT, int PO>
-void gemm_tile(const float* w, const float* x, float* y, int n_in, int n_out, int rows, cudaStream_t stream) {
-    gemm_tile_kernel<TT, TO, PT, PO><<<dim3((rows + TT - 1) / TT, (n_out + TO - 1) / TO), TT * TO / (PT * PO), 0, stream>>>(
+template <int TT, int TO, int PT, int PO, typename W = float>
+void gemm_tile(const W* w, const float* x, float* y, int n_in, int n_out, int rows, cudaStream_t stream) {
+    gemm_tile_kernel<TT, TO, PT, PO, W><<<dim3((rows + TT - 1) / TT, (n_out + TO - 1) / TO), TT * TO / (PT * PO), 0, stream>>>(
         w, x, y, n_in, n_out, rows);
 }
 
@@ -3883,8 +3884,20 @@ void gemv_f32(const float* w, const float* x, float* y, int n_in, int n_out, int
     gemv(w, x, y, n_in, n_out, rows_per_x, rows, stream);
 }
 
+// A prompt batch's product with a BF16 matrix the engine keeps no float copy of (Qwen4's n-gram key and value,
+// 2,048 x 8,192 and 2,048 x 2,048): gemv_kernel's block for every output of every token read the weights once a
+// token, 8.7 s of the card's 52 s for 4,096 tokens on a GTX 1050.  gemm_tile_kernel reads them once a block of 32
+// tokens; each output is one fmaf after the other in the inputs' order, so it sums in another order than gemv_kernel.
+constexpr int kBf16TileRows = 32;
+
 void gemv_bf16(const uint16_t* w, const float* x, float* y, int n_in, int n_out, int rows_per_x, int rows,
                void* stream) {
+    if (rows >= kBf16TileRows && rows_per_x == n_out) {
+        gemm_tile<32, 64, 4, 4, uint16_t>(w, x, y, n_in, n_out, rows, cs(stream));
+        if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+            throw std::runtime_error(std::string("gemv_bf16: ") + cudaGetErrorString(e));
+        return;
+    }
     gemv(w, x, y, n_in, n_out, rows_per_x, rows, stream);
 }
 

@@ -2297,7 +2297,7 @@ void usage() {
                  "                         than a layer's experts take); with less, more of them are copied after the\n"
                  "                         layer has routed\n"
                  "  --stage-ahead N        from N tokens, a batch copies those experts before it routes (default 1024,\n"
-                 "                         0 = never)\n"
+                 "                         0 = never; on a card under 3 GiB never, and the CPU takes --cpu-share)\n"
                  "  --stage-ring 0|1       a batch's staged experts go through the staging buffer's two halves in turn,\n"
                  "                         each round copied while the one before it is multiplied (default 0; also\n"
                  "                         STRATA_FOURGBVRAM_STAGE_RING=1); no more VRAM, needs --stage-ahead\n"
@@ -2656,7 +2656,10 @@ int main(int argc, char** argv) {
             o.stage_mib = std::atoi(val());
             o.given |= strata::fourgbvram::kGivenStage;
         }
-        else if (a == "--stage-ahead") o.stage_ahead = std::atoi(val());
+        else if (a == "--stage-ahead") {
+            o.stage_ahead = std::atoi(val());
+            o.given |= strata::fourgbvram::kGivenStageAhead;
+        }
         else if (a == "--stage-ring") o.stage_ring = std::atoi(val()) != 0;
         else if (a == "--stage-read-mib") o.stage_read_mib = std::atoi(val());
         else if (a == "--cpu-share") {
