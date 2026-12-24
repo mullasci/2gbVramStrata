@@ -35,14 +35,16 @@ mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and 
   said 2.7–3.0×: that set the engine with its draft against llama.cpp without one.
 - **A prompt of 119,960 tokens takes 24 minutes to read** with either model (Qwen3.6 UD-Q4_K_M 83.3 tok/s, Qwen4
   85.1); decode after it is 10.0 and 19.5 tok/s (section 4.21).
+- **A coding agent's first request, 25,287 tokens, waits 152 s for its first token with Qwen3.6 UD-Q4_K_M and 257 s with
+  Qwen4.** With the server's `warm_start` every later chat on the same system prompt waits 0.7–0.9 and 1.0–1.3 s (section 4.23).
 - **UD-Q4_K_M with its dense weights requantized to Q5_K is as fast as UD-Q2_K_XL and much closer to the reference:** on
   14,000 tokens of code and prose its KL to llama.cpp's own UD-Q4_K_M is 0.022 against UD-Q2_K_XL's 0.093, and it gives
   the same likeliest token 94.7% of the time against 88.8%.
 - **The quality gate** (22 prompts, 3 attempts each): every Qwen3.6 file passes 21; the one missed, a plan of three
   tool calls, is a near-tie for UD-Q4_K_M and UD-Q2_K_XL (7 of 12 roundings pass) and a failure for UD-Q3_K_M.
 - **Qwen4 runs on the card** at 19 tok/s without its draft and 20–26 tok/s with it (M6), the draft's tokens the same as
-  without it in every run. Its tokens are llama.cpp's on p2; on p1 and p3 the two part after 5 and 14 tokens, and on
-  plain source code both have the same likeliest token at 97.8% of the positions (section 4.20).
+  without it in every run. Its tokens are llama.cpp's on p2; on p1 and p3 the two part after 5 and 14 tokens. On 16,384 tokens of plain source code both have the same likeliest token at
+97.1% of the positions, and llama.cpp with another micro-batch size at 97.4% (section 4.23).
 
 ## 3. How it was measured
 
@@ -491,9 +493,45 @@ Decode in tok/s without the draft, the slowest and the fastest of five runs of 1
 - **Qwen3.6 at 119,960 tokens gains nothing:** there a token waits for the bus, not for the CPU, whose part is shorter all the
   same.
 
-### 4.23 What is next
+### 4.23 An agent's first request, and both models against llama.cpp on 16,384 tokens
 
-The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"); M0 to M7 are done.
+The last four of the agentic tests ran on 24 December with section 4.21's engine ([Appendix Z](#appendix-z)):
+
+- **A coding agent's first request gets its first token after 152 s with Qwen3.6 UD-Q4_K_M, not 246** (A3: 25,287 tokens of
+  system prompt, tools and question), and after 257 s with Qwen4. Another question on the same system prompt waits 21 and 30 s:
+  the engine goes back to a checkpoint 2,700 tokens before it.
+- **With the server's `warm_start` a new chat waits 0.7–0.9 s, and 1.0–1.3 with Qwen4,** also after the server was restarted.
+  The server keeps an agent's system prompt in RAM, and in a file for its next start. With Qwen4 it had kept nothing: its
+  template writes the tools and the system prompt as two turns, and the server kept the first. This section's commit makes it
+  keep both.
+- **A context of 131,072 tokens takes no more of the card than one of 16,384** (A1): 1,956–1,958 MiB in use with Qwen3.6 and
+  1,956–1,960 with Qwen4, and 1,336 and 1,799 MiB more RAM.
+- **A1 found a fault of section 4.21's change,** which this section's commit mends: with `--kv-resident 0`, which lets the
+  attention caches grow with the chat instead of keeping its newest 4,096 positions on the card, Qwen4 no longer loaded with a
+  context of more than 4,096 tokens. The card's own settings were not affected.
+- **The server's own tests** (D2): 1,351 ran and two failed, neither through this fork.
+- **With Qwen4 the engine is as close to llama.cpp at depth as on short texts** (E2: 16,384 tokens of source code in one
+  context, most of whose attention caches are in RAM). Qwen3.6 is further from it, 0.1255 with the same weights: 85% of that
+  lies at 306 of the 15,361 positions, most of them beside a passage that comes again (below), and its perplexity is 3.4% higher
+  than llama.cpp's, 1.0% away from such places. Why it loses that, and Qwen4 nothing, is not known.
+
+| Model file | KL, llama.cpp with another micro-batch / the engine | Same likeliest token | Perplexity, llama.cpp / the engine |
+|---|---:|---:|---:|
+| Qwen4 UD-Q4_K_M, `--dense-type q5_k` | 0.0125 / **0.0134** | 96.9% / 96.7% | 2.574 / 2.577 |
+| Qwen4 UD-IQ2_XS | 0.0065 / **0.0094** | 97.4% / 97.1% | 2.539 / 2.540 |
+| Qwen3.6 UD-Q4_K_M, `--dense-type q5_k` | 0.0000 / **0.1255** | 100.0% / 94.8% | 4.361 / 4.510 |
+
+- **Qwen3.6 avoids going on with what it has read several times,** in llama.cpp as in the engine. Where the last four tokens had
+  come nine times or more, its perplexity is 39.42 in llama.cpp, and Qwen4's 1.91: at 25.4% of the obvious next tokens it
+  expects anything but them. Most of what the two programs differ by lies beside such places. Whether an agent's repetitive code
+  shows it was not measured.
+- **What a smaller file costs on this text:** Qwen4's UD-IQ2_XS gives the likeliest token of its UD-Q4_K_M at 91.7% of the
+  positions, and predicts the text no worse (perplexity 2.540 against 2.566). With Qwen3.6 the dense weights in Q5_K, this
+  card's setting for UD-Q4_K_M, raise the perplexity by 3.7% in llama.cpp and 7.2% in the engine, and UD-Q2_K_XL by 9.6%.
+
+### 4.24 What is next
+
+Every step of the plan's order of work is done ([docs/PLAN-2GB.md](PLAN-2GB.md)); what is open is listed after it.
 
 ## 5. Settings that did not help
 
@@ -566,10 +604,13 @@ other appendixes, use them as defined here.
 | prompt cache, checkpoint | what the engine keeps of a chat so the next request reads only what is new; a checkpoint is the model's state at one position, kept at the end of a prompt, where its last turn begins, and every 2,048 tokens (six at most) |
 | chat template, thinking block | the text the server builds a prompt from a chat's messages with; the `<think>` … `</think>` part of an assistant turn, empty when thinking is off |
 | `preserve_thinking` | the server's option that keeps the thinking blocks of earlier turns in the prompt |
+| `warm_start`, pinned | the server's option that keeps an agent's system prompt: the model's state after it stays in RAM ("pinned") for every new chat that begins with it, and in a file for the server's next start |
 | time to first token | from a request's arrival to the first token of the answer: mostly reading the prompt |
 | KV, attention caches | the keys and values the attention layers keep for every position of the context |
-| KL | Kullback–Leibler divergence: how far one model's next-token probabilities are from a reference's (0 = the same) |
+| logits | a model's scores for every token of its vocabulary, from which the next token's probabilities come |
+| KL, nat | Kullback–Leibler divergence: how far one model's next-token probabilities are from a reference's (0 = the same); its unit, from natural logarithms |
 | PPL | perplexity on a text: lower is better |
+| bootstrap, 95% interval | the mean taken again over 2,000 random draws from the measured blocks of positions, and the range that 95% of those means fall in |
 | GGUF | the model file format of llama.cpp |
 | UD | Unsloth Dynamic: Unsloth's mix of formats inside one model file |
 | Q2_K … Q8_0, IQ, IQ2_XS … IQ4_XS, k-quants, i-quants, the Q3 and Q4 files | llama.cpp's quantized weight formats, about the number's bits a weight: `_K` the k-quants, `IQ` the i-quants (lookup grids), `_S` `_M` `_L` `_XL` `_XS` `_XXS` size variants; UD-Q4_K_M and the like name a whole file's mix, and "the Q3 and Q4 files" UD-Q3_K_M and UD-Q4_K_M |
@@ -644,8 +685,8 @@ register notes of [Appendix K](#appendix-k)), and, with a pointer to the archive
   F1, C2's answers ([Appendix T](#appendix-t)), the quality gates (three attempts a prompt in one run, and greedy, so
   the same answer three times but for the fault of [Appendix W](#appendix-w)), the settings tried on the way (suites
   `m2-explore`, `m3-explore`, `m4c-explore`, `tl-sweep`, `m6-opt` and `i3-var`), "before" at 63,960 and 119,960 tokens
-  in [Appendix V](#appendix-v), llama.cpp on the CPU alone ([Appendix W](#appendix-w)), and the profiles, the steps and the
-  other Qwen4 files in [Appendix X](#appendix-x).
+  in [Appendix V](#appendix-v), llama.cpp on the CPU alone ([Appendix W](#appendix-w)), the profiles, the steps and the other Qwen4 files in
+[Appendix X](#appendix-x), and D2, E2 and the runs without a ring in [Appendix Z](#appendix-z).
 - **One thing at a time.** The suites ran one after another from one driver script, with nothing else on the card or
   the CPU, and a warm-up run before each model's group, so the model's file is in the page cache.
 - **Peak VRAM.** The card's whole use, sampled every 50 ms with `nvidia-smi`, less its use just before the run.
@@ -708,7 +749,9 @@ setting of [Appendix L](#appendix-l).
 | `rf/build/strata-fourgbvram` | `1f9281f9` | MMQ |
 | `i4/build/strata-fourgbvram` | `f721f129` without its change to the head ring | MMQ |
 | `i4r/build/strata-fourgbvram` | `f721f129` | MMQ |
-| `rows/build/strata-fourgbvram` | the commit that adds [Appendix Y](#appendix-y), after `f721f129` | MMQ |
+| `rows/build/strata-fourgbvram` | `c7c16f9b` | MMQ |
+| `i4f/build/strata-fourgbvram` | `f721f129` with a first version of the fix of [Appendix Z](#appendix-z): never committed | MMQ |
+| `i5f/build/strata-fourgbvram` | the commit that adds [Appendix Z](#appendix-z), after `c7c16f9b` | MMQ |
 | `llama-bench`, `llref` | llama.cpp `3cf0325`, built with CUDA for `sm_61` and flash attention | — |
 
 The three builds never committed were experiments that did not stay; each appendix that uses one says what it changed,
@@ -737,6 +780,7 @@ On the ML350, under `~/2gbvram/`:
 | The review of 23 December | `review/`: `llspec/` (llama.cpp with its draft), `cpuonly.txt`, `ring/` (the head ring before), `kl4/` (Qwen4 against llama.cpp on both texts: each position's distance, TSV), and `rf/check/` and `rf/check.txt` (the head ring after) |
 | Decode at depth (section 4.21) | `i4/`: `sess/` (the prompts' sessions, 7 GB), `log/` (the engines' stderr), `long/` (the whole prompts' answers, stderr and log), `gate/`, `end-*` (the profiles), `benches.txt`, and the logs of `i4a.sh` to `i4d.sh`; `i4r/gate/` (Qwen4's gate) |
 | The experts' input row (section 4.22) | `rows/`: `rows.txt` (every check and run, a line each), `gate/`; `i4w/` (the night's search: `copy1.txt` to `copy4.txt`, `detail.txt` and `detail2.txt`) |
+| A1, A3, D2 and E2 (section 4.23) | `i5/`: `a1.jsonl`, `a1f.jsonl`, `a3.jsonl`, `a3w.jsonl` and `d2.jsonl` (each run's line) with the servers' logs beside them, `noring.txt` and `a1f.txt`, and `e2/` (each position's distance from its reference, TSV, `tables.md` and `log.txt`) |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -3951,3 +3995,281 @@ at random, and three with it. `STRATA_CPU_PROF=1` measured the CPU's part (its e
   threads. Both models.
 - **The quality gate:** Qwen4 passes 21 of 22 (all but `summary_moe`) and Qwen3.6 UD-Q4_K_M 21 of 22 (all but `tool_loop`), as
   before, and all 132 answers are the earlier builds' word for word.
+
+<a id="appendix-z"></a>
+
+## Appendix Z. An agent's first request (A1, A3), the server's own tests (D2), and both models against llama.cpp on 16,384 tokens (E2)
+
+**Builds to reproduce:** the engine and the server of `f721f129`, [Appendix X](#appendix-x)'s commit (`~/2gbvram/i4r/build`, an
+MMQ build); "with the fix", this commit (`~/2gbvram/i5f/build`, configured alike), or a first version of the fix where the text
+says so. Scripts in [bench/2gb/i5/](../bench/2gb/i5/): `i5.sh` runs `i5a.sh` (A3, A1 and D2 through
+[bench/agentic/agentic.py](../bench/agentic/agentic.py); suites `i5-a3`, `i5-a1` and `i5-d2`) and `e2.sh` (E2; `e2text.py`,
+`densefile.py`, `klstream.cpp`, `e2sum.py` and `repeats.py`; suite `i5-e2`); `i5w.sh` is A3 with the server's `warm_start`
+(`i5-a3w`), `noring.sh` and `a1f.sh` check the fix (`i5-noring`, `i5-a1-fix`, `i5-ring`), and `i5_tables.py` makes the tables
+from `bench.db`. 24 December 2026 (the ML350's clock), 06:46–15:57. Three runs of everything but D2, E2 and `i5-noring`, which
+ran once.
+
+### A3: the first token of a coding agent's request
+
+A system prompt of 24,576 tokens, eight tool schemas and a question, the newest 4,096 positions of the attention caches on the
+card (`--kv-resident 4096`, its default there), a context of 131,072. Then the same system prompt and tools with another
+question, as an agent's next chat has them.
+
+| Model, request | Build of | Prompt | From the cache | Read | First token, each run | Mean | Prompt read, tok/s | Decode after it, tok/s |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| Qwen3.6 UD-Q4_K_M, the first | 18 December | 25,287 | 0 | 25,287 | 245.6 / 246.0 / 246.0 s | **245.9 s** | 102.9 | 16.8 |
+| Qwen3.6 UD-Q4_K_M, the first | 23 December | 25,287 | 0 | 25,287 | 151.8 / 152.1 / 151.9 s | **151.9 s** | 166.5 | 28.2 |
+| Qwen3.6 UD-Q4_K_M, another question | 18 December | 25,286 | 22,528 | 2,758 | 31.2 / 31.2 / 31.2 s | **31.2 s** | 88.5 | 17.5 |
+| Qwen3.6 UD-Q4_K_M, another question | 23 December | 25,286 | 22,528 | 2,758 | 20.7 / 20.8 / 20.8 s | **20.8 s** | 133.1 | 27.1 |
+| Qwen4 UD-IQ2_XS, the first | 23 December | 25,208 | 0 | 25,208 | 260.9 / 255.7 / 255.3 s | **257.3 s** | 98.1 | 21.2 |
+| Qwen4 UD-IQ2_XS, another question | 23 December | 25,207 | 22,528 | 2,679 | 30.4 / 30.4 / 30.3 s | **30.4 s** | 89.3 | 21.0 |
+
+- **The first request reads 1.6× faster than on 18 December,** when the CPU still took no part in a prompt's experts (section
+  4.20).
+- **Another question reads the last tenth of the system prompt again.** The engine keeps six checkpoints of a chat: where its
+  last turn begins, before its last token, and four of those it takes every 2,048 tokens, of which the one whose neighbours are
+  closest goes first. That is 24,576's here, so the next chat goes on from 22,528.
+
+### A3 with `warm_start`
+
+With `"warm_start": true` in the server's config (`docs/DETAILS.md`; off by default) the server keeps the first turn of the last
+long prompt with tools, the system prompt of an agent. When it starts it reads that turn once, saves it to a file, and pins it
+in RAM: a new chat that begins the same way goes on from its end. `agentic.py a3w`: A3's first request; the server started
+again, which reads the turn; three rounds of a new chat, a side request ("What is 17 times 23?") and another new chat; and three
+more starts, which take the turn from the file, each with a new chat. Qwen3.6 ran with the server of `f721f129`, Qwen4 with this
+commit's (`~/2gbvram/i5f`).
+
+| Model, request | Prompt | From the pinned start | Read | First token, each run | Mean |
+|---|---:|---:|---:|---|---:|
+| Qwen3.6 UD-Q4_K_M, the first request | 25,288 | 0 | 25,288 | 152.94 s | **152.94 s** |
+| Qwen3.6 UD-Q4_K_M, a new chat | 25,288 | 25,266 | 22 | 0.73 / 0.69 / 0.69 s | **0.70 s** |
+| Qwen3.6 UD-Q4_K_M, a side request | 22 | 0 | 22 | 0.41 / 0.40 / 0.40 s | **0.40 s** |
+| Qwen3.6 UD-Q4_K_M, a new chat after it | 25,287 | 25,266 | 21 | 0.82 / 0.80 / 0.80 s | **0.80 s** |
+| Qwen3.6 UD-Q4_K_M, a new chat after a restart | 25,288 | 25,266 | 22 | 0.93 / 0.92 / 0.92 s | **0.92 s** |
+| Qwen4 UD-IQ2_XS, the first request | 25,208 | 0 | 25,208 | 256.74 s | **256.74 s** |
+| Qwen4 UD-IQ2_XS, a new chat | 25,208 | 25,188 | 20 | 1.07 / 1.04 / 1.01 s | **1.04 s** |
+| Qwen4 UD-IQ2_XS, a side request | 33 | 0 | 33 | 0.96 / 0.92 / 0.92 s | **0.94 s** |
+| Qwen4 UD-IQ2_XS, a new chat after it | 25,207 | 25,188 | 19 | 1.20 / 1.15 / 1.18 s | **1.18 s** |
+| Qwen4 UD-IQ2_XS, a new chat after a restart | 25,208 | 25,188 | 20 | 1.31 / 1.31 / 1.31 s | **1.31 s** |
+
+| Model, the server's start | Pinned tokens | RAM and file, MiB | From the start to the pinned prompt, s |
+|---|---:|---:|---|
+| Qwen3.6 UD-Q4_K_M, read again | 25,266 | 476 | 162.0 |
+| Qwen3.6 UD-Q4_K_M, from the file | 25,266 | 476 | 10.0 / 10.1 / 10.0 |
+| Qwen4 UD-IQ2_XS, read again | 25,188 | 544 | 259.6 |
+| Qwen4 UD-IQ2_XS, from the file | 25,188 | 544 | 4.0 / 4.0 / 4.0 |
+
+- **A new chat on a kept system prompt reads its question alone:** 20 tokens or so, where the engine's own checkpoints left it
+  2,700 to read (above). It does not matter what the engine read in between.
+- **After a restart the first chat is as fast.** The server takes the state from the file and is ready when the model is.
+- **What it costs:** the RAM and the file in the table, and one read of the system prompt when it is new or has changed: the
+  server reads it at its next start, and a request that comes meanwhile goes first.
+- **Qwen4 kept nothing before this commit.** Its template writes the tools in a system turn of its own, with the line on the
+  reasoning effort, and the request's system prompt in a second one. The server kept a prompt's first turn alone, which was
+  shorter than the 2,048 tokens it takes. It now keeps every turn of the first one's role (`Service.keep_start()`,
+  `serve/test_qwen4_think.py`).
+- **The start has to be the same to the token.** With Qwen4 that includes the reasoning effort, which stands at its beginning: a
+  request with thinking and one without begin differently.
+
+### A1: contexts of 16,384 to 131,072 tokens
+
+The server started with each context, then one short question. The load is looked at every 2 s; VRAM is the card's whole use and
+RAM the engine's resident memory, both after the answer. "No ring" is `--kv-resident 0`: the caches grow with the chat.
+
+| Model | Caches | Context | Loaded, answered | Load, s | VRAM in use, MiB | RAM (RSS), MiB | 18 December: VRAM / RAM |
+|---|---|---:|---|---|---:|---:|---|
+| Qwen3.6 UD-Q4_K_M | in RAM, the last 4,096 positions on the card too | 16,384 | 3 of 3 | 10 / 10 / 10 | 1,956 | 19,964 | 1,974 / 19,985 |
+| Qwen3.6 UD-Q4_K_M | in RAM, the last 4,096 positions on the card too | 32,768 | 3 of 3 | 10 / 10 / 10 | 1,956 | 20,154 | 1,974 / 20,175 |
+| Qwen3.6 UD-Q4_K_M | in RAM, the last 4,096 positions on the card too | 65,536 | 3 of 3 | 10 / 10 / 10 | 1,958 | 20,536 | 1,976 / 20,557 |
+| Qwen3.6 UD-Q4_K_M | in RAM, the last 4,096 positions on the card too | 131,072 | 3 of 3 | 10 / 10 / 10 | 1,958 | 21,300 | 1,974 / 21,321 |
+| Qwen3.6 UD-Q4_K_M | no ring (`--kv-resident 0`) | 16,384 | 3 of 3 | 10 / 10 / 10 | 1,942 | 19,775–19,776 | 1,964 / 19,801 |
+| Qwen3.6 UD-Q4_K_M | no ring (`--kv-resident 0`) | 32,768 | 3 of 3 | 10 / 10 / 10 | 1,942 | 19,780 | 1,964 / 19,804 |
+| Qwen3.6 UD-Q4_K_M | no ring (`--kv-resident 0`) | 65,536 | 3 of 3 | 10 / 10 / 10 | 1,942 | 19,787–19,788 | 1,964 / 19,813 |
+| Qwen3.6 UD-Q4_K_M | no ring (`--kv-resident 0`) | 131,072 | 3 of 3 | 10 / 10 / 10 | 1,942 | 19,804 | 1,964 / 19,829 |
+| Qwen4 UD-IQ2_XS | in RAM, the last 4,096 positions on the card too | 16,384 | 3 of 3 | 4 / 4 / 4 | 1,956 | 18,703–18,704 | – |
+| Qwen4 UD-IQ2_XS | in RAM, the last 4,096 positions on the card too | 32,768 | 3 of 3 | 4 / 4 / 4 | 1,956 | 18,962 | – |
+| Qwen4 UD-IQ2_XS | in RAM, the last 4,096 positions on the card too | 65,536 | 3 of 3 | 4 / 4 / 4 | 1,958 | 19,475–19,476 | – |
+| Qwen4 UD-IQ2_XS | in RAM, the last 4,096 positions on the card too | 131,072 | 3 of 3 | 4 / 4 / 4 | 1,960 | 20,501–20,504 | – |
+| Qwen4 UD-IQ2_XS | no ring (`--kv-resident 0`) | 16,384 | 0 of 3 | – | – | no VRAM for the expert staging buffer (32 MiB): out of memory | – |
+| Qwen4 UD-IQ2_XS | no ring (`--kv-resident 0`) | 32,768 | 0 of 3 | – | – | no VRAM for the expert staging buffer (32 MiB): out of memory | – |
+| Qwen4 UD-IQ2_XS | no ring (`--kv-resident 0`) | 65,536 | 0 of 3 | – | – | no VRAM for the expert staging buffer (32 MiB): out of memory | – |
+| Qwen4 UD-IQ2_XS | no ring (`--kv-resident 0`) | 131,072 | 0 of 3 | – | – | no VRAM for a prompt's buffers (62 MiB more) | – |
+| Qwen4 UD-IQ2_XS | no ring, with the fix | 16,384 | 3 of 3 | 4 / 4 / 4 | 1,940 | 18,451 | – |
+| Qwen4 UD-IQ2_XS | no ring, with the fix | 32,768 | 3 of 3 | 4 / 4 / 4 | 1,946 | 18,455 | – |
+| Qwen4 UD-IQ2_XS | no ring, with the fix | 65,536 | 3 of 3 | 4 / 4 / 4 | 1,954 | 18,463 | – |
+| Qwen4 UD-IQ2_XS | no ring, with the fix | 131,072 | 3 of 3 | 4 / 4 / 4 | 1,970 | 18,479 | – |
+
+- **The card's share does not depend on the context:** of the attention caches it holds the newest 4,096 positions. The rest is
+  set aside in RAM when the engine loads: 191 MiB for every 16,384 positions with Qwen3.6, 257 with Qwen4.
+- **Every start took the same time,** the model's file in the page cache.
+
+### The fault A1 found
+
+Without a ring, `load()` maps the first rows of each layer's cache before the experts' staging buffer and a prompt's buffers
+have their VRAM. [Appendix X](#appendix-x)'s change lets the attention caches of a small card take all of its VRAM but 24 MiB,
+which is right for the ring: nothing else grows into that room. It did the same without a ring, and Qwen4, with its draft or
+without, found none left for the staging buffer, or for a prompt's, and stopped. The fix keeps that rule to the ring, and to
+contexts no longer than it (4,096 tokens), whose caches cannot grow past the room there is. Other caches without a ring again
+leave 256 MiB free and go on in RAM. Every setting without a ring that a chat can meet, one run each (`noring.sh`: 64 tokens,
+greedy):
+
+| Model | Draft | Context | Prompt | Before section 4.21: read / decode, tok/s | Section 4.21's build | With the fix | Same tokens | Caches on the card / in RAM, with the fix |
+|---|---|---:|---|---|---|---|---|---|
+| Qwen4 | yes | 2,048 | s1 | 132.5 / 17.1 | 153.5 / 23.2 | 153.1 / 23.1 | yes | 46 / 0 MiB |
+| Qwen4 | yes | 4,096 | plong | 117.8 / 20.3 | 138.9 / 22.8 | 139.0 / 22.7 | yes | 70 / 0 MiB |
+| Qwen4 | yes | 16,384 | p5k | 91.6 / 18.0 | **does not load** | 101.9 / 19.0 | yes | 0 / 70 MiB |
+| Qwen4 | yes | 131,072 | p7k | 84.7 / 17.9 | **does not load** | 95.5 / 18.6 | yes | 0 / 70 MiB |
+| Qwen4 | no | 2,048 | s1 | 155.0 / 15.5 | 157.5 / 18.9 | 158.4 / 19.0 | yes | 42 / 0 MiB |
+| Qwen4 | no | 4,096 | plong | 129.5 / 16.7 | 143.3 / 18.4 | 142.7 / 18.3 | yes | 64 / 0 MiB |
+| Qwen4 | no | 16,384 | p5k | 99.8 / 16.1 | **does not load** | 104.5 / 16.4 | yes | 0 / 64 MiB |
+| Qwen4 | no | 131,072 | p7k | 92.8 / 15.9 | **does not load** | 97.9 / 16.1 | yes | 0 / 64 MiB |
+| Qwen3.6 | yes | 2,048 | s1 | 237.1 / 37.5 | 238.3 / 39.5 | 237.3 / 39.5 | yes | 24 / 0 MiB |
+| Qwen3.6 | yes | 4,096 | plong | 206.0 / 30.2 | 207.4 / 41.6 | 207.1 / 41.5 | yes | 48 / 0 MiB |
+| Qwen3.6 | yes | 16,384 | p5k | 203.5 / 21.9 | 206.4 / 39.6 | 203.5 / 33.9 | yes | 4 / 44 MiB |
+| Qwen3.6 | yes | 131,072 | p7k | 199.2 / 17.6 | 201.4 / 32.8 | 199.2 / 27.1 | yes | 4 / 44 MiB |
+| Qwen3.6 | no | 2,048 | s1 | 236.9 / 29.4 | 239.0 / 29.9 | 236.0 / 29.9 | yes | 22 / 0 MiB |
+| Qwen3.6 | no | 4,096 | plong | 209.3 / 29.1 | 209.8 / 29.8 | 210.0 / 29.8 | yes | 44 / 0 MiB |
+| Qwen3.6 | no | 16,384 | p5k | 206.8 / 25.8 | 207.7 / 29.1 | 206.2 / 28.0 | yes | 44 / 0 MiB |
+| Qwen3.6 | no | 131,072 | p7k | 202.2 / 19.3 | 203.4 / 28.0 | 201.9 / 25.4 | yes | 44 / 0 MiB |
+
+- **Every setting loads and answers,** with the tokens of the build before section 4.21. The table's last column is where the
+  engine's caches lay at the end; those in RAM are read over the bus, so decode is slower than with the ring.
+- **Qwen3.6 gives back a part of what section 4.21 had brought it without a ring:** with the draft 39.6 → 33.9 and 32.8 → 27.1
+  tok/s, as 256 MiB of the card stay free again and its caches go to RAM sooner. Before section 4.21 it was 21.9 and 17.6. The
+  ring is the card's default.
+- **Without a ring Qwen4's caches were in RAM before section 4.21 too,** all of them, as 256 MiB of the card stay free. So M5's
+  runs with `--kv-resident 0`, "every cell on the card" in [Appendix N](#appendix-n), were not that. The tokens are the same
+  wherever the cells lie, which is what those runs were for.
+
+A first version of the fix (`~/2gbvram/i4f/build`) took the rule from the short contexts too, which decoded up to 10% slower for
+it; that is what this check was for. It does what the commit's does everywhere else: the table of A1 above and the one below are
+its runs.
+
+With the ring, the card's default, the fix changes nothing. Three runs each (`a1f.sh`, 64 tokens):
+
+| Model, prompt | Section 4.21's build: decode, each run | Mean | With the fix | Mean | Prompt read | Same tokens |
+|---|---|---:|---|---:|---|---|
+| Qwen4, p2 | 21.3 / 22.1 / 22.1 | 21.8 | 22.2 / 22.1 / 22.1 | 22.2 | 30.9 → 32.1 | yes |
+| Qwen4, plong | 22.9 / 22.9 / 22.8 | 22.9 | 22.9 / 22.8 / 22.9 | 22.9 | 138.1 → 137.8 | yes |
+| Qwen3.6, p2 | 45.8 / 45.6 / 45.8 | 45.7 | 45.8 / 45.8 / 45.7 | 45.7 | 41.5 → 41.9 | yes |
+| Qwen3.6, plong | 41.4 / 41.6 / 41.5 | 41.5 | 41.4 / 41.5 / 41.4 | 41.4 | 208.9 → 209.2 | yes |
+
+This commit's own build answers like the one before it (`c7c16f9b`), to the last digit of the probabilities: with the draft, p1,
+p2, p3, a prompt of 3,900 tokens and one of 120,000 with either model (`rows/bits.py rows i5f q4,q36`).
+
+### D2: the server's own tests on the ML350
+
+`python3 -m unittest` over `serve/`: 1,351 tests in 367 s, 27 skipped, one failure and one error. Those of a request longer than
+the context, of a cancelled one and of several at once pass.
+
+- `test_prefill_rate_excludes_cached_tokens` fails upstream too: commit `3f85ab9c` (8 December) changed the prompt rate that the
+  server reports and not its test.
+- `test_draw_sleep_hides_after_unload_and_shows_when_loaded` runs a part of the web page in Node, which this machine does not
+  have.
+
+### E2: against llama.cpp on 16,384 tokens of source code
+
+`e2text.py` makes the text: the first 2,048 tokens of eight source files in seven languages, each under a line with its path,
+one after another in one context and with no chat around them (an earlier text inside a chat's user turn was a poor yardstick,
+[Appendix V](#appendix-v)). Six files are llama.cpp's and two this repository's. The engine reads the first 1,024 tokens as a
+prompt and is fed the other 15,360 one at a time, as it decodes, with the card's own settings, so that from position 4,096 on
+more and more of what it attends to comes from RAM. llama.cpp (`3cf0325`) reads all of them on the CPU, in micro-batches of 512;
+once more in micro-batches of 64, it shows its own rounding. Positions 1,023–16,383, one run a side. A run's logits are 15 GB,
+so `klstream.cpp` compares them as they come. The intervals are 95%, from a paired bootstrap over blocks of 32 positions.
+
+| The run, against llama.cpp in micro-batches of 512 with the same file | KL, mean | Median | Largest | Over 1 nat | Same likeliest token | Perplexity, reference → run | KL more than llama.cpp's own (95%) |
+|---|---:|---:|---:|---:|---:|---|---|
+| Qwen4 UD-Q4_K_M: llama.cpp in micro-batches of 64 | 0.0125 | 0.00103 | 2.60 | 5 | 96.9% | 2.574 → 2.574 | – |
+| Qwen4 UD-Q4_K_M: **the engine** | 0.0134 | 0.00106 | 2.00 | 4 | 96.7% | 2.574 → 2.577 | +0.0009 (+0.0001 to +0.0016) |
+| Qwen4 UD-IQ2_XS: llama.cpp in micro-batches of 64 | 0.0065 | 0.00089 | 0.76 | 0 | 97.4% | 2.539 → 2.541 | – |
+| Qwen4 UD-IQ2_XS: **the engine** | 0.0094 | 0.00135 | 0.57 | 0 | 97.1% | 2.539 → 2.540 | +0.0029 (+0.0026 to +0.0033) |
+| Qwen3.6 UD-Q4_K_M: llama.cpp in micro-batches of 64 | 0.0000 | 0.00000 | 0.00 | 0 | 100.0% | 4.206 → 4.206 | – |
+| Qwen3.6 UD-Q4_K_M: **the engine** | 0.1255 | 0.00361 | 19.71 | 306 | 94.8% | 4.361 → 4.510 | – |
+
+llama.cpp ran the UD-Q4_K_M files with their dense weights in the same Q5_K as the engine's (`q4parts.py`,
+[Appendix V](#appendix-v), and `densefile.py`). With Qwen3.6 it gives the same bits with either micro-batch, so its own rounding
+is not measured there.
+
+KL by depth, llama.cpp's own / the engine's:
+
+| Positions | Qwen4 UD-Q4_K_M | Qwen4 UD-IQ2_XS | Qwen3.6 UD-Q4_K_M |
+|---|---|---|---|
+| 1,023–2,050 | 0.0155 / 0.0158 | 0.0063 / 0.0088 | 0.0000 / 0.0383 |
+| 2,051–4,095 | 0.0104 / 0.0094 | 0.0042 / 0.0064 | 0.0000 / 0.1456 |
+| 4,096–8,191 | 0.0110 / 0.0127 | 0.0052 / 0.0073 | 0.0000 / 0.1996 |
+| 8,192–16,383 | 0.0135 / 0.0144 | 0.0078 / 0.0113 | 0.0000 / 0.0943 |
+| All | 0.0125 / 0.0134 | 0.0065 / 0.0094 | 0.0000 / 0.1255 |
+
+And by source file:
+
+| Source file | Qwen4 UD-Q4_K_M | Qwen4 UD-IQ2_XS | Qwen3.6 UD-Q4_K_M |
+|---|---|---|---|
+| C++: `sampling.cpp` | 0.0155 / 0.0150 | 0.0062 / 0.0087 | 0.0000 / 0.0384 |
+| Python: `vocab.py` | 0.0104 / 0.0098 | 0.0042 / 0.0065 | 0.0000 / 0.1455 |
+| C: `ggml-alloc.c` | 0.0099 / 0.0111 | 0.0049 / 0.0071 | 0.0000 / 0.1767 |
+| shell: `run.sh` | 0.0122 / 0.0143 | 0.0054 / 0.0075 | 0.0000 / 0.2225 |
+| TypeScript: `chat.service.ts` | 0.0086 / 0.0087 | 0.0055 / 0.0081 | 0.0000 / 0.0364 |
+| CUDA: `pascal_mmvq.cuh` (this repository) | 0.0204 / 0.0225 | 0.0113 / 0.0151 | 0.0000 / 0.0193 |
+| Kotlin: `GgufMetadataReaderImpl.kt` | 0.0062 / 0.0068 | 0.0039 / 0.0060 | 0.0000 / 0.2290 |
+| Python: `server.py` (this repository) | 0.0186 / 0.0197 | 0.0104 / 0.0161 | 0.0000 / 0.0927 |
+
+- **Qwen4: at depth as on short texts.** What the engine adds to llama.cpp's own rounding, 0.0009 nats with UD-Q4_K_M and 0.0029
+  with UD-IQ2_XS, is what [Appendix V](#appendix-v) found on 3,073 positions (0.0010 and 0.0028). It does not grow with the
+  depth: the engine's distance is 0.9 to 1.2 times llama.cpp's own in each of the four spans with UD-Q4_K_M, and 1.4 to 1.5
+  times with UD-IQ2_XS.
+- **Qwen3.6: further away, mostly at a few positions.** With the same weights the KL is 0.1255 in the mean and 0.0036 in the
+  median: 306 positions over 1 nat hold 85% of its sum. 257 of them, and 83% of the sum, are within 8 tokens of a place where
+  one program or the other "lets go" of the text (below), three times in four in a passage that comes again. Neither does so
+  clearly more often: llama.cpp alone at 59 places, the engine alone at 76, both at 273 (so uneven a split comes by chance 17
+  times in 100).
+- **It costs Qwen3.6 a little, and Qwen4 nothing.** The engine's perplexity is 3.4% (95%: 1.3 to 6.2) higher than llama.cpp's
+  with the same weights, almost half of that in two of the 60 stretches of 256 tokens; at the 12,592 positions more than 8
+  tokens from any such place it is 1.0% (0.4 to 1.7). The change of the dense weights to Q5_K does as much inside llama.cpp: a
+  KL of 0.1683 and a perplexity 3.7% (95%: 1.7 to 5.8) higher. What makes the engine's part was not looked for. Its attention
+  caches hold 8 bits a value (`--kv q8_0`, this card's setting) and llama.cpp's 16, but Qwen4's do too.
+
+#### Qwen3.6 does not go on with what it has read several times
+
+The positions by how often their last four tokens had been in the text before, whatever followed them (`repeats.py`):
+
+| The last 4 tokens were in the text before | Positions | Qwen3.6 lets go, llama.cpp / the engine | Qwen3.6 UD-Q4_K_M: perplexity, llama.cpp / the engine | KL | Qwen4 UD-Q4_K_M: perplexity, llama.cpp / the engine | KL | Qwen4 UD-IQ2_XS: perplexity, llama.cpp / the engine | KL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| never | 11,890 | 0.9% / 1.2% | 4.02 / 4.15 | 0.0450 | 2.93 / 2.93 | 0.0153 | 2.89 / 2.89 | 0.0108 |
+| once or twice | 2,154 | 4.5% / 4.2% | 3.37 / 3.46 | 0.2341 | 1.65 / 1.66 | 0.0076 | 1.64 / 1.63 | 0.0047 |
+| 3 to 8 times | 941 | 12.6% / 12.3% | 9.07 / 8.92 | 0.5464 | 1.55 / 1.57 | 0.0044 | 1.54 / 1.55 | 0.0045 |
+| 9 times and more | 375 | 25.4% / 25.1% | 39.42 / 52.27 | 0.9955 | 1.91 / 1.92 | 0.0087 | 1.87 / 1.88 | 0.0058 |
+
+- **A passage that comes again is the easiest text there is, and to Qwen4 it is.** Qwen3.6 does worse the more often it has
+  come. It "lets go" where Qwen4 gives the next token over 50% (both files, both programs) and Qwen3.6 under 0.1%: 332 of 10,821
+  tokens in llama.cpp and 349 in the engine, 273 of them the same ones. The other way round it is 3 and 4 of 9,920.
+- **It is the model's,** not one program's or one file's: llama.cpp with UD-Q4_K_M as the file has it lets go at 294 of them,
+  and its perplexity in the four rows is 3.99, 3.02, 7.59 and 33.90; UD-Q2_K_XL's in the engine is 4.33, 3.24, 9.19 and 45.91.
+- **An example:** after two blocks of `if (!std::isfinite(params.penalty_...)) {` and `throw std::invalid_argument(...)`, the
+  third block's ` throw` gets less than 0.0001% in both programs, which expect ` logits` (98%). With the dense weights as the
+  file has them llama.cpp gives it 0.002% and expects ` previous` (69%).
+- **Where it lets go of the text it can go anywhere,** and a small difference decides whether and where. The JSON records of
+  [Appendix M](#appendix-m), repetitive as they are, look like the same thing: every file of Qwen3.6 was far from every other at
+  a few positions there.
+- **This is plain text with no chat around it.** Whether Qwen3.6 also lets go of repetitive code in an answer, say when it
+  writes a file again with one line changed, was not measured.
+
+#### What a smaller file costs
+
+Each run against llama.cpp with the same model's UD-Q4_K_M as the file has it.
+
+| The run, against llama.cpp with the model's UD-Q4_K_M as the file has it | KL, mean | Median | Largest | Over 1 nat | Same likeliest token | Perplexity, reference → run | Perplexity over the reference's (95%) |
+|---|---:|---:|---:|---:|---:|---|---|
+| Qwen4 UD-Q4_K_M, dense weights in Q5_K, llama.cpp | 0.0236 | 0.00213 | 2.38 | 8 | 95.8% | 2.566 → 2.574 | +0.30% (−0.16 to +0.75) |
+| **Qwen4 UD-Q4_K_M, `--dense-type q5_k`, the engine** | 0.0232 | 0.00214 | 4.81 | 7 | 95.6% | 2.566 → 2.577 | +0.44% (−0.00 to +0.88) |
+| Qwen4 UD-IQ2_XS, llama.cpp | 0.0917 | 0.01175 | 6.29 | 172 | 91.6% | 2.566 → 2.539 | −1.05% (−2.00 to −0.13) |
+| **Qwen4 UD-IQ2_XS, the engine** | 0.0887 | 0.01138 | 5.90 | 157 | 91.7% | 2.566 → 2.540 | −1.00% (−1.90 to −0.08) |
+| Qwen3.6 UD-Q4_K_M, dense weights in Q5_K, llama.cpp | 0.1683 | 0.00734 | 21.86 | 392 | 93.1% | 4.206 → 4.361 | +3.69% (+1.70 to +5.85) |
+| **Qwen3.6 UD-Q4_K_M, `--dense-type q5_k`, the engine** | 0.1552 | 0.00627 | 23.13 | 371 | 93.5% | 4.206 → 4.510 | +7.23% (+5.13 to +9.60) |
+| **Qwen3.6 UD-Q2_K_XL, the engine** | 0.3020 | 0.03349 | 22.17 | 722 | 87.2% | 4.206 → 4.609 | +9.58% (+6.07 to +13.23) |
+
+- **Qwen4's UD-IQ2_XS predicts this text no worse than UD-Q4_K_M,** though it gives another likeliest token at one position in
+  twelve. It is one text of code, much of it repeated, and says little about answers.
+- **Qwen3.6's dense weights in Q5_K cost it 3.7% (95%: 1.7 to 5.8) of perplexity in llama.cpp,** and in the engine 7.2% (95%:
+  5.1 to 9.6). On [Appendix M](#appendix-m)'s 14,000 tokens of code and prose the engine with them was within 1%. UD-Q2_K_XL
+  costs more, 9.6% (95%: 6.1 to 13.2), and is twice as far from the file as it is: UD-Q4_K_M with `--dense-type q5_k` stays the
+  one to use.

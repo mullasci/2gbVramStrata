@@ -935,9 +935,10 @@ print(r.choices[0].message.content)
   reads its whole prompt again. Claude Code's was 16,651 tokens in a test (11.1 s with Qwen3.6 on an 8 GB laptop),
   and 14,452 of them were the system prompt and the tool list, which every session in the same folder sends again.
   `"warm_start": true` in `strata-<model>.json` (setup's `--warm-start`) keeps the first turn of the last request
-  with tools (the system prompt with the tools, when that is 2,048 tokens or more) in `strata-<model>.warm-start`
-  next to the config, and reads it when the server starts: 7.9 s for those 14,452 tokens. Claude Code's first
-  request then had 12,288 tokens in common with the kept start and read the other 4,363 in 3.5 s. A request that
+  with tools (the system prompt with the tools, when that is 2,048 tokens or more; Qwen4's template writes them as
+  two turns, and both are kept) in `strata-<model>.warm-start` next to the config, and reads it when the server
+  starts: 7.9 s for those 14,452 tokens. Claude Code's first request then had 12,288 tokens in common with the kept
+  start and read the other 4,363 in 3.5 s. A request that
   comes in during that read stops it and goes first (one sent 3 s after the start waited
   0.5 s), and the part read stays cached. It is off by default because the read keeps the GPU busy at every start,
   also when no agent comes.

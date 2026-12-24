@@ -163,8 +163,8 @@ EFFORT_TEXT = {"low": "Reasoning effort is set to low. Keep your thinking brief 
                         "clarity in the final answer."}
 VISION_START = "<|vision_start|>"
 # The tokens that open a chat turn in each call format's template.  The last one in a prompt begins the reply's
-# turn: strata-fourgbvram keeps a checkpoint there (turn_at), which the chat's next request goes on from.  The second one
-# ends the first turn: the system prompt with the tools, which "warm_start" keeps.
+# turn: strata-fourgbvram keeps a checkpoint there (turn_at), which the chat's next request goes on from.  The first one of
+# another role than the first turn's ends the system prompt with the tools, which "warm_start" keeps.
 TURN_OPENERS = {"function": ("<|im_start|>",), "gemma": ("<|turn>",),
                 "glm": ("<|system|>", "<|developer|>", "<|user|>", "<|assistant|>", "<|observation|>"),
                 "dsml": ("<｜User｜>", "<｜Assistant｜>"), "lfm2": ("<|im_start|>",),
@@ -4068,8 +4068,11 @@ class Service:
         the session file made of it (pin_start()) ends where a chat can go on from.  `seed`: the first turn is the
         config's own ("warm_start": "FILE"); it replaces a kept start that is not a part of it."""
         opens = (i for i, t in enumerate(ids) if t in self.turn_ids)
-        next(opens, None)
-        end = next(opens, None)                         # the second turn's opener: the first turn ends there
+        head = next(opens, None)
+        # The next turn's opener ends the first turn.  A turn of the same role (the same opener and the same token after
+        # it) is still the start: Qwen4's template writes the tools in a system turn of its own and the request's system
+        # prompt in a second one.
+        end = next((i for i in opens if ids[i:i + 2] != ids[head:head + 2]), None)
         if end is None:
             return
         first, kept = ids[:end], self.warm_ids or []

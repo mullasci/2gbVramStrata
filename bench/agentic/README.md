@@ -5,7 +5,7 @@ worker behind a coding agent, with long contexts, tool output and sampling. The 
 
 | File | Runs on | Tests |
 |---|---|---|
-| `agentic.py` | the machine with the card | A1, A2, A3 (long contexts, the attention caches in host RAM), B1, B2 (multi-turn prompt caching), C1, C2, C3 (sampling and the draft, long answers with a thinking budget), D2 (the server's own tests), F1 (a session of hours) |
+| `agentic.py` | the machine with the card | A1, A2, A3 (long contexts, the attention caches in host RAM), a3w (A3 with the server's `warm_start`: new chats on a system prompt it keeps, also after a restart), B1, B2 (multi-turn prompt caching), C1, C2, C3 (sampling and the draft, long answers with a thinking budget), D2 (the server's own tests), F1 (a session of hours) |
 | `claude_tasks.py` | any machine with Claude Code | D1 (ten trivial edits), E3 (ten small coding tasks with unit tests), Claude Code against the server |
 | `a2_lemonade.py` | any machine | A2 against another server's OpenAI-compatible endpoint, for comparison (below); its runs are in `a2-lemonade.jsonl` |
 | `gpumetrics.py` | a Linux machine with AMD integrated graphics | logs the firmware's `gpu_metrics` table (v2_1, as on the 7840HS) once a second: package and SoC power, the clocks actually run, temperatures, the throttle flags; `--dump` prints the raw table. Used to time Lemonade's slow state (below) |
@@ -32,8 +32,8 @@ the prompt cache reads those turns again (`docs/BENCH-2GB.md`, Appendix O). `b1r
 the server's code and a template, without an engine, and shows where each one differs from the one before.
 
 Claude Code gets the file tools only (`Read`, `Edit`, `Write`, `Glob`, `Grep`, `LS`; no shell), in a throwaway
-directory a task; the script checks each result itself. E1 (the quality gate, `bench/quality/run.py`) and E2 (KL on a
-longer text) are measured with M4 (`docs/BENCH-2GB.md`, Appendix M).
+directory a task; the script checks each result itself. E1 is the quality gate, `bench/quality/run.py` (`docs/BENCH-2GB.md`,
+Appendix M), and E2, the distance from llama.cpp over 16,384 tokens of code, `bench/2gb/i5/e2.sh` (Appendix Z).
 
 ## A2 against Lemonade, for comparison
 

@@ -1960,9 +1960,11 @@ void Engine::cover(int64_t end) {
     // On a small card the caches take the VRAM that is left but for this much, which a prompt's products need at their first
     // launch: its experts are the CPU's, so nothing else grows into it, and the 256 MiB that vmm_map() leaves free by itself
     // are for a larger card's expert cache.  Pieces that do not fit are in RAM, which the card reads over the bus a few
-    // bytes at a time, 5 times slower than rows copied first.
+    // bytes at a time, 5 times slower than rows copied first.  That is for the ring, or a context no longer than one: caches
+    // that grow with a longer chat (--kv-resident 0) would take what the staging buffer needs, as load() maps their first rows
+    // before it.
     constexpr size_t kSmallCardReserve = size_t(24) << 20, kRingPiece = size_t(4) << 20;
-    if (opt_.small_card && !exp_) kv_device_reserve_ = kSmallCardReserve;
+    if (opt_.small_card && !exp_ && (kv_ring_ || opt_.max_context <= kSmallCardRing)) kv_device_reserve_ = kSmallCardReserve;
     // in pieces of kv_grow() rows, so that trim_card_kv() can give back what a long read mapped in one go
     std::vector<size_t> prev_mapped;
     prev_mapped.reserve(kv_.size());

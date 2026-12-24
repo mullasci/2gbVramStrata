@@ -4,17 +4,20 @@
 It runs on the machine with the card.  Each test starts the server with the engine settings it needs (the card's own
 otherwise), sends requests to its Anthropic endpoint (/v1/messages, streamed), and reads the server's own account of
 each request (GET /metrics: prompt tokens, tokens reused from its caches, prompt and decode times, drafts offered and
-taken).  One JSON line a measurement goes to --out; stdout has a line a measurement for people.
+taken).  One JSON line a measurement goes to --out; stdout has a line a measurement for people.  "others" in a line: how
+many CPU threads the machine's other programs kept busy meanwhile; one or more, and the time is not the engine's alone.
 
     python3 bench/agentic/agentic.py a1 --engine BIN --model GGUF --tokenizer DIR --out a1.jsonl
     python3 bench/agentic/agentic.py all ...       # a1 a2 a3 b1 b2 c1 c2 c3 d2, one after another
 
 The tests (docs/PLAN-2GB.md, "The agentic tests"):
-  a1  load at 16k, 32k, 64k and 128k context, the attention caches in host RAM: VRAM and RAM, and the same without
-      --kv-resident (the caches in VRAM) to show where that stops
+  a1  load at 16k, 32k, 64k and 128k context, the attention caches in host RAM: VRAM and RAM, and the same with
+      --kv-resident 0 (no ring: caches that grow with the chat, in VRAM while 256 MiB of it stay free); --runs times
   a2  decode speed with 4k to 120k tokens already in the context (prompt read and decode rates)
   a3  time to the first token for a ~25k-token prompt shaped as an agent's (system text and tool schemas), cold and
       again with the same prefix
+  a3w a3 with the server's "warm_start": the agent's system prompt kept, read once and pinned; new chats that begin with
+      it, with side requests between them and after the server's restarts
   b1  20 turns, each adding 1-3k tokens of tool output: time to the first token and the tokens read a turn
   b2  an edited last message, and a side request between two turns: what the caches keep
   c1  decode speed and draft acceptance at temperature 1.0, top-k 20, top-p 0.95 against greedy
@@ -120,7 +123,7 @@ def park_args(a) -> list[str]:
 class Server:
     """serve/server.py with strata-fourgbvram, started for a test and stopped after it."""
 
-    def __init__(self, a, name: str, engine_args: list[str], log_dir: Path):
+    def __init__(self, a, name: str, engine_args: list[str], log_dir: Path, config: dict | None = None):
         self.a, self.name, self.port, self.host = a, name, a.port, "127.0.0.1"
         self.log = log_dir / f"{name}.server.log"
         cfg = log_dir / f"{name}.cfg.json"
@@ -128,22 +131,24 @@ class Server:
             "exe": a.engine, "args": ["--model", a.model, "--threads", str(a.threads)] + engine_args + park_args(a),
             "cwd": str(REPO), "tokenizer": a.tokenizer, "model_name": name, "display_name": name,
             "log": str(log_dir / f"{name}.engine.log"), "port": self.port,
-            "preserve_thinking": a.preserve_thinking}, indent=1))
+            "preserve_thinking": a.preserve_thinking, **(config or {})}, indent=1))
         self.engine_args = engine_args
         bind = ["--host", a.bind] if a.bind else []
         self.proc = subprocess.Popen([sys.executable, "-m", "serve.server", "--engine", "strata", "--config", str(cfg),
                                       "--port", str(self.port)] + bind, cwd=REPO, stdout=open(self.log, "w"),
                                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-        t0 = time.time()
+        t0, c0 = time.time(), cpu_s(self.proc.pid)
         while time.time() - t0 < 900:
             if self.proc.poll() is not None:
                 raise RuntimeError(f"the server stopped: {self.tail()}")
             try:
                 self.get("/v1/models")
                 self.load_s = round(time.time() - t0, 1)
+                self.load_others = others(c0, cpu_s(self.proc.pid), self.load_s)
                 return
             except (OSError, http.client.HTTPException, RuntimeError):
                 time.sleep(2)
+        self.stop()
         raise RuntimeError(f"the server did not come up in 900 s: {self.tail()}")
 
     def tail(self, n: int = 3) -> str:
@@ -242,7 +247,7 @@ class Server:
             body["tools"] = tools
         if sampling:
             body.update(sampling)
-        c = self.conn()
+        c, c0 = self.conn(), cpu_s(self.proc.pid)
         t0 = time.time()
         c.request("POST", "/v1/messages", json.dumps(body), {"Content-Type": "application/json"})
         r = c.getresponse()
@@ -273,10 +278,29 @@ class Server:
                "prompt_read": s.get("prompt_read"), "prompt_ms": s.get("prompt_ms"),
                "output_tokens": s.get("output_tokens"), "decode_tok_s": s.get("decode_tok_s"),
                "drafts_offered": s.get("drafts_offered"), "drafts_accepted": s.get("drafts_accepted"),
-               "server_ttft_s": s.get("ttft_s")}
+               "server_ttft_s": s.get("ttft_s"), "others": others(c0, cpu_s(self.proc.pid), t1 - t0)}
         if timings:
             out["stamps"] = stamps
         return out
+
+
+def cpu_s(sid: int) -> tuple[float, float]:
+    """Seconds of CPU used so far: by everything on the machine, and by the processes of one session."""
+    own = 0
+    for p in Path("/proc").iterdir():
+        if p.name.isdigit():
+            try:
+                f = (p / "stat").read_text().rsplit(")", 1)[1].split()
+            except (OSError, IndexError):   # it has just ended
+                continue
+            own += int(f[11]) + int(f[12]) if int(f[3]) == sid else 0
+    every = sum(map(int, Path("/proc/stat").read_text().split(None, 4)[1:4]))
+    return every / os.sysconf("SC_CLK_TCK"), own / os.sysconf("SC_CLK_TCK")
+
+
+def others(before: tuple[float, float], after: tuple[float, float], seconds: float) -> float:
+    """The CPU threads that all but the session kept busy between two cpu_s()."""
+    return round((after[0] - before[0] - after[1] + before[1]) / max(seconds, 0.1), 2)
 
 
 def vram_used() -> int | None:
@@ -317,25 +341,27 @@ def long_args(a, ctx=CTX_LONG) -> list[str]:
 # ------------------------------------------------------------------ the tests
 
 def t_a1(a, out, logs):
-    """Load at 16k-128k context, the caches in host RAM (--kv-resident) and, for comparison, in VRAM."""
-    for where in ("host", "vram"):
-        for ctx in (16384, 32768, 65536, 131072):
-            args = base_args(a) + ["--max-context", str(ctx)] + (["--kv-resident", str(KV_RESIDENT)] if where == "host" else [])
-            idle = vram_used()
-            try:
-                srv = Server(a, f"a1-{where}-{ctx}", args, logs)
-            except RuntimeError as e:
-                out("a1", where=where, ctx=ctx, loaded=False, error=str(e)[-300:])
-                continue
-            try:
-                r = srv.ask([{"role": "user", "content": "Say hello in five words."}], max_tokens=16)
-                mem = srv.memory()
-                out("a1", where=where, ctx=ctx, loaded=True, load_s=srv.load_s, answered=bool(r["text"]),
-                    vram_over_idle_mib=(mem["vram_mib"] or 0) - (idle or 0), **mem)
-            except RuntimeError as e:
-                out("a1", where=where, ctx=ctx, loaded=True, answered=False, error=str(e)[-300:])
-            finally:
-                srv.stop()
+    """Load at 16k-128k context, the caches in host RAM with a ring in VRAM (--kv-resident) and, for comparison, without
+    one (--kv-resident 0: a card under 3 GiB has one unless told)."""
+    for run in range(1, a.runs + 1):
+        for where in ("host", "vram"):
+            for ctx in (16384, 32768, 65536, 131072):
+                args = base_args(a) + ["--max-context", str(ctx), "--kv-resident", str(KV_RESIDENT if where == "host" else 0)]
+                idle = vram_used()
+                try:
+                    srv = Server(a, f"a1-{where}-{ctx}-{run}", args, logs)
+                except RuntimeError as e:
+                    out("a1", run=run, where=where, ctx=ctx, loaded=False, error=str(e)[-300:])
+                    continue
+                try:
+                    r = srv.ask([{"role": "user", "content": "Say hello in five words."}], max_tokens=16)
+                    mem = srv.memory()
+                    out("a1", run=run, where=where, ctx=ctx, loaded=True, load_s=srv.load_s, others=srv.load_others,
+                        answered=bool(r["text"]), vram_over_idle_mib=(mem["vram_mib"] or 0) - (idle or 0), **mem)
+                except RuntimeError as e:
+                    out("a1", run=run, where=where, ctx=ctx, loaded=True, answered=False, error=str(e)[-300:])
+                finally:
+                    srv.stop()
 
 
 def t_a2(a, out, logs):
@@ -367,9 +393,67 @@ def t_a3(a, out, logs):
                                       "Name the file that holds the Pascal products."), 1):
                 r = srv.ask([{"role": "user", "content": q}], system=system, tools=TOOLS, max_tokens=64)
                 out("a3", run=run, turn=turn, prompt_tokens=r["prompt_tokens"], reused=r["reused"],
-                    ttft_s=r["ttft_s"], prompt_ms=r["prompt_ms"], decode_tok_s=r["decode_tok_s"])
+                    ttft_s=r["ttft_s"], prompt_ms=r["prompt_ms"], decode_tok_s=r["decode_tok_s"],
+                    others=r["others"])
     finally:
         srv.stop()
+
+
+def t_a3w(a, out, logs):
+    """a3 with "warm_start": the server keeps the start of the last long prompt with tools, reads it when it starts and pins
+    it.  One request as a3's first; the server again, which reads the start and saves it to a file; --runs rounds of a new
+    chat, a side request and another new chat; and --runs more starts, which take it from the file, each with a new chat."""
+    for f in logs.glob("a3w.cfg.warm-start*"):   # what an earlier test kept
+        f.unlink()
+    logs_kept = []
+
+    def start(run: int, step: str) -> Server:
+        t0 = time.time()
+        srv = Server(a, "a3w", long_args(a), logs, {"warm_start": True})
+        logs_kept.append(f"{step.replace(' ', '-')}-{run}")
+        if step == "kept":
+            return srv
+        while time.time() - t0 < 1800 and srv.proc.poll() is None:
+            m = re.search(r"the (\d+)-token prompt start is pinned from \S+ \((\d+) MiB, ([\d.]+) s\)", srv.log.read_text(errors="replace"))
+            if m:
+                out("a3w", run=run, step=step, ready_s=round(time.time() - t0, 1), pinned_tokens=int(m[1]), pinned_mib=int(m[2]), pin_s=float(m[3]))
+                return srv
+            time.sleep(0.2)
+        srv.stop()   # nobody else has it yet: left running, it keeps the card
+        raise RuntimeError(f"no prompt start was pinned: {srv.tail()}")
+
+    def stop(srv: Server):
+        srv.stop()
+        srv.log.rename(srv.log.with_name(f"a3w.server.{logs_kept[-1]}.log"))
+
+    def chat(srv: Server, run: int, step: str, q: str, side: bool = False):
+        r = srv.ask([{"role": "user", "content": q}], system=None if side else system, tools=None if side else TOOLS, max_tokens=64)
+        out("a3w", run=run, step=step, prompt_tokens=r["prompt_tokens"], reused=r["reused"], ttft_s=r["ttft_s"],
+            prompt_ms=r["prompt_ms"], decode_tok_s=r["decode_tok_s"], others=r["others"], text=r["text"])
+
+    ask = "Which test checks the planner's VRAM sums?"
+    srv = start(1, "kept")
+    try:
+        system = agent_system(srv, 24576, f"a3w-{time.time():.0f}")
+        chat(srv, 1, "the first request", ask)
+        if not (logs / "a3w.cfg.warm-start").exists():
+            raise RuntimeError("the server kept no prompt start")
+    finally:
+        stop(srv)
+    srv = start(1, "read again")
+    try:
+        for run in range(1, a.runs + 1):
+            chat(srv, run, "a new chat", ask)
+            chat(srv, run, "a side request", "What is 17 times 23?", side=True)
+            chat(srv, run, "a new chat after it", "Name the file that holds the Pascal products.")
+    finally:
+        stop(srv)
+    for run in range(1, a.runs + 1):
+        srv = start(run, "from the file")
+        try:
+            chat(srv, run, "a new chat after a restart", ask)
+        finally:
+            stop(srv)
 
 
 def tool_turns(srv: Server, n_turns: int, rng: random.Random, text: str):
@@ -600,8 +684,8 @@ def t_f1(a, out, logs):
         srv.stop()
 
 
-TESTS = {"a1": t_a1, "a2": t_a2, "a3": t_a3, "b1": t_b1, "b2": t_b2, "c1": t_c1, "c2": t_c2, "c3": t_c3, "d2": t_d2,
-         "f1": t_f1}
+TESTS = {"a1": t_a1, "a2": t_a2, "a3": t_a3, "a3w": t_a3w, "b1": t_b1, "b2": t_b2, "c1": t_c1, "c2": t_c2, "c3": t_c3,
+         "d2": t_d2, "f1": t_f1}
 
 
 def main(argv=None):

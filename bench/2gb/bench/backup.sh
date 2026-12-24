@@ -9,7 +9,7 @@ mkdir -p "$TO"; NEW=$TO/new; rm -rf "$NEW"; mkdir "$NEW"
 ssh -o BatchMode=yes -o ConnectTimeout=15 "$BOX" 'cd ~/2gbvram && t=$(mktemp -d) &&
     python3 -c "import sqlite3, sys; sqlite3.connect(\"results/bench.db\").backup(sqlite3.connect(sys.argv[1]))" $t/bench.db &&
     cp results/runs.csv results/summary.csv results/runs.jsonl $t &&
-    find results/raw results/archive agentic ag gate gate-fix gate-20* tlsweep rerun m4f m5 m6 m7 i3 i4 i4r i4w rows rf review \
+    find results/raw results/archive agentic ag gate gate-fix gate-20* tlsweep rerun m4f m5 m6 m7 i3 i4 i4r i4w rows i5 rf review \
         \( -name build -o -name src -o -name models \) -prune -o -type f -size -4M \
         ! -name "*.f32" ! -name "*.o" ! -name "*.gguf" ! -name "*.db" -print0 | tar czf $t/logs.tgz --null -T - &&
     tar cf - -C $t . && rm -rf $t' | tar xf - -C "$NEW"
