@@ -361,6 +361,11 @@ target use is very large prompts:
   on the machine's times, which decide where the engine guesses and how a window goes through the layers
   (`bench/2gb/i4/same.py`, `turns.py` and `busy.py`: the same tokens and probabilities, to the last digit).
 - With every expert on the CPU, the answers are identical with and without the draft.
+- Qwen4's parts have unit tests of their own (since 24 December): on the card `fourgbvram_qwen4_test` and `fourgbvram_qsa_test`
+  set each of its kernels against its formula, worked out on the CPU, and `fourgbvram_pascal_launches_test` its delta net's gate
+  too; `fourgbvram_ngrams_test` needs no card. GitHub's "Backend compile checks" runs the tests that need none and compiles the
+  engine for other cards, and its "Checks" runs the server's and the planner's tests; on `planner-2gb` both are started by hand
+  (`gh workflow run backends.yml --ref planner-2gb`).
 
 **Benchmark reference:** llama.cpp built for `sm_61`, on the same machine with the same placement.
 - Flags: `-ngl 99 -ot exps=CPU -ub 128 -fa on`. Its default `-ub 512` does not fit this card.

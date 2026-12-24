@@ -21,6 +21,8 @@ if(STRATA_BUILD_TESTS)
   add_test(NAME fourgbvram_head_ring_test COMMAND fourgbvram_head_ring_test)
   add_executable(fourgbvram_cold_feed_test src/fourgbvram/cold_feed_test.cpp)
   add_test(NAME fourgbvram_cold_feed_test COMMAND fourgbvram_cold_feed_test)
+  add_executable(fourgbvram_ngrams_test src/fourgbvram/ngrams_test.cpp)
+  add_test(NAME fourgbvram_ngrams_test COMMAND fourgbvram_ngrams_test)
   # the CPU experts on random weights: a token's result is the one of a call of its own, bit for bit, without a model
   add_executable(fourgbvram_cpu_experts_test src/fourgbvram/cpu_experts_test.cpp src/fourgbvram/cpu_experts.cpp)
   target_link_libraries(fourgbvram_cpu_experts_test PRIVATE strata_quant Threads::Threads)
@@ -290,6 +292,14 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   target_include_directories(fourgbvram_qsa_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                    ${_strata_gpu_include_directories})
   target_link_libraries(fourgbvram_qsa_test PRIVATE ${_strata_gpu_runtime_target})
+  # Qwen4's other kernels (hyper-connections, n-gram layer, the indexer's keys and rows) against their formulas on the host; needs a
+  # card (77 without one)
+  add_executable(fourgbvram_qwen4_test src/fourgbvram/qwen4_test.cu src/fourgbvram/kernels_qwen4.cu)
+  target_include_directories(fourgbvram_qwen4_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                                     ${_strata_gpu_include_directories})
+  target_link_libraries(fourgbvram_qwen4_test PRIVATE ${_strata_gpu_runtime_target})
+  add_test(NAME fourgbvram_qwen4_test COMMAND fourgbvram_qwen4_test)
+  set_tests_properties(fourgbvram_qwen4_test PROPERTIES SKIP_RETURN_CODE 77)
   # a prompt batch's products with few outputs against the same sums on the host; needs a card, run by hand
   add_executable(fourgbvram_gemm_small_test src/fourgbvram/gemm_small_test.cu src/fourgbvram/kernels.cu)
   target_include_directories(fourgbvram_gemm_small_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include

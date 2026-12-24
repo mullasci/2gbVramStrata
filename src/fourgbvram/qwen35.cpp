@@ -175,16 +175,15 @@ void Qwen35::load_geometry() {
         if (layers && layers->type == MetaType::ARRAY && !layers->items.empty()) {
             need(layers->items.size() == 1, "more than one n-gram embedding layer");
             ple_layer_ = (int) layers->items[0].u;
-            ple_ngram_ = shape_i("ple.ngram_size");
-            ple_per_ = shape_i("ple.heads_per_ngram");
+            ngrams_.n = shape_i("ple.ngram_size");
+            ngrams_.per = shape_i("ple.heads_per_ngram");
             ple_kern_ = shape_i("ple.conv_kernel");
             ple_dim_ = shape_i("embedding_length_per_layer_input");
-            ple_eos_ = shape_i("ple.eos_token_id");
-            ple_heads_ = (ple_ngram_ - 1) * ple_per_;
+            ngrams_.eos = shape_i("ple.eos_token_id");
             need(ple_layer_ >= 0 && ple_layer_ < n_layer_, "the n-gram layer is not one of the model's");
-            need(ple_ngram_ >= 2 && ple_ngram_ <= 8 && ple_per_ > 0 && ple_heads_ * ple_dim_ == n_embd_,
+            need(ngrams_.n >= 2 && ngrams_.n <= Ngrams::kKeep + 1 && ngrams_.per > 0 && ngrams_.heads() * ple_dim_ == n_embd_,
                  "the n-gram embeddings are not n_embd values a token");
-            need(ple_kern_ >= 1 && (ple_kern_ - 1) * ple_ngram_ == 9,
+            need(ple_kern_ >= 1 && (ple_kern_ - 1) * ngrams_.n == 9,
                  "an n-gram convolution with a history other than 9 tokens");
             const auto numbers = [&](const char* key, size_t at_least, auto& out) {
                 const MetaValue* v = find(key);
@@ -192,16 +191,16 @@ void Qwen35::load_geometry() {
                 out.clear();
                 for (const MetaValue& x : v->items) out.push_back((std::decay_t<decltype(out[0])>) x.u);
             };
-            numbers("ple.layer_multipliers", (size_t) ple_ngram_, ple_mult_);
-            numbers("ple.head_offsets", (size_t) ple_heads_, ple_off_);
-            numbers("ple.head_vocab_sizes", (size_t) ple_heads_, ple_size_);
+            numbers("ple.layer_multipliers", (size_t) ngrams_.n, ngrams_.mult);
+            numbers("ple.head_offsets", (size_t) ngrams_.heads(), ngrams_.off);
+            numbers("ple.head_vocab_sizes", (size_t) ngrams_.heads(), ngrams_.size);
             const TensorInfo* t = gg_->find("per_layer_token_embd.weight");
             need(t && t->shape.size() == 2 && (int64_t) t->shape[0] == ple_dim_ && type_converts(t->type) &&
                      ple_dim_ % type_block_values(t->type) == 0,
                  "per_layer_token_embd.weight is not [n-gram dim, rows] in a type this engine converts");
-            for (int h = 0; h < ple_heads_; ++h)
-                need(ple_size_[(size_t) h] > 0 &&
-                         (uint64_t) ple_off_[(size_t) h] + ple_size_[(size_t) h] <= t->shape[1],
+            for (int h = 0; h < ngrams_.heads(); ++h)
+                need(ngrams_.size[(size_t) h] > 0 &&
+                         (uint64_t) ngrams_.off[(size_t) h] + ngrams_.size[(size_t) h] <= t->shape[1],
                      "an n-gram head's rows are outside per_layer_token_embd.weight");
             ple_table_ = gg_->data(*t);
             ple_row_ = gg_->payload(*t) / (size_t) t->shape[1];
@@ -358,7 +357,7 @@ size_t Qwen35::recurrent_floats() const {
 
 // Qwen4's n-gram layer keeps its convolution's last inputs: (kern - 1) * n-gram rows of hc * n_embd channels.
 size_t Qwen35::ple_hist_floats() const {
-    return ple_layer_ >= 0 && runs(ple_layer_) ? (size_t) (ple_kern_ - 1) * ple_ngram_ * hc_ * n_embd_ : 0;
+    return ple_layer_ >= 0 && runs(ple_layer_) ? (size_t) (ple_kern_ - 1) * ngrams_.n * hc_ * n_embd_ : 0;
 }
 
 // Qwen4's hyper-connections read its hc * n_embd streams
@@ -764,14 +763,7 @@ void Qwen35::assign_scratch() {
 
 // A recurrent layer's convolution and delta-rule state lie one behind the other in state_ (alloc_caches()).
 void Qwen35::save_layer(int il, int64_t pos, uint8_t* dst) {
-    if (il == ple_layer_ && extra_bytes() > 0) {   // the n-gram layer's last tokens (extra_bytes())
-        int32_t* t = (int32_t*) (dst + state_n_ * sizeof(float));
-        for (int k = 0; k < kPleKeep; ++k) {
-            const int64_t p = pos - kPleKeep + k;
-            const int slot = (int) (((p % kPleRing) + kPleRing) % kPleRing);
-            t[k] = p < 0 ? -1 : ple_tok_at_[slot] == p ? ple_tok_[slot] : INT32_MIN;
-        }
-    }
+    if (il == ple_layer_ && extra_bytes() > 0) ngrams_.save(pos, (int32_t*) (dst + state_n_ * sizeof(float)));   // extra_bytes()
     const Block& B = blocks_[(size_t) il];
     if (!B.past) return;
     const size_t n = size_t(3) * conv_dim_ + size_t(v_heads_) * s_dim_ * s_dim_ + (B.ple_hist ? ple_hist_floats() : 0);
@@ -964,20 +956,13 @@ void Qwen35::sync_hot_ring(int64_t pos) {
 // Qwen4: the n-gram layer's tokens before a state's position, which its ring may no longer have when the sequence
 // comes back there (a prompt that reuses another's start after a long answer, a parked conversation).
 size_t Qwen35::extra_bytes() const {
-    return ple_layer_ >= 0 && runs(ple_layer_) ? (size_t) kPleKeep * sizeof(int32_t) : 0;
+    return ple_layer_ >= 0 && runs(ple_layer_) ? (size_t) Ngrams::kKeep * sizeof(int32_t) : 0;
 }
 
 // The engine's state for a position is brought back: the ring follows it, and so do the n-gram layer's tokens.
 void Qwen35::load_extra(const uint8_t* src, int64_t pos) {
     sync_hot_ring(pos);
-    if (extra_bytes() == 0) return;
-    const int32_t* t = (const int32_t*) src;
-    for (int k = 0; k < kPleKeep; ++k) {
-        const int64_t p = pos - kPleKeep + k;
-        if (p < 0 || t[k] == INT32_MIN) continue;
-        ple_tok_[(size_t) (p % kPleRing)] = t[k];
-        ple_tok_at_[(size_t) (p % kPleRing)] = p;
-    }
+    if (extra_bytes() > 0) ngrams_.load(pos, (const int32_t*) src);
 }
 
 void Qwen35::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
@@ -2303,50 +2288,23 @@ void Qwen35::hc_in(const Dev& norm, const Dev& di, const Dev& up, float* di_out,
 // llama.cpp's PLE (build_inp_ple, build_ple): each token's n-gram rows, hashed from it and the tokens before it,
 // gathered from the table in host RAM and dequantized by the CPU; then on the card the key and value products, a
 // gate a stream, and a causal convolution over the gated value, both added to the streams.  The predecessors of a
-// call's first tokens are the ones this layer took last (ple_tok_): a call that starts elsewhere than where those
+// call's first tokens are the ones this layer took last (Ngrams): a call that starts elsewhere than where those
 // end, other than at the sequence's start, is refused.
 void Qwen35::ple(Block& B, int n) {
     if (!tok_) throw std::logic_error("Qwen4's n-gram layer needs the call's tokens (a guess's row has none)");
     if (rows_of_) throw std::runtime_error("Qwen4 runs one sequence at a time in this engine");
-    const auto before = [&](int64_t p) -> int32_t {   // the token at position p, or -1 before the sequence's start
-        if (p < 0) return -1;
-        if (p >= pos_) return tok_[p - pos_];
-        const int slot = (int) (p % kPleRing);
-        if (ple_tok_at_[slot] != p)
-            throw std::runtime_error("Qwen4's n-gram layer has not seen the token at position " + std::to_string(p) +
-                                     ", which the call at " + std::to_string(pos_) + " follows");
-        return ple_tok_[slot];
-    };
     if (ple_ev_) ck(cudaEventSynchronize((cudaEvent_t) ple_ev_), "n-gram rows");   // the last copy out of h_emb_
     const auto one = [&](int t) {
-        int64_t ctx[8];
-        ctx[0] = tok_[t];
-        bool cut = false;
-        for (int k = 1; k < ple_ngram_; ++k) {   // an EOS, or the sequence's start, ends the window
-            const int32_t p = cut ? -1 : before(pos_ + t - k);
-            cut = cut || p < 0 || p == ple_eos_;
-            ctx[k] = cut ? ple_eos_ : p;
-        }
         float* row = h_emb_ + (size_t) t * n_embd_;
-        for (int g = 2; g <= ple_ngram_; ++g) {
-            uint64_t mixed = (uint64_t) ctx[0] * ple_mult_[0];
-            for (int j = 1; j < g; ++j) mixed ^= (uint64_t) ctx[j] * ple_mult_[(size_t) j];
-            for (int k = 0; k < ple_per_; ++k) {
-                const int h = (g - 2) * ple_per_ + k;
-                const uint64_t at = mixed % ple_size_[(size_t) h] + ple_off_[(size_t) h];
-                type_to_floats(ple_type_, ple_table_ + at * ple_row_, row + (size_t) h * ple_dim_, ple_dim_);
-            }
-        }
+        ngrams_.rows(pos_, tok_, t, [&](int h, uint64_t at) {
+            type_to_floats(ple_type_, ple_table_ + at * ple_row_, row + (size_t) h * ple_dim_, ple_dim_);
+        });
     };
-    for (int t = 0; t < n; ++t) before(pos_ + t - (ple_ngram_ - 1));   // refused before any work if it is lost
+    for (int t = 0; t < n; ++t) ngrams_.before(pos_ + t - (ngrams_.n - 1), pos_, tok_);   // refused before any work if it is lost
     if (n >= 64 && workers_) workers_->run(n, one);
     else
         for (int t = 0; t < n; ++t) one(t);
-    for (int t = 0; t < n; ++t) {
-        const int slot = (int) ((pos_ + t) % kPleRing);
-        ple_tok_[slot] = tok_[t];
-        ple_tok_at_[slot] = pos_ + t;
-    }
+    ngrams_.took(pos_, tok_, n);
     ck(cudaMemcpyAsync(emb_, h_emb_, (size_t) n * n_embd_ * sizeof(float), cudaMemcpyHostToDevice, cs(st_)),
        "n-gram rows");
     if (!ple_ev_) {
@@ -2363,7 +2321,7 @@ void Qwen35::ple(Block& B, int n) {
     dbg("ple_gate", il, pg_, hc_);
     ple_conv_in(pval_, pg_, fp(B.ple_nc), hx_, n_embd_, hc_, n, rms_eps_, st_);
     // a window's: the history after the tokens snap_tokens() names, as the delta net's state (keep())
-    ple_conv(hx_, pval_, pg_, fp(B.ple_conv), B.ple_hist, r_, n_embd_, hc_, ple_kern_, ple_ngram_, n, st_,
+    ple_conv(hx_, pval_, pg_, fp(B.ple_conv), B.ple_hist, r_, n_embd_, hc_, ple_kern_, ngrams_.n, n, st_,
              snap_bits_ ? snap_at_ + (B.ple_hist - state_) : nullptr, rec_n_, snap_bits_);
     dbg("ple_res", il, r_, hc_ * n_embd_);
 }

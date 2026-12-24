@@ -1,7 +1,7 @@
 // src/fourgbvram/pascal_launches_test.cu - the Pascal launch shapes (pascal_launches()) against the usual ones: the F32
 // and BF16 products (gemv_f32, gemv_bf16, gemv_pair), the gated delta net's step (gdn_step) and the attention over a Q8_0
 // cache (attend()) on random inputs, every output, state and kept state the same to the bit.  Forced on whatever the card
-// (mode 2).  --bench times both on Qwen3.6-35B-A3B's decode shapes instead.  An attention's line ends in a checksum of its
+// (mode 2).  And the delta net's output gate, sigmoid(z) for Qwen4 (gdn_sigmoid_gate()) instead of silu(z).  --bench times both on Qwen3.6-35B-A3B's decode shapes instead.  An attention's line ends in a checksum of its
 // output, to compare builds with each other.
 //
 // usage: fourgbvram_pascal_launches_test [--bench]   (exit 0: every output the same)
@@ -10,6 +10,7 @@
 #include <cuda_runtime.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -133,6 +134,48 @@ int gdn_case(const char* name, int dim, int n_head, int k_heads, int rows, unsig
         for (size_t i = 0; i < got[0][k].size(); ++i) diff += std::memcmp(&got[0][k][i], &got[1][k][i], 4) != 0;
     std::printf("%s %-40s %d values differ (state, output, kept states)\n", diff ? "FAIL" : "ok  ", name, diff);
     return diff ? 1 : 0;
+}
+
+// gdn_step with Qwen4's gate against Qwen3.6's on the same inputs, both ways: the state is the same bits, and an output times its z is
+// the other's, as silu(z) = z * sigmoid(z).
+int gate_case(const char* name, int dim, int n_head, int k_heads, int rows, std::mt19937& rng) {
+    std::normal_distribution<float> nd(0.f, 1.f);
+    const size_t row_n = (2 * size_t(k_heads) + n_head) * dim, sn = size_t(n_head) * dim * dim, on = size_t(n_head) * dim * rows;
+    const auto some = [&](size_t n, float dev, float mean = 0.f) {
+        std::vector<float> v(n);
+        for (float& x : v) x = mean + dev * nd(rng);
+        return v;
+    };
+    const std::vector<float> qkv = some(row_n * rows, 1.f), alpha = some(size_t(n_head) * rows, 1.f), beta = some(alpha.size(), 1.f), dt = some(n_head, .5f),
+                             a = some(n_head, .1f, -.5f), s = some(sn, .1f), z = some(on, 3.f), o_norm = some(dim, .1f, 1.f);
+    float *ddt = up(dt), *da = up(a), *dz = up(z), *dn = up(o_norm);
+    int far = 0, states = 0, alike = 0;
+    for (int mode = 0; mode < 2; ++mode) {
+        std::vector<float> out[2], state[2];
+        for (int sig = 0; sig < 2; ++sig) {
+            float *dq = up(qkv), *dal = up(alpha), *dbe = up(beta), *ds = up(s), *dout = nullptr;
+            ck(cudaMalloc(&dout, on * sizeof(float)), "malloc out");
+            pascal_launches(mode ? 2 : 0);
+            gdn_sigmoid_gate(sig);
+            gdn_step(dq, dal, dbe, ddt, da, ds, dz, dn, dout, dim, n_head, k_heads, rows, 1e-6f, nullptr);
+            gdn_sigmoid_gate(false);
+            pascal_launches(0);
+            ck(cudaDeviceSynchronize(), name);
+            out[sig] = down(dout, on);
+            state[sig] = down(ds, sn);
+            for (float* p : {dq, dal, dbe, ds, dout}) cudaFree(p);
+        }
+        states += std::memcmp(state[0].data(), state[1].data(), sn * sizeof(float)) != 0;
+        for (size_t i = 0; i < on; ++i) {
+            const double silu = out[0][i], want = (double) out[1][i] * z[i];
+            far += !(std::abs(silu - want) <= 4e-7 * std::abs(want));   // three or four roundings
+            alike += out[0][i] == out[1][i];
+        }
+    }
+    cudaFree(ddt); cudaFree(da); cudaFree(dz); cudaFree(dn);
+    const bool bad = far || states || size_t(alike) > on / 100;
+    std::printf("%s %-40s %d outputs off, %d states differ\n", bad ? "FAIL" : "ok  ", name, far, states);
+    return bad;
 }
 
 // --bench: each way's time a call on Qwen3.6's decode shapes, the weights or state in turn among copies past L2.
@@ -339,6 +382,10 @@ int main(int argc, char** argv) {
     bad += gdn_case("gdn 32x128, 2 tokens, first kept", 128, 32, 16, 2, 1u, rng);
     bad += gdn_case("gdn 32x128, 5 tokens, 1st 3rd 5th kept", 128, 32, 16, 5, 0x15u, rng);
     bad += gdn_case("gdn 8x64 (usual kernels)", 64, 8, 4, 2, 1u, rng);
+    bad += gate_case("gdn 32x128, Qwen4's gate, 1 token", 128, 32, 16, 1, rng);
+    bad += gate_case("gdn 32x128, Qwen4's gate, 3 tokens", 128, 32, 16, 3, rng);
+    bad += gate_case("gdn 32x128, Qwen4's gate, 40 tokens", 128, 32, 16, 40, rng);
+    bad += gate_case("gdn 8x64 (usual kernels), Qwen4's gate", 64, 8, 4, 2, rng);
     if (pascal_launches() != 0) {
         ++bad;
         std::printf("FAIL pascal_launches(0) left them on\n");

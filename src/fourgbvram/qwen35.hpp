@@ -17,6 +17,7 @@
 #include "cold_feed.hpp"
 #include "engine.hpp"
 #include "gdn_mma_control.hpp"
+#include "ngrams.hpp"
 
 namespace strata::fourgbvram {
 
@@ -241,21 +242,11 @@ private:
                                             ///< kStageRows, so not the prompt's products, whose buffers decode lends
     float* qwen4_draft_in(const int32_t* tokens, int64_t row, const float* h, int n);
     int ple_layer_ = -1;          ///< Qwen4: the layer with the n-gram embeddings, or -1
-    int ple_ngram_ = 0, ple_per_ = 0, ple_kern_ = 0, ple_dim_ = 0, ple_heads_ = 0;
-    int32_t ple_eos_ = 0;
-    std::vector<uint64_t> ple_mult_;
-    std::vector<uint32_t> ple_off_, ple_size_;
+    int ple_kern_ = 0, ple_dim_ = 0;
+    Ngrams ngrams_;               ///< which rows of its table a token reads, and the tokens it took (extra_bytes())
     const uint8_t* ple_table_ = nullptr;   ///< the n-gram table in the mapped file, a row ple_row_ bytes
     size_t ple_row_ = 0;
     uint32_t ple_type_ = 0;
-    /// The tokens the n-gram layer took, by position modulo kPleRing: a call's predecessors are the last ones.
-    /// More than a call's tokens, so that a checkpoint inside a long read still finds the ones before it.
-    static constexpr int kPleRing = 4096;
-    /// The tokens before a state's position that the n-gram layer needs to go on from it, kept with the state
-    /// (extra_bytes()): an n-gram is at most 8 tokens (ple()'s ctx).
-    static constexpr int kPleKeep = 7;
-    int32_t ple_tok_[kPleRing] = {};
-    int64_t ple_tok_at_[kPleRing] = {};
     // Qwen4 scratch: the streams normed, the gates, the low-rank activations, the attention's and the FFN's
     // down|inject rows (hdf_ from layer_head() to layer_tail()), the n-gram layer's embeddings (and their pinned
     // copy), values and gates
