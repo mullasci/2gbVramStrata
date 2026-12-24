@@ -1,10 +1,13 @@
 """eparse.py SUITE TEST RUN EXIT PEAK_MIB WALL_MS RAW GOVERNOR MODEL ARGS PROMPT - one strata-fourgbvram run (RAW.out,
 RAW.err) as the JSON record record.py stores: tps is the decode rate the engine reports (its first token excluded),
 threads from --threads, and in extra the prompt rate, the experts' split, the guesses, STRATA_VRAM_DUMP's breakdown
-and the answer's token ids with a short hash, to see that the runs of a test answered alike.
+and the answer's token ids with a short hash, to see that the runs of a test answered alike.  RAW.io, if it is there,
+holds what the process read from the disk (disk_mib) and what tells how busy other programs were meanwhile (others, in
+CPU threads).
 """
 import hashlib
 import json
+import os
 import re
 import shlex
 import sys
@@ -42,6 +45,11 @@ if d:
             rec["dump_" + k] = float(v)
 if "no VRAM for a recorded launch" in err:
     rec["graphs_off"] = True
+if os.path.exists(raw + ".io"):   # ebench.sh: the process's disk blocks (512 bytes) and seconds: user, system, elapsed; then
+    *_, own, all_cpu = [l.split() for l in open(raw + ".io")]   # the whole machine's CPU time, in 1/100 s
+    blocks, user, system, wall = map(float, own)
+    rec["disk_mib"] = int(blocks) >> 11
+    rec["others"] = round((int(all_cpu[0]) / 100 - user - system) / wall, 2)
 if out and re.fullmatch(r"[\d,]+", out):
     rec["out_tokens"] = out
     rec["out_hash"] = hashlib.sha1(out.encode()).hexdigest()[:10]

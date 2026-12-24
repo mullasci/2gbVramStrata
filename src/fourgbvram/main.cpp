@@ -799,7 +799,7 @@ struct Session {
                 const Clock::time_point round = Clock::now();
                 const bool room = engine.pos() + most <= engine.max_context();
                 const bool grammar_on = gguard && gguard->on();
-                const int offered = look && room && !grammar_on ? repeats.propose(most - 1, w + 1) : 0;
+                const int offered = look && room && !grammar_on && !guesses.skips() ? repeats.propose(most - 1, w + 1) : 0;
                 const int match = repeats.last_match();
                 const int repeat_widest = match >= cm_min ? most : std::min(most, bw_cap);
                 const int widest = match >= cm_min ? most : std::min(most, block_window);   // this round's window

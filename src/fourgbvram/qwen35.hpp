@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "cold_feed.hpp"
 #include "engine.hpp"
 #include "gdn_mma_control.hpp"
 
@@ -130,6 +131,7 @@ private:
         // instead of pooled again from every raw key at every call
         float* idx_kb = nullptr;
         int64_t idx_nb = 0;
+        bool idx_kb_host = false;   // idx_kb is in pinned RAM (qsa_kb_host())
     };
 
     /// Rows per staging buffer for the cold rows of a streamed cache (kv_stage_rows() takes at most this many).
@@ -147,6 +149,22 @@ private:
 
     /// The ring's rows: --kv-resident N, or 0 when every row is resident (N >= max_context, or no N).
     int kv_ring() const { return opt_.kv_resident > 0 && opt_.kv_resident < opt_.max_context ? opt_.kv_resident : 0; }
+    /// --kv-resident: the rows before this one that a token at position p attends to come from the host copy, the others
+    /// from the ring; 0: all of them from the ring.  It is a function of p alone, so a token's sums over the two parts are
+    /// the same by itself and in a window, whichever way the window goes through the layers (Engine::pick_way() times the
+    /// two): taken from the call's last position, it was one row further for a window's first token than for that token
+    /// alone, and Qwen3.6's greedy answers past 100,000 positions followed the clock (docs/BENCH-2GB.md, Appendix X).
+    /// kSplitSpare: the later rows of a window are in the ring already, over the oldest ones.  Steps of kSplitStep: a
+    /// window's tokens nearly always have one split, and so one read of the host copy.
+    static constexpr int64_t kSplitSpare = 16, kSplitStep = 64;
+    int64_t kv_split(int64_t p) const {
+        const int64_t over = p + 1 + kSplitSpare - kv_ring(), step = kv_ring() >= 16 * kSplitStep ? kSplitStep : 1;
+        return over <= 0 ? 0 : (over + step - 1) / step * step;
+    }
+    /// The rows of a call of n tokens from position pos that come from the host copy: a prompt batch's are those the ring
+    /// has no place for.
+    int64_t kv_cold(int64_t pos, int n) const;
+    size_t score_n_ = 0;   ///< the floats of score_
     int kv_stage_rows() const {
         const int r = kv_ring();
         return r > 0 ? (r < kKvStageRows ? r : kKvStageRows) : 0;
@@ -160,12 +178,15 @@ private:
     void attn_block_pass(Block& B, int il, int64_t pos, int n);
     void attn_rows(Block& B, int il, int n);
     void attn_store(Block& B, int64_t pos, int n);
+    /// Qwen4: the raw indexer keys of n tokens from position pos (their attention input in xn_), kept with their rows.
+    void index_store(Block& B, int il, int64_t pos, int n);
     void store_ring(Block& B, int64_t pos, int n, const float* k, const float* v);
     void attn_run(Block& B, int il, int64_t pos, int n, bool whole);
     void attn_stream(Block& B, int il, int64_t pos, int n, bool whole, const float* q, float* out);
     void attn_piece(const float* q, const uint16_t* kc, const uint16_t* vc, Kvq8 kq8, Kvq8 vq8, int64_t pos, int n,
                     bool whole, float* out, float* ml_out, bool fd);
     void start_kv_stage_dma(const Block& B, int buf, int64_t row0, int m, bool wait_store = false);
+    void copy_cold_q8(const Block& B, const KvStage& S, int64_t row0, int m);
     void sync_hot_ring(int64_t pos);
     void turn_of(int64_t row, int32_t* thw) const;
     const int32_t* turns(int64_t pos, int n, int64_t* first);
@@ -244,17 +265,44 @@ private:
     // Qwen4's indexer: heads, key length, the whole blocks a query keeps (top_k / ratio) and the positions a block
     int idx_heads_ = 0, idx_dim_ = 0, idx_top_k_ = 0, idx_ratio_ = 0;
     static constexpr int kQsaGroup = 4;   ///< the queries whose rows are gathered at a time
+    static constexpr int kQsaScore = 16;  ///< and those scored at a time, for one read of the block keys (qsa_score())
     float *iq_ = nullptr, *iqn_ = nullptr, *ikr_ = nullptr;   ///< a call's indexer queries (raw, normed and turned), keys
     float *ipool_ = nullptr, *ikb_ = nullptr;   ///< every whole block's pooled key, then normed and turned
     /// --kv-resident: the blocks pooled at a time into ipool_ (and normed into each layer's idx_kb)
     static constexpr int kQsaPoolBlocks = 4096;
+    /// Layer il's block keys from block b on are no longer current: raw keys of theirs were or will be written.
+    void keys_from(int il, int64_t b) {
+        Block& B = blocks_[(size_t) il];
+        if (!B.idx_kb) return;
+        B.idx_nb = std::min(B.idx_nb, b);
+        for (KeyStage& S : key_stage_)
+            if (S.il == il) S.blocks = std::min(S.blocks, b);
+    }
     /// The blocks whose raw keys start at position p or later are no longer current: rows from p were written.
     void qsa_forget(int64_t p) {
-        for (Block& B : blocks_)
-            if (B.idx_kb) B.idx_nb = std::min<int64_t>(B.idx_nb, p / idx_ratio_);
+        for (int il = 0; il < (int) blocks_.size(); ++il) keys_from(il, p / idx_ratio_);
     }
+    // The block keys ahead (--kv-resident).  A layer's are 15 MB at 120,000 positions, in pinned RAM, and a query's scores
+    // read every one, with the card waiting for the bus.  The bus is idle while the CPU computes the experts, and so is the
+    // staging buffer (idle_stage()): the next attention layer's keys are copied there meanwhile, two layers' in turn.
+    struct KeyStage {
+        float* at = nullptr;
+        int il = -1;             ///< the layer whose keys these are; -1: none
+        int64_t blocks = 0;      ///< its first blocks, as idx_kb has them now (keys_from())
+        void* ready = nullptr;   ///< the copy in is through
+    };
+    KeyStage key_stage_[2];
+    void* key_go_ = nullptr;     ///< what st_ had before a copy is through: the scores that read the keys the copy takes
+                                 ///< the place of, and the attention's own reads over the bus
+    void prefetch_keys(int il, int64_t pos);
+    void stage_taken() override;
+    void first_half(bool first) override { reread_ = first; }
+    /// Fewer blocks than this are read from pinned RAM as fast as they are copied (256 KiB), and the newest are always.
+    static constexpr int64_t kKeysAhead = 512;
+    /// The sparse attention runs for n tokens from position pos.
+    bool qsa_on(int64_t pos, int n) const { return qwen4_ && idx_heads_ > 0 && pos + n > qsa_budget() && !qsa_dense(); }
     int32_t* blk_axes_ = nullptr;               ///< a block's position on the three axes: its first
-    int32_t* icells_ = nullptr;                 ///< kQsaGroup queries' cells, qsa_budget() a query
+    int32_t* icells_ = nullptr;                 ///< kQsaScore queries' cells, qsa_budget() a query
     int* icount_ = nullptr;
     uint8_t* igather_ = nullptr;   ///< their gathered rows: K (codes, scales) then V, or K then V in fp16
     bool clover_ = false;         ///< a Clover file (architecture clover_moe): text only, its ssm_a is A_log itself
@@ -298,6 +346,18 @@ private:
     void* kv_store_ev_ = nullptr;               ///< the rows just written to the host copy (attn_store) are done
     int prefetched_il_ = -1;     ///< the attention layer whose first cold chunk is in kv_stage_[0] already
     int prefetched_m_ = 0;       ///< how many rows that chunk has
+    void prefetch_first(int il, int64_t cold);
+    // The cold rows of a call of few tokens, q8_0, while no call stages experts (idle_stage()): a queue of chunks of
+    // kv_stage_rows() rows over the staging buffer's room (7 in 32 MiB) and kv_stage_'s two buffers (cold_feed.hpp).  The
+    // draft block's rows come after the last layer's, and the first layer's after those.
+    ColdFeed feed_;
+    static constexpr int kFeedMost = 10;            ///< its buffers at most
+    KvStage feed_buf_[kFeedMost];
+    void *feed_ready_[kFeedMost] = {}, *feed_used_[kFeedMost] = {};   ///< a buffer's copy is through; what reads it is
+    const uint8_t* feed_stage_ = nullptr;           ///< the staging buffer that they were made in
+    bool reread_ = false;   ///< this layer's cold rows are read once more right after: by a window's other half or next token
+    bool feed_open();
+    void feed_copy(int b, const ColdFeed::Chunk& c, int from);
     float* part_out_ = nullptr;  ///< a streamed piece's output, per token (buf_rows_ * n_head * head_dim)
     float* part_ml_ = nullptr;   ///< a streamed piece's (max, sum) pairs: the running pair, then the piece's
     block_q4_0* q4_stage_k_ = nullptr;   ///< q4_0 rows written in one step, then dequantized into the ring

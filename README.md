@@ -2,12 +2,12 @@
 > (GeForce GTX 1050, Pascal `sm_61`) running Qwen3.6-35B-A3B and Qwen4-35B-A3B, for agentic coding. On a card under 3
 > GiB the engine picks its own settings: with no flags, Qwen3.6-35B-A3B UD-Q2_K_XL and its MTP draft decode at 42–47
 > tokens/s on short prompts, 2.2–2.3× llama.cpp with the same draft on the same card, with answers equal to plain
-> greedy decoding and the same in every run. UD-Q4_K_M with `--dense-type q5_k`, the recommended file, is as fast there,
-> a quarter slower after a prompt of 2,500 tokens, and down to 6–7 tokens/s at 120,000 tokens. Built with llama.cpp's
-> MMQ kernels it reads a 2,541-token prompt at 227 tokens/s, 2.9× llama.cpp. Qwen4-35B-A3B UD-IQ2_XS runs at 19 tokens/s
-> without its draft and 20–23 with it, the answers the same. The attention caches live in system RAM, with the last
-> 4,096 positions on the card, so prompts of 120,000 tokens fit: Qwen4 reads one at 49 tokens/s, Qwen3.6 UD-Q4_K_M at
-> 83. See [docs/BENCH-2GB.md](docs/BENCH-2GB.md) for the measurements (an HPE ML350 Gen9 with its cores at their turbo
+> greedy decoding and the same in every run. UD-Q4_K_M with `--dense-type q5_k`, the recommended file, is as fast.
+> Built with llama.cpp's MMQ kernels the engine reads a 2,541-token prompt at 226 tokens/s, 2.9× llama.cpp.
+> Qwen4-35B-A3B UD-IQ2_XS runs at 19 tokens/s without its draft and 21–24 with it, the answers the same. The
+> attention caches live in system RAM, with the last 4,096 positions on the card, so chats of 120,000 tokens fit: there
+> Qwen3.6 UD-Q4_K_M decodes at 10.0 tokens/s and Qwen4 at 19.5, and either reads a prompt of that length in 24
+> minutes. See [docs/BENCH-2GB.md](docs/BENCH-2GB.md) for the measurements (an HPE ML350 Gen9 with its cores at their turbo
 > clocks) and [docs/PLAN-2GB.md](docs/PLAN-2GB.md) for what is next. Everything below is the upstream README.
 
 <div align="center">

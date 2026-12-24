@@ -7,7 +7,9 @@
 // The card's product and the CPU's round differently, so which token is where reaches the last bits of the logits, and
 // now and then an answer's next token.  An answer has to be a function of its request alone, so a request starts the
 // ring again from the tokens it goes on from (restart()): kept from one request to the next, it made Qwen4's greedy
-// answer to the same prompt depend on the chats before it (docs/BENCH-2GB.md, Appendix W).
+// answer to the same prompt depend on the chats before it (docs/BENCH-2GB.md, Appendix W).  And a guess joins it only
+// for its own logits (next()), and leaves it when it was wrong (back()): a token's logits are those with the rows of
+// the tokens up to it, whether it went through the model in a window or by itself, which follows the clock.
 //
 // Nothing here knows the card: the engine sends the rows that send() names.
 #pragma once
@@ -38,18 +40,29 @@ public:
     int32_t token(size_t row) const { return token_[row]; }    ///< the token of one of the card's rows
     int32_t row(size_t token) const { return row_[token]; }    ///< the card's row of a token, -1 without one
 
-    /// The context's next tokens.  One the card has no row of gets the ring's oldest; an id that is no token (a
+    /// What next() changed: the card's row that the token got, and the token that had it.  row -1: nothing.
+    struct Change {
+        int row = -1;
+        int32_t was = 0;
+    };
+    /// The context's next token.  One the card has no row of gets the ring's oldest; an id that is no token (a
     /// picture's rows have ids below zero) gets none.
+    Change next(int32_t t) {
+        if (t < 0 || (size_t) t >= row_.size() || row_[(size_t) t] >= 0) return {};
+        const Change c{base_ + next_, token_[(size_t) (base_ + next_)]};
+        set(c.row, t);
+        next_ = (next_ + 1) % rows();
+        return c;
+    }
+    /// The ring as it was before the last next(), which returned c: its token was a wrong guess.
+    void back(const Change& c) {
+        if (c.row < 0) return;
+        set(c.row, c.was);
+        next_ = c.row - base_;
+    }
+    /// The context's next tokens, one after the other.
     void take(const int32_t* tokens, int64_t n) {
-        for (int64_t i = 0; i < n; ++i) {
-            const int32_t t = tokens[i];
-            if (t < 0 || (size_t) t >= row_.size() || row_[(size_t) t] >= 0) continue;
-            const size_t s = (size_t) (base_ + next_);
-            row_[(size_t) token_[s]] = -1;
-            token_[s] = t;
-            row_[(size_t) t] = (int32_t) s;
-            next_ = (next_ + 1) % rows();
-        }
+        for (int64_t i = 0; i < n; ++i) next(tokens[i]);
     }
     /// The ring as init() and take() of these tokens leave it, whatever it took since.
     void restart(const int32_t* tokens, int64_t n) {
@@ -74,6 +87,12 @@ public:
     }
 
 private:
+    void set(int row, int32_t t) {
+        row_[(size_t) token_[(size_t) row]] = -1;
+        token_[(size_t) row] = t;
+        row_[(size_t) t] = row;
+    }
+
     int base_ = 0, next_ = 0;
     std::vector<int32_t> token_, row_;   // the card's rows' tokens, and each token's row
     std::vector<int32_t> sent_;          // the ring's rows' tokens as the card has them

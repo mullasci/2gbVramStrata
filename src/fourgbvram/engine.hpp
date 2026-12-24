@@ -180,7 +180,8 @@ struct Options {
     bool batch_mtp = false;       ///< step() takes a guess beside each sequence's token (steps_guesses())
     bool small_card = false;      ///< on one CUDA card under 3 GiB, the options not in `given` take the settings
                                   ///< measured best on a GTX 1050 2 GB (small_card_settings(), docs/BENCH-2GB.md);
-                                  ///< the command line sets it, other callers get the defaults above
+                                  ///< the command line sets it, other callers get the defaults above; in a made
+                                  ///< engine, whether its card took them
     unsigned given = 0;           ///< Given bits: the options the command line was told
 };
 
@@ -620,6 +621,17 @@ protected:
     virtual void save_run(int il, int64_t pos, uint8_t* dst) { save_layer(il, pos, dst); }
     /// Optional host hook called before layer_head (including when layer_head is graph-replayed).
     virtual void prefetch_layer(int il, int n) { (void) il; (void) n; }
+    /// The expert staging buffer and its bytes, for a family to keep something in while no call stages experts: with no
+    /// routed expert cached on the card only prompt batches do, and stage_taken() comes before each.  Null otherwise.
+    uint8_t* idle_stage(size_t* bytes) const {
+        *bytes = stage_narrow_;
+        return stage_ && !exp_ && ahead_slots_ == 0 ? stage_ : nullptr;
+    }
+    /// A window goes through the layers in two halves, and what comes now is the first one's part of a layer (true).
+    virtual void first_half(bool first) { (void) first; }
+    /// A prompt batch is about to stage its experts: what was kept in idle_stage() is over.
+    virtual void stage_taken() { stage_kept_ = false; }
+    bool stage_kept_ = false;   ///< a family has something in idle_stage(): stage() refuses to write over it
     /// The model's output for `rows` tokens from row `first` of the call, normed: what the output matrix takes.
     virtual void output_rows(int first, int rows, float* h) = 0;
     /// A token's experts and their weights from its scores at layer il's router.  `token` is the token the row is
@@ -787,8 +799,10 @@ protected:
     const TensorInfo* row_view(const TensorInfo* t, int64_t first, int64_t count);
     std::vector<std::unique_ptr<TensorInfo>> tensor_views_;   ///< row_view()'s
     /// The logits of m rows of normed outputs h (n_embd_ a row) into dst (n_vocab_ a row): output_'s rows on the card,
-    /// with --head-rows the others' on the CPU's threads from the mapped file (head_card_ < n_vocab_).
-    void head_logits(const float* h, float* dst, int m);
+    /// with --head-rows the others' on the CPU's threads from the mapped file (head_card_ < n_vocab_).  tokens: a
+    /// window's, of which --head-ring has the first; each other one joins it just ahead of its own row's product, so
+    /// that a row's logits are those its token gets by itself.
+    void head_logits(const float* h, float* dst, int m, const int32_t* tokens = nullptr);
     int head_card_ = 0;                  ///< the output's rows on the card: n_vocab_ unless --head-rows
     const uint8_t* head_host_ = nullptr; ///< the others, in the mapped file, head_row_ bytes a row of type head_type_
     size_t head_row_ = 0;
@@ -800,8 +814,11 @@ protected:
     const uint8_t* head_file_ = nullptr;   ///< every row of the output's matrix, in the mapped file
     uint8_t* h_ring_ = nullptr;            ///< pinned: the ring's rows on their way to the card
     void* ev_ring_ = nullptr;              ///< h_ring_'s last copy
+    std::vector<HeadRing::Change> head_late_;   ///< what a window's tokens after its first changed in it
     /// The tokens a call takes into the ring, their rows to the card (on the stream, before the call's launches).
     void head_note(const int32_t* tokens, int n);
+    /// The window's last `wrong` tokens leave the ring, and the rows they took are the card's again.
+    void head_back(int wrong);
     /// The ring's rows the card does not have yet, to the card.
     void head_send();
     /// The token of the card's head row `slot` (a guess's).
@@ -1179,6 +1196,7 @@ protected:
     size_t grain_ = 0;           ///< what the card maps VRAM in
     std::vector<Kv> kv_;         ///< the attention caches that grow with the sequence
     int64_t kv_rows_ = 0;        ///< the rows they have VRAM for
+    bool kv_ring_ = false;       ///< they are one reservation, a ring of --kv-resident rows, which cover() maps whole
     int64_t kv_reach_ = 0;       ///< the furthest row cover() was asked for since the last trim_kv()
     // The sequences (bind()).  The bound one's are the members above and below (pos_, kv_, state_ ...); the
     // others wait in seqs_, with what alloc_caches() gave them and the launches recorded with their buffers.

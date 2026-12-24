@@ -1,5 +1,5 @@
-// src/fourgbvram/head_ring_test.cpp - HeadRing: a request's rows are its own tokens', whatever came before it, and a
-// card that gets only the rows send() names always holds them.
+// src/fourgbvram/head_ring_test.cpp - HeadRing: a request's rows are its own tokens', whatever came before it and
+// whichever of them were guessed first, and a card that gets only the rows send() names always holds them.
 //
 //   g++ -std=c++20 src/fourgbvram/head_ring_test.cpp -o head_ring_test && ./head_ring_test
 #include "head_ring.hpp"
@@ -119,6 +119,46 @@ int main() {
         differed = differed || !same(kept, alone);
     }
     check(differed, "a ring that is not started again depends on what came before");
+
+    // The same tokens written one by one, and in windows of guesses, right and wrong: each token's logits see the rows
+    // they see when it goes by itself, and a wrong guess leaves nothing behind.  As Engine::window() and keep() do it.
+    int wrong = 0, moved = 0;
+    for (int round = 0; round < 2000; ++round) {
+        const std::vector<int32_t> t = text(rng, 1 + (int) (rng() % 60));
+        HeadRing alone = fresh();
+        r.restart(nullptr, 0);
+        card.get(r);
+        for (size_t i = 0; i < t.size();) {
+            const size_t most = std::min<size_t>(1 + rng() % 5, t.size() - i), right = 1 + rng() % most;   // right: with the first
+            std::vector<HeadRing::Change> late;
+            r.take(&t[i], 1);
+            card.get(r);
+            alone.take(&t[i], 1);
+            check(same(r, alone) && card.has(r), "a window's first token has the rows it has by itself");
+            for (size_t k = 1; k < most; ++k) {
+                const int32_t guess = k < right ? t[i + k] : (int32_t) (rng() % kVocab);
+                const HeadRing before = r;
+                late.push_back(r.next(guess));
+                card.get(r);
+                check(whole(r) && card.has(r), "the card has a guess's rows");
+                HeadRing undone = r;   // what head_logits() makes of the rows of the tokens before
+                undone.back(late.back());
+                check(same(undone, before), "back() undoes next()");
+                moved += late.back().row >= 0;
+                if (k >= right) continue;
+                alone.take(&t[i + k], 1);
+                check(same(r, alone), "a right guess has the rows it has by itself");
+            }
+            for (size_t k = most; k > right; --k, ++wrong) {
+                r.back(late.back());
+                late.pop_back();
+            }
+            card.get(r);
+            check(same(r, alone) && card.has(r) && whole(r), "wrong guesses leave nothing behind");
+            i += right;
+        }
+    }
+    check(wrong > 1000 && moved > 1000, "the windows had wrong guesses, and guesses that took a row");
 
     {   // the same request again: the card gets nothing for the tokens it has
         const std::vector<int32_t> t = text(rng, 40);

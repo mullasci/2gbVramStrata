@@ -2294,6 +2294,86 @@ attn_value_t_kernel(const float* __restrict__ wt, const half* __restrict__ vcach
                                  last, at, vcodes, vscales, rs);
 }
 
+// attn_value_t_kernel for a Q8_0 cache on a Pascal (pascal_launch()).  There that kernel waits for its reads of a row's
+// weights, two float4 that every lane of a warp reads alike: on a GTX 1050 they were most of the 136 ms this step took of a
+// Qwen3.6 window's 218 on the card at 120,000 positions.  Here a lane reads one of the row's VALUE_QUERIES weights and
+// passes it on, and has WIDE_VALUES values of the row where the other has one: the weights are read once for WIDE_DIMS
+// values.  Each share of the rows has the same products in the same order, and the shares are summed in the same order: the
+// other kernel's bits.  (Four codes in one read, taken apart by shifts or as a char4, were slower: 385 to 393 us for two
+// tokens over 4,096 rows, score and softmax with it, against 309 with four reads of a byte.)
+constexpr int WIDE_VALUES = 4, WIDE_DIMS = WIDE_VALUES * VALUE_DIMS, WIDE_PAIR = 2;
+
+__global__ void __launch_bounds__(VALUE_DIMS * VALUE_SHARES)
+attn_value_wide_kernel(const float* __restrict__ wt, float* __restrict__ out, int n_keys, int dim, int n_head,
+                       int kv_heads, long long pos, int first, int tokens, int window, int ring, long long last,
+                       const long long* __restrict__ at, const int8_t* __restrict__ vcodes,
+                       const uint16_t* __restrict__ vscales, size_t rs) {
+    static_assert(VALUE_DIMS == WARP && WIDE_PAIR * WIDE_DIMS <= VALUE_DIMS * VALUE_SHARES, "a thread a value to sum");
+    __shared__ float share[WIDE_PAIR][VALUE_SHARES][WIDE_DIMS];
+    const int per = n_head / kv_heads, wides = dim / WIDE_DIMS;
+    const int blocks = (tokens * per + VALUE_QUERIES - 1) / VALUE_QUERIES;   // the group's blocks of queries
+    const int g = blockIdx.x / wides, q0 = blockIdx.y * VALUE_QUERIES, live = min(VALUE_QUERIES, tokens * per - q0);
+    const int lane = threadIdx.x % VALUE_DIMS, s = threadIdx.x / VALUE_DIMS;
+    const int d0 = (blockIdx.x % wides) * WIDE_DIMS, mine = g * dim + d0 + WIDE_VALUES * lane;
+    const long long p = (at ? *at : pos) + first;
+    last = attn_last(p, tokens, last);
+    long long lo;
+    const int span = attn_span(p, tokens, window, last, &lo);
+    const size_t cw = rs ? rs : size_t(kv_heads) * dim, step = VALUE_SHARES * cw;   // the codes of a row, of a turn
+    long long row = ring > 0 ? (lo + s) % ring : lo + s;
+    const int8_t* codes = vcodes + size_t(row) * cw + mine;
+    const uint16_t* scales = vscales + size_t(row) * (cw / 32) + mine / 32;
+    const float* w = wt + ((size_t(g) * blocks + blockIdx.y) * n_keys + s) * VALUE_QUERIES + lane % VALUE_QUERIES;
+    float acc[VALUE_QUERIES][WIDE_VALUES];
+#pragma unroll
+    for (int i = 0; i < VALUE_QUERIES; ++i)
+#pragma unroll
+        for (int k = 0; k < WIDE_VALUES; ++k) acc[i][k] = 0.0f;
+    for (int j = s; j < span; j += VALUE_SHARES) {
+        const float d = __half2float(__ushort_as_half(*scales)), weight = *w;
+        float x[WIDE_VALUES];
+#pragma unroll
+        for (int k = 0; k < WIDE_VALUES; ++k) x[k] = (float) codes[k] * d;
+#pragma unroll
+        for (int i = 0; i < VALUE_QUERIES; ++i) {
+            const float a = __shfl_sync(0xffffffffu, weight, i);
+#pragma unroll
+            for (int k = 0; k < WIDE_VALUES; ++k) acc[i][k] += a * x[k];
+        }
+        w += VALUE_SHARES * VALUE_QUERIES;
+        codes += step;
+        scales += step / 32;
+        row += VALUE_SHARES;
+        if (ring > 0 && row >= ring) {
+            row -= ring;
+            codes -= size_t(ring) * cw;
+            scales -= size_t(ring) * (cw / 32);
+        }
+    }
+#pragma unroll
+    for (int i0 = 0; i0 < VALUE_QUERIES; i0 += WIDE_PAIR) {
+        if (i0 >= live) break;
+        if (i0 > 0) __syncthreads();   // the pair before has its sums out of share
+#pragma unroll
+        for (int i = i0; i < i0 + WIDE_PAIR; ++i) {
+            if (i >= live) break;
+            long long own;   // the first row of the query's token: the thread's rows are this share of the token's
+            attn_rows(p + (q0 + i) / per, window, last, &own);
+            const int to = (s + VALUE_SHARES - int((own - lo) % VALUE_SHARES)) % VALUE_SHARES;
+#pragma unroll
+            for (int k = 0; k < WIDE_VALUES; ++k) share[i - i0][to][WIDE_VALUES * lane + k] = acc[i][k];
+        }
+        __syncthreads();
+        const int i = threadIdx.x / WIDE_DIMS, d = threadIdx.x % WIDE_DIMS;
+        if (i < WIDE_PAIR && i0 + i < live) {
+            float sum = share[i][0][d];
+            for (int k = 1; k < VALUE_SHARES; ++k) sum += share[i][k][d];
+            const int query = q0 + i0 + i;
+            out[((size_t(first) + query / per) * n_head + g * per + query % per) * dim + d0 + d] = sum;
+        }
+    }
+}
+
 // attend()'s three launches for a step's sequences, blockIdx.z the sequence: each runs the one-sequence code on
 // its own queries, cache, position, room and scores.  A block past what the sequence's own launch had returns: the
 // score kernel's own test sends it back (its rows lie past the span), the others' below.
@@ -4833,7 +4913,11 @@ void attend(const float* q, const uint16_t* kcache, const uint16_t* vcache, int6
         }
 #endif
         const int dims = grid(dim, VALUE_DIMS);
-        if (wt && blocks > 1 && kv_heads * dims * grid(blocks, 2) >= 32) {
+        if (wt && vq && dim % WIDE_DIMS == 0 && pascal_launch()) {
+            attn_value_wide_kernel<<<dim3(kv_heads * (dim / WIDE_DIMS), blocks), VALUE_DIMS * VALUE_SHARES, 0, cs(stream)>>>(
+                wt, out, keys, dim, n_head, kv_heads, (long long) pos, first, c, window, ring, last, at, vq8.codes,
+                vq8.scales, vq8.rs);
+        } else if (wt && blocks > 1 && kv_heads * dims * grid(blocks, 2) >= 32) {
             if (vq)
                 attn_value_t_kernel<2, true><<<dim3(kv_heads * dims, grid(blocks, 2)), VALUE_DIMS * VALUE_SHARES,
                                                0, cs(stream)>>>(wt, (const half*) vcache, out, keys, dim, n_head,

@@ -1,13 +1,15 @@
 // src/fourgbvram/pascal_launches_test.cu - the Pascal launch shapes (pascal_launches()) against the usual ones: the F32
-// and BF16 products (gemv_f32, gemv_bf16, gemv_pair) and the gated delta net's step (gdn_step) on random inputs, every
-// output, state and kept state the same to the bit.  Forced on whatever the card (mode 2).  --bench times both on
-// Qwen3.6-35B-A3B's decode shapes instead.
+// and BF16 products (gemv_f32, gemv_bf16, gemv_pair), the gated delta net's step (gdn_step) and the attention over a Q8_0
+// cache (attend()) on random inputs, every output, state and kept state the same to the bit.  Forced on whatever the card
+// (mode 2).  --bench times both on Qwen3.6-35B-A3B's decode shapes instead.  An attention's line ends in a checksum of its
+// output, to compare builds with each other.
 //
 // usage: fourgbvram_pascal_launches_test [--bench]   (exit 0: every output the same)
 #include "strata/fourgbvram/kernels.hpp"
 
 #include <cuda_runtime.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -219,6 +221,85 @@ int bench() {
     return 0;
 }
 
+// attend() of `rows` tokens from pos over a Q8_0 cache, heads of dim values, both ways; each token alone too, which must be
+// the same bits as beside the others.  ring: the cache is a ring of that many rows and the attention a window of as many.
+int attend_case(const char* name, int dim, int n_head, int kv_heads, int64_t pos, int rows, int ring, std::mt19937& rng) {
+    const int chunk = 8;
+    const size_t cache = ring > 0 ? (size_t) ring : (size_t) pos + rows, wide = (size_t) kv_heads * dim, n = (size_t) rows * n_head * dim;
+    std::normal_distribution<float> nd(0.f, 1.f);
+    std::vector<int8_t> kc(cache * wide), vc(kc.size());
+    std::vector<uint16_t> ks(cache * wide / 32), vs(ks.size());
+    std::vector<float> q(n);
+    for (int8_t& v : kc) v = (int8_t) (int(rng() % 255) - 127);
+    for (int8_t& v : vc) v = (int8_t) (int(rng() % 255) - 127);
+    for (uint16_t& v : ks) v = (uint16_t) (0x1c00 + rng() % 0x400);   // halves of 0.004 to 0.008
+    for (uint16_t& v : vs) v = (uint16_t) (0x1c00 + rng() % 0x400);
+    for (float& v : q) v = nd(rng);
+    int8_t *dkc = up(kc), *dvc = up(vc);
+    uint16_t *dks = up(ks), *dvs = up(vs);
+    float *dq = up(q), *score = nullptr, *out = nullptr, *ml = nullptr;
+    ck(cudaMalloc(&score, (size_t) chunk * n_head * (pos + rows) * sizeof(float)), "malloc");
+    ck(cudaMalloc(&out, n * sizeof(float)), "malloc");
+    ck(cudaMalloc(&ml, (size_t) rows * n_head * 2 * sizeof(float)), "malloc");
+    const auto run = [&](int mode, int first, int count) {
+        pascal_launches(mode);
+        attend(dq + (size_t) first * n_head * dim, nullptr, nullptr, pos + first, count, score, chunk, out, dim, n_head, kv_heads,
+               0.0625f, nullptr, ring, ring, false, nullptr, 0, 0, Kvq8{dkc, dks, 0}, Kvq8{dvc, dvs, 0}, nullptr, 0, ml);
+        pascal_launches(0);
+        std::vector<float> h = down(out, (size_t) count * n_head * dim), m = down(ml, (size_t) count * n_head * 2);
+        h.insert(h.end(), m.begin(), m.end());
+        return h;
+    };
+    const std::vector<float> a = run(0, 0, rows), b = run(2, 0, rows);
+    size_t diff = 0, alone = 0;
+    for (size_t i = 0; i < a.size(); ++i) diff += std::memcmp(&a[i], &b[i], 4) != 0;
+    for (int t = 0; t < rows; ++t) {
+        const std::vector<float> one = run(2, t, 1);
+        alone += std::memcmp(one.data(), b.data() + (size_t) t * n_head * dim, (size_t) n_head * dim * 4) != 0;
+    }
+    uint64_t sum = 0xcbf29ce484222325ull;
+    for (float v : b) {
+        uint32_t u;
+        std::memcpy(&u, &v, 4);
+        sum = (sum ^ u) * 0x100000001b3ull;
+    }
+    for (void* p : {(void*) dkc, (void*) dvc, (void*) dks, (void*) dvs, (void*) dq, (void*) score, (void*) out, (void*) ml}) cudaFree(p);
+    std::printf("%s %s: %zu of %zu differ, %zu tokens differ alone, %016llx\n", diff || alone ? "FAIL" : "ok  ", name, diff, a.size(), alone,
+                (unsigned long long) sum);
+    return diff || alone ? 1 : 0;
+}
+
+// A piece of 4,096 rows, as a streamed cache's (Qwen35::attn_stream()): a pass over 120,000 positions is 30 of them.
+void attend_bench() {
+    const int dim = 256, n_head = 16, kv_heads = 2, keys = 4096;
+    std::vector<int8_t> c((size_t) keys * kv_heads * dim, 3);
+    std::vector<uint16_t> s(c.size() / 32, 0x1c00);
+    std::vector<float> q((size_t) 2 * n_head * dim, 0.5f);
+    int8_t* dc = up(c);
+    uint16_t* ds = up(s);
+    float *dq = up(q), *score = nullptr, *out = nullptr;
+    ck(cudaMalloc(&score, (size_t) 8 * n_head * keys * sizeof(float)), "malloc");
+    ck(cudaMalloc(&out, q.size() * sizeof(float)), "malloc");
+    for (const int rows : {1, 2})
+        for (const int mode : {0, 2}) {
+            pascal_launches(mode);
+            const auto go = [&](int times) {
+                for (int i = 0; i < times; ++i)
+                    attend(dq, nullptr, nullptr, keys - rows, rows, score, 8, out, dim, n_head, kv_heads, 0.0625f, nullptr, 0, 0,
+                           true, nullptr, 0, 0, Kvq8{dc, ds, 0}, Kvq8{dc, ds, 0});
+                ck(cudaDeviceSynchronize(), "sync");
+            };
+            go(rows == 1 && mode == 0 ? 3000 : 20);   // a second for the card's clock to come up, first
+            const auto t0 = std::chrono::steady_clock::now();
+            go(300);
+            const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 300;
+            std::printf("attend 4096 rows, %d token%s, %s: %6.0f us; 120,000 positions %5.1f ms a layer\n", rows, rows > 1 ? "s" : " ",
+                        mode ? "Pascal" : "usual ", us, us * 30 / 1e3);
+        }
+    pascal_launches(0);
+    for (void* p : {(void*) dc, (void*) ds, (void*) dq, (void*) score, (void*) out}) cudaFree(p);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -226,9 +307,16 @@ int main(int argc, char** argv) {
     cudaDeviceProp prop{};
     if (!ck(cudaGetDevice(&dev), "device") || !ck(cudaGetDeviceProperties(&prop, dev), "properties")) return 1;
     std::printf("fourgbvram_pascal_launches_test on %s (compute capability %d.%d)\n", prop.name, prop.major, prop.minor);
-    if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) return bench();
+    if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) return attend_bench(), bench();
     std::mt19937 rng(11);
     int bad = 0;
+    bad += attend_case("attend q8 16x256, groups of 8, 4,096 rows, 1 token", 256, 16, 2, 4095, 1, 0, rng);
+    bad += attend_case("attend q8 16x256, groups of 8, 4,097 rows, 2 tokens", 256, 16, 2, 4095, 2, 0, rng);
+    bad += attend_case("attend q8 16x256, groups of 8, 2,051 rows, 3 tokens", 256, 16, 2, 2048, 3, 0, rng);
+    bad += attend_case("attend q8 16x256, groups of 8, 37 rows, 4 tokens", 256, 16, 2, 33, 4, 0, rng);
+    bad += attend_case("attend q8 16x256, groups of 8, a ring of 512, 2 tokens", 256, 16, 2, 1700, 2, 512, rng);
+    bad += attend_case("attend q8 8x256, groups of 4, 900 rows, 2 tokens", 256, 8, 2, 898, 2, 0, rng);
+    bad += attend_case("attend q8 32x128, groups of 4, 900 rows, 3 tokens", 128, 32, 8, 897, 3, 0, rng);
     // sum_threads(n_in) / 32 warps a block: 4 (n_in to 512), 8 (to 1024), 16 (to 2048), 32 (to 4096)
     bad += gemv_case("F32 2048x256 (router)", false, 2048, 256, 0, 0, 1, rng);
     bad += gemv_case("F32 2048x256, 2 tokens", false, 2048, 256, 0, 0, 2, rng);

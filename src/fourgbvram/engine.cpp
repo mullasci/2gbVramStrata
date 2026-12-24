@@ -838,10 +838,11 @@ void pascal_products() {
 // The attention cells a small card keeps when the caches are in host RAM (--kv-resident).
 constexpr int kSmallCardRing = 4096;
 
-void small_card_settings(Options& o, const Shards& file, const std::string& name, bool qwen35) {
-    if (const char* v = std::getenv("STRATA_SMALL_CARD"); v && std::string(v) == "0") return;
+// Whether the card is such a one and took them.
+bool small_card_settings(Options& o, const Shards& file, const std::string& name, bool qwen35) {
+    if (const char* v = std::getenv("STRATA_SMALL_CARD"); v && std::string(v) == "0") return false;
     size_t free_b = 0, total_b = 0;
-    if (gpu_mem_info(&free_b, &total_b) != cudaSuccess || total_b >= (3ULL << 30)) return;
+    if (gpu_mem_info(&free_b, &total_b) != cudaSuccess || total_b >= (3ULL << 30)) return false;
     const auto left = [&](unsigned bit) { return (o.given & bit) == 0; };
     // Qwen4 UD-IQ2_XS's dense part is 1,492 MiB and its head 398: the head's first 65,536 rows on the card, the
     // others on the CPU, and prompt batches of 128.  Measured on the GTX 1050 (docs/BENCH-2GB.md, Appendix N):
@@ -875,10 +876,11 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
     // Qwen4's draft block (M6) and the recurrent state's snapshot for its windows (66 MB) need room the head's rows
     // gave up: 8,192 of them on the card, and the guesses picked from those (docs/BENCH-2GB.md, Appendix R)
     if (qwen4 && guesses && left(kGivenHeadRows)) o.head_rows = 8192;
-    // No recorded launches beside it either: none fit (Appendix R measured decode as fast without them), and a
-    // recording that failed for VRAM at the first decode left the card unable to launch the prompt products of a
-    // later request ("mmq quantize: out of memory" for a 436-token prompt after a short chat, through the server).
-    if (qwen4 && guesses) o.graphs = false;
+    // No recorded launches: Qwen3.6 UD-Q4_K_M decodes 1-2% faster without them, and they take 56 MiB, more than the ring of
+    // the attention caches (docs/BENCH-2GB.md, Appendix X).  Beside Qwen4's draft none fit, and a recording that failed
+    // for VRAM at the first decode left the card unable to launch the prompt products of a later request ("mmq quantize:
+    // out of memory" for a 436-token prompt after a short chat, through the server).
+    o.graphs = false;
     if (left(kGivenGpuExperts)) o.gpu_experts = false;
     const std::string guess = o.window == 1 ? std::string("no guesses")
                               : o.window > 0 ? "windows of " + std::to_string(o.window) : "the model's windows";
@@ -893,6 +895,7 @@ void small_card_settings(Options& o, const Shards& file, const std::string& name
                  guess.c_str(), o.gpu_experts ? "the expert cache on the card" : "every routed expert on the CPU",
                  o.head_rows > 0 ? (", the output's first " + std::to_string(o.head_rows) + " rows on the card").c_str()
                                  : "");
+    return true;
 }
 #endif
 
@@ -1954,6 +1957,12 @@ void Engine::cover(int64_t end) {
         }
         kv_device_reserve_ = kv_reserve;
     }
+    // On a small card the caches take the VRAM that is left but for this much, which a prompt's products need at their first
+    // launch: its experts are the CPU's, so nothing else grows into it, and the 256 MiB that vmm_map() leaves free by itself
+    // are for a larger card's expert cache.  Pieces that do not fit are in RAM, which the card reads over the bus a few
+    // bytes at a time, 5 times slower than rows copied first.
+    constexpr size_t kSmallCardReserve = size_t(24) << 20, kRingPiece = size_t(4) << 20;
+    if (opt_.small_card && !exp_) kv_device_reserve_ = kSmallCardReserve;
     // in pieces of kv_grow() rows, so that trim_card_kv() can give back what a long read mapped in one go
     std::vector<size_t> prev_mapped;
     prev_mapped.reserve(kv_.size());
@@ -1961,8 +1970,8 @@ void Engine::cover(int64_t end) {
     map_ranges_with_rollback(
         kv_.size(), prev_mapped,
         [&](size_t i) {
-            vmm_map(kv_[i], size(kv_[i]), (size_t) ((kv_grow() + kv_[i].per - 1) / kv_[i].per) * kv_[i].bytes,
-                    "the attention cache");
+            const size_t piece = (size_t) ((kv_grow() + kv_[i].per - 1) / kv_[i].per) * kv_[i].bytes;
+            vmm_map(kv_[i], size(kv_[i]), kv_ring_ ? kRingPiece : piece, "the attention cache");
         },
         [&]() {
             if (st_) {
@@ -1975,11 +1984,17 @@ void Engine::cover(int64_t end) {
         });
     kv_rows_ = rows;
     if (hybrid_kv) held_is_budget();
+    if (kv_ring_)
+        if (const KvStats at = kv_placement(); at.host_bytes > 0)
+            std::fprintf(stderr, "strata-fourgbvram: the card has no room for %zu of the %zu MiB of the attention caches' last %d "
+                                 "cells: they are in RAM, and the card reads them over the bus, slowly\n",
+                         at.host_bytes >> 20, (at.host_bytes + at.vram_bytes) >> 20, opt_.kv_resident);
 }
 
 int64_t Engine::kv_rows_for(int64_t end) const {
     int64_t cap = opt_.max_context;
     if (opt_.kv_resident > 0) cap = std::min<int64_t>(cap, opt_.kv_resident);
+    if (kv_ring_) return cap;
     return std::min<int64_t>(cap, (end + kv_ahead() + kv_grow() - 1) / kv_grow() * kv_grow());
 }
 
@@ -2431,7 +2446,9 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
     if (starts.empty()) {
         Options one = o;
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
-        if (one.small_card) small_card_settings(one, file, name, qwen35);
+        one.small_card = one.small_card && small_card_settings(one, file, name, qwen35);
+#else
+        one.small_card = false;
 #endif
         std::unique_ptr<Engine> engine = make();
         engine->load(one);
@@ -2445,6 +2462,7 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
         std::unique_ptr<Engine> e = make();
         const bool last = k + 1 == starts.size();
         Options so = o;
+        so.small_card = false;
         if (!last) {
             so.draft = false;
             so.draft_model.clear();
@@ -3089,6 +3107,7 @@ bool Engine::mind_card_vram() {
 // the cache's least used experts first, and maps them again.  The products' work memory (work_map_) is lent from
 // the start, so the first prompt takes it here.
 void Engine::take_prompt() {
+    stage_taken();
     if (!prompt_lent_ && !work_lent_) {
         if (two_scratch_ && !prompt_scratch_) use_scratch(true);
         return;
@@ -4094,6 +4113,7 @@ void Engine::load(const Options& o) {
 #endif
     opt_ = o;
     if ((!opt_.kv_grow || opt_.batch > 0) && opt_.kv_resident > 0) opt_.kv_resident = 0;
+    if (opt_.kv_resident > 0) opt_.kv_resident = std::max(opt_.kv_resident, 64);   // Qwen35::kv_split()'s spare rows, twice
     asked_reserve_mib_ = o.vram_reserve_mib;
     if (opt_.max_context < 16) throw std::runtime_error("the context must be at least 16 tokens");
     if (opt_.prompt_batch < 1 || opt_.prompt_batch > 4096)
@@ -5672,9 +5692,19 @@ void Engine::head_note(const int32_t* tokens, int n) {
     head_send();
 }
 
+void Engine::head_back(int wrong) {
+    if (!head_.on()) return;
+    for (; wrong > 0 && !head_late_.empty(); --wrong) {
+        head_.back(head_late_.back());
+        head_late_.pop_back();
+    }
+    head_send();
+}
+
 void Engine::head_context(const int32_t* tokens, int64_t n) {
     if (!head_.on()) return;
     OnCard here(device_, split_);
+    head_late_.clear();
     head_.restart(tokens, n);
     head_send();
 }
@@ -5705,14 +5735,21 @@ void Engine::head_send() {
 // a time (a row of dst is n_vocab_ wide), the rest on the CPU's threads with the quant layer's dot product of the
 // output's type (ggml-cpu's bits), after the rows have come to the host; their logits go after the card's.  The host
 // waits for the card here, so a call with it is not recorded as a graph.
-void Engine::head_logits(const float* h, float* dst, int m) {
+void Engine::head_logits(const float* h, float* dst, int m, const int32_t* tokens) {
     if (head_card_ >= n_vocab_) return lin(output_, h, dst, m);
     // with --head-ring the card's rows are tokens of their own (head_): the CPU's logits go to their tokens'
     // places in a whole row on the host, the card's come over and go to theirs, and the row goes back whole
     const bool ring = head_.on();
     const size_t e = (size_t) n_embd_, v = (size_t) n_vocab_, rest = v - (size_t) head_card_, card = (size_t) head_card_;
     const size_t wide = ring ? v : rest;
-    for (int r = 0; r < m; ++r) lin(output_, h + (size_t) r * e, dst + (size_t) r * v, 1);
+    head_late_.clear();
+    for (int r = 0; r < m; ++r) {
+        if (ring && tokens && r > 0) {
+            head_late_.push_back(head_.next(tokens[r]));
+            head_send();
+        }
+        lin(output_, h + (size_t) r * e, dst + (size_t) r * v, 1);
+    }
     if (m > head_cap_) {
         hfree(h_head_);
         h_head_ = (float*) hmalloc((size_t) m * (e + wide + (ring ? card : 0)) * sizeof(float), "the output's CPU rows");
@@ -5755,6 +5792,14 @@ void Engine::head_logits(const float* h, float* dst, int m) {
             float* row = hy + (size_t) r * v;
             const float* got = hc + (size_t) r * card;
             for (size_t s = 0; s < card; ++s) row[head_.token(s)] = got[s];
+            // the window's tokens after this row's had no place on the card yet: the CPU's logits for them, and the card's
+            // for the tokens whose places they took, the latest change undone first
+            for (int j = (int) head_late_.size(); j > r; --j) {
+                const HeadRing::Change& c = head_late_[(size_t) j - 1];   // token j's
+                if (c.row < 0) continue;
+                dot((int) e, row + tokens[j], head_file_ + (size_t) tokens[j] * head_row_, head_act_.data() + (size_t) r * act_row);
+                row[c.was] = got[c.row];
+            }
         }
         ck(cudaMemcpyAsync(dst, hy, (size_t) m * v * sizeof(float), cudaMemcpyHostToDevice, cs(st_)), "head rows");
         return;
@@ -7172,6 +7217,7 @@ void Engine::bell_job() {
 // downs after them.  The two pinned buffers take turns, so the workers fill one while the other uploads.  `alone`:
 // stagers_ fill them, while the workers compute experts.
 void Engine::stage(const Layer& L, const int32_t* experts, int m, void* stream, bool alone, size_t at) {
+    if (stage_kept_) throw std::logic_error("stage: the buffer still holds what a family keeps there (stage_taken())");
     uint8_t* const sb = stage_ + at;   // stage_ring: the half of the buffer the round goes to
     staged_il_ = -1;   // whatever the buffer held
     if (!ring_staging_) ring_il_ = -1;   // (the ring's own copies keep what the halves hold)
@@ -8547,6 +8593,7 @@ void Engine::run(const int32_t* tokens, int n) {
         int at = 0;
         // The buffers at half k's rows, and its share of the window's states.  Returns the half's tokens.
         const auto half = [&](int k) {
+            first_half(k == 0);
             shift_rows(first[k] - at);
             at = first[k];
             const int m = first[k + 1] - at;
@@ -8569,6 +8616,7 @@ void Engine::run(const int32_t* tokens, int n) {
             }
         };
         const auto back = [&] {
+            first_half(false);
             shift_rows(-at);
             at = 0;
             ev_ = ev_row_[0];
@@ -10108,7 +10156,7 @@ void Engine::window(const int32_t* tokens, int t) {
     }
     OnCard here(device_, split_);
     end_read();
-    head_note(tokens, t);
+    head_note(tokens, 1);   // the guesses' rows: head_logits()
     // the two ways are a choice only with experts on the CPU; a call that records launches says nothing of them
     const bool timed = t > 1 && !card_routes();
     const bool recorded = std::exchange(recorded_, false);
@@ -10162,7 +10210,7 @@ void Engine::window(const int32_t* tokens, int t) {
     float* h = draft_ && !own_rows ? hn_ + n_embd_ : xn_;
     if (own_rows) draft_out(0, t, hn_ + draft_width());
     output_rows(0, t, h);
-    head_logits(h, wlogits_, t);
+    head_logits(h, wlogits_, t, tokens);
     finish_logits(wlogits_, t);
     if (picks) {
         likeliest_rows(wlogits_, n_vocab_, t, d_picks_, st_);
@@ -10206,6 +10254,7 @@ void Engine::took_way(int t, double ms) {
 void Engine::keep(int n) {
     if (n < 1 || n > win_) throw std::logic_error("keep takes 1 to the window's tokens");
     OnCard here(device_, split_);
+    if (n < win_) head_back(win_ - n);
     // The next card reads the window's rows again for the tokens it puts through its layers again: a right token's
     // row is the same, whatever came after it.
     if (n < win_) {

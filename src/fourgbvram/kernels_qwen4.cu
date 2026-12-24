@@ -192,27 +192,37 @@ __global__ void qsa_pool_kernel(const __half* __restrict__ cache, float* __restr
     }
 }
 
-// A query's score of a block: the sum over the indexer's heads of relu(q_h . k_b).  A block a query (blockIdx.y) and
-// QSA_BLOCKS blocks of keys (blockIdx.x), a warp a key; the query in shared memory.
+// A query's score of a block: the sum over the indexer's heads of relu(q_h . k_b), for up to QSA_QUERIES queries in shared
+// memory, QSA_BLOCKS blocks' keys a block of threads, a warp a key.  The key is read once, into registers, for all of them:
+// with --kv-resident the keys are in pinned RAM (15 MB a layer at 120,000 positions) and every read crosses the bus.  Each
+// score is the same sums in the same order whatever other queries it is computed with.
 constexpr int QSA_BLOCKS = 8;
+constexpr int QSA_QUERIES = 16;
+template <int EACH>   // a key's values a lane
 __global__ void qsa_score_kernel(const float* __restrict__ q, const float* __restrict__ kb, float* __restrict__ score,
-                                 int heads, int dim, int nb, int score_stride) {
+                                 int heads, int rows, int nb, int score_stride) {
     extern __shared__ float qs[];
-    const int t = blockIdx.y;
-    for (int i = threadIdx.x; i < heads * dim; i += blockDim.x) qs[i] = q[(size_t) t * heads * dim + i];
+    constexpr int dim = EACH * WARP;
+    for (int i = threadIdx.x; i < rows * heads * dim; i += blockDim.x) qs[i] = q[i];
     __syncthreads();
     const int w = threadIdx.x / WARP, lane = threadIdx.x % WARP;
     const int b = blockIdx.x * QSA_BLOCKS + w;
     if (b >= nb) return;
-    const float* k = kb + (size_t) b * dim;
-    float total = 0.f;
-    for (int h = 0; h < heads; ++h) {
-        float d = 0.f;
-        for (int i = lane; i < dim; i += WARP) d += qs[h * dim + i] * k[i];
-        d = warp_sum(d);
-        total += fmaxf(d, 0.f);
+    float k[EACH];
+#pragma unroll
+    for (int i = 0; i < EACH; ++i) k[i] = kb[(size_t) b * dim + i * WARP + lane];
+    for (int t = 0; t < rows; ++t) {
+        float total = 0.f;
+        for (int h = 0; h < heads; ++h) {
+            const float* qh = qs + (t * heads + h) * dim + lane;
+            float d = 0.f;
+#pragma unroll
+            for (int i = 0; i < EACH; ++i) d += qh[i * WARP] * k[i];
+            d = warp_sum(d);
+            total += fmaxf(d, 0.f);
+        }
+        if (lane == 0) score[(size_t) t * score_stride + b] = total;
     }
-    if (lane == 0) score[(size_t) t * score_stride + b] = total;
 }
 
 // Inclusive prefix sum of v over the block (1024 threads at most); the block's total to *sum.
@@ -335,9 +345,20 @@ void qsa_pool(const void* cache, float* out, int blocks, int dim, int ratio, voi
 void qsa_score(const float* q, const float* kb, float* score, int heads, int dim, int rows, int blocks,
                int score_stride, void* stream) {
     if (rows <= 0 || blocks <= 0) return;
-    const dim3 g(grid((size_t) blocks, QSA_BLOCKS), (unsigned) rows);
-    qsa_score_kernel<<<g, QSA_BLOCKS * WARP, (size_t) heads * dim * sizeof(float), cs(stream)>>>(
-        q, kb, score, heads, dim, blocks, score_stride);
+    const unsigned g = grid((size_t) blocks, QSA_BLOCKS);
+    for (int t = 0; t < rows; t += QSA_QUERIES) {
+        const int m = rows - t < QSA_QUERIES ? rows - t : QSA_QUERIES;
+        const size_t shared = (size_t) m * heads * dim * sizeof(float);
+        const float* qt = q + (size_t) t * heads * dim;
+        float* st = score + (size_t) t * score_stride;
+        const auto run = [&](auto kernel) {
+            kernel<<<g, QSA_BLOCKS * WARP, shared, cs(stream)>>>(qt, kb, st, heads, m, blocks, score_stride);
+        };
+        if (dim == 128) run(qsa_score_kernel<4>);
+        else if (dim == 64) run(qsa_score_kernel<2>);
+        else if (dim == 256) run(qsa_score_kernel<8>);
+        else throw std::invalid_argument("qsa_score: keys of 64, 128 or 256 values");
+    }
     ck("qsa_score");
 }
 

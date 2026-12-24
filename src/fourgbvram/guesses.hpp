@@ -19,6 +19,7 @@
 #include "strata/spec/draft_policy.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace strata::fourgbvram {
 
@@ -62,9 +63,20 @@ public:
 
     Gate gate;
 
+    /// STRATA_GUESS_SKIP=N (measuring only): the round that begin() begins next is an Nth one, and writes its token without a
+    /// guess, the block's or a repeat's.  When a token is guessed follows the clock, and an answer must not show it.
+    bool skips() const {
+        static const int nth = [] {
+            const char* v = std::getenv("STRATA_GUESS_SKIP");
+            return v ? std::atoi(v) : 0;
+        }();
+        return nth > 0 && (round_ + 1) % nth == 0;
+    }
+
     /// A round begins.  `blocks`: the block may be asked in it.  `at_once`: the first draft call makes the whole
     /// block's guesses and the later ones only read them.  Returns whether it is asked at all.
     bool begin(bool blocks, const spec::DraftPolicy& policy, bool at_once = false) {
+        blocks = blocks && !skips();
         ++round_;
         blocks_ = blocks;
         at_once_ = at_once;

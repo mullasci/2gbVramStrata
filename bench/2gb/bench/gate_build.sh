@@ -1,6 +1,7 @@
 #!/bin/bash
-# gate_build.sh BUILD - the quality gate (22 prompts, --repeat 3) on Qwen4 UD-IQ2_XS behind the server, with the engine in
-# ~/2gbvram/BUILD/build.  One prompt (code_runs) exec()s the model's Python in run.py's process, as the gate is written to.
+# gate_build.sh BUILD [MODEL] - the quality gate (22 prompts, --repeat 3) behind the server, with the engine in
+# ~/2gbvram/BUILD/build.  MODEL: q4-iq2xs (Qwen4 UD-IQ2_XS, the default) or q4km-q5k (Qwen3.6 UD-Q4_K_M).
+# One prompt (code_runs) exec()s the model's Python in run.py's process, as the gate is written to.
 # Results: BUILD/gate/<name>.json (run.py's) and .server.log; one row per attempt in bench.db (suite BUILD-gate).
 # Log BUILD/gate/log.txt; then BUILD/gate/DONE.
 set -u
@@ -18,7 +19,7 @@ import json, os, sys
 cfg, exe, model, name, *extra = sys.argv[1:]
 args = ["--model", model, "--max-context", "24576", "--threads", "10"] + extra
 json.dump({"exe": exe, "args": args, "cwd": os.path.expanduser("~/2gbvram/2gbVramStrata"),
-           "tokenizer": os.path.expanduser("~/2gbvram/tok/qwen4/tokenizer"), "model_name": name,
+           "tokenizer": os.path.expanduser(f"~/2gbvram/tok/{os.environ['TOK']}/tokenizer"), "model_name": name,
            "display_name": name, "log": os.path.expanduser(f"~/2gbvram/{os.environ['N']}/gate/{name}.engine.log"), "port": 8095},
           open(cfg, "w"), indent=1)
 EOF
@@ -74,4 +75,8 @@ print(f"{name}: {d['passed']}/{d['total']} every attempt, {d['passed_any']}/{d['
 EOF
 }
 
-gate q4-iq2xs "$W/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"
+case ${2:-q4-iq2xs} in
+q4-iq2xs) export TOK=qwen4; gate q4-iq2xs "$W/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf" ;;
+q4km-q5k) export TOK=qwen36; gate q4km-q5k "$W/models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf" --dense-type q5_k ;;
+*) echo "no such model: $2"; exit 1 ;;
+esac

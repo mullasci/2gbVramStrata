@@ -16,17 +16,16 @@ and test names they use are defined in [Appendix A](#appendix-a).
 
 ## 2. The numbers that matter now
 
-The engine on the GTX 1050 with no flags but the ones shown, the cores at their turbo clocks: commit `0070426d`,
-`1859c7a0` for Qwen3.6 UD-Q2_K_XL without the draft, the M6 commit for Qwen4 UD-Q3_K_XL and the M7 commit for
-Qwen4 UD-IQ2_XS, all MMQ builds (17 to 21 December 2026; 3 runs each, the mean; [Appendix L](#appendix-l),
-[Appendix M](#appendix-m), [Appendix N](#appendix-n), [Appendix R](#appendix-r), [Appendix S](#appendix-s)). The
-prompt reads are the build of section 4.20's (23 December, [Appendix V](#appendix-v)):
+The engine on the GTX 1050 with no flags but the ones shown, the cores at their turbo clocks, MMQ builds, 3 runs each, the
+mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and the M6 commit for Qwen4 UD-Q3_K_XL
+([Appendix R](#appendix-r)). llama.cpp's rows are from 17 to 23 December ([Appendix D](#appendix-d),
+[Appendix L](#appendix-l), [Appendix W](#appendix-w)):
 
 | Model file | Decode p1 / p2 / p3, tok/s | Decode without the draft, p2 | plong: prompt read / decode after it | Same answer every run |
 |---|---|---:|---|---|
-| Qwen3.6 UD-Q2_K_XL | 41.9 / 46.6 / 45.1 | 32.2 | 227.3 / 40.3 | yes |
-| **Qwen3.6 UD-Q4_K_M, `--dense-type q5_k`** (the one to use) | **42.5 / 46.4 / 44.0** | 30.5 | 205.8 / 30.6 | yes |
-| Qwen4 UD-IQ2_XS, with its draft and the head ring (M7) | 20.9 / 23.4 / 21.7 | 19.0 | 122.4 / 18.7 | yes |
+| Qwen3.6 UD-Q2_K_XL | 42.6 / 46.9 / 45.2 | 31.9 | 226.2 / 41.4 | yes |
+| **Qwen3.6 UD-Q4_K_M, `--dense-type q5_k`** (the one to use) | **42.1 / 47.1 / 44.9** | 30.6 | 208.3 / 41.4 | yes |
+| Qwen4 UD-IQ2_XS, with its draft and the head ring (M7) | 21.2 / 23.7 / 22.3 | 19.2 | 138.1 / 22.8 | yes |
 | Qwen4 UD-Q3_K_XL, `--dense-type q5_k`, with its draft (M6) | 20.3 / 25.7 / 23.5 | 18.6 | not measured | yes |
 | llama.cpp 3cf0325, `-ub 128`, FA on (Qwen3.6 UD-Q2_K_XL), with its MTP draft | 19.2 / 20.4 / 19.8 | 15.4 | 79.2 / 15.4 (without the draft) | yes |
 | llama.cpp 3cf0325 on the CPU alone (Qwen3.6 UD-Q2_K_XL, 1 run) | not measured | 12.9 | not measured (43.1 on 512 tokens) | — |
@@ -34,12 +33,11 @@ prompt reads are the build of section 4.20's (23 December, [Appendix V](#appendi
 - **The engine decodes 2.2–2.3× faster than llama.cpp with the same draft on the same card**, 2.1× faster without a
   draft on either side, and reads a long prompt 2.6–2.9× faster ([Appendix W](#appendix-w)). Until 23 December this page
   said 2.7–3.0×: that set the engine with its draft against llama.cpp without one.
-- **A prompt of 119,960 tokens takes 24 minutes to read with Qwen3.6 UD-Q4_K_M and 41 with Qwen4** (82.5 and 49.0
-  tok/s, section 4.20); decode after it is 6–7 and 14 tok/s.
-- **UD-Q4_K_M with its dense weights requantized to Q5_K is as fast as UD-Q2_K_XL on short prompts, decodes 24% slower
-  after a long one (30.6 against 40.3 tok/s), and is much closer to the reference:** on 14,000 tokens of code and prose
-  its KL to llama.cpp's own UD-Q4_K_M is 0.022 against UD-Q2_K_XL's 0.093, and it gives the same likeliest token 94.7%
-  of the time against 88.8%.
+- **A prompt of 119,960 tokens takes 24 minutes to read** with either model (Qwen3.6 UD-Q4_K_M 83.3 tok/s, Qwen4
+  85.1); decode after it is 10.0 and 19.5 tok/s (section 4.21).
+- **UD-Q4_K_M with its dense weights requantized to Q5_K is as fast as UD-Q2_K_XL and much closer to the reference:** on
+  14,000 tokens of code and prose its KL to llama.cpp's own UD-Q4_K_M is 0.022 against UD-Q2_K_XL's 0.093, and it gives
+  the same likeliest token 94.7% of the time against 88.8%.
 - **The quality gate** (22 prompts, 3 attempts each): every Qwen3.6 file passes 21; the one missed, a plan of three
   tool calls, is a near-tie for UD-Q4_K_M and UD-Q2_K_XL (7 of 12 roundings pass) and a failure for UD-Q3_K_M.
 - **Qwen4 runs on the card** at 19 tok/s without its draft and 20–26 tok/s with it (M6), the draft's tokens the same as
@@ -425,7 +423,52 @@ context:
 - **The times in sections 4.13 to 4.19 are from before this change:** first tokens there, and the 780M's lead in section
   4.14, would now be smaller. B1, F1, D1 and E3 were not run again.
 
-### 4.21 What is next
+### 4.21 A long chat decodes 1.1–1.6× faster
+
+With 119,960 tokens in the context Qwen3.6 decoded at 7.2 tok/s and Qwen4 at 15.0. Past the last 4,096 positions the
+attention caches are in system RAM (M5), and each attention layer reads them over the bus. Profiles of decoding at that
+depth found five faults, all mended on 23 December ([Appendix X](#appendix-x)):
+
+- **The newest 4,096 positions were not on the card.** Of the 88 MiB set aside for them, 78 were in RAM for UD-Q4_K_M with
+  its draft and all 88 for Qwen4: each layer's arrays took whole 2 MiB pages, nearly twice what they hold, and a rule made
+  for larger cards keeps 256 MiB of the card free. The card read them over the bus a few bytes at a time, 5 times slower
+  than rows copied first. It had been so since M4 for UD-Q4_K_M and since M5 for Qwen4, in short chats too, and **it is
+  why UD-Q4_K_M decoded a quarter slower than UD-Q2_K_XL after a prompt of 2,500 tokens.** They are now one block of 48
+  MiB, on the card. The room comes from recorded launches (56 MiB; decode is as fast without them) and, with Qwen4, from
+  scratch space that nothing used (40 MiB).
+- **The bus stood still between two attention layers,** while the CPU computed the experts. A queue now copies the next
+  layers' older rows meanwhile.
+- **The attention's last step waited for its weights,** which it read again for every 32 values. A kernel for this card reads
+  them once for 128: 2.6–2.8 times faster, the same bits.
+- **Qwen4's indexer read all its block keys over the bus for every token,** 15 MB a layer. One read now serves up to 16
+  tokens, and a layer's keys are copied ahead.
+- **Qwen4's draft block ran its attention for tokens whose next one was already known,** and nothing used the result.
+
+Decode in tok/s with the draft, the mean of three runs of 128 tokens after a coding agent's prompt:
+
+| Tokens in the context | Qwen4 UD-IQ2_XS, before → after | Qwen3.6 UD-Q4_K_M, before → after |
+|---:|---|---|
+| 31,960 | 17.4 → **19.5** (1.1×) | 17.0 → **27.9** (1.6×) |
+| 63,960 | 16.3 → **19.7** (1.2×) | 11.0 → **16.9** (1.5×) |
+| 119,960 | 15.0 → **19.5** (1.3×) | 7.2 → **10.0** (1.4×) |
+
+- **Qwen4 decodes as fast with 119,960 tokens in the context as with 31,960.** Qwen3.6 attends to every position, so it still
+  slows down, with the bus and the card both busy most of the time.
+- **The draft at 119,960 tokens:** Qwen4 decodes at 14.7 tok/s without it and 19.5 with it, Qwen3.6 at 7.8 and 10.0.
+- **Qwen4 reads a long chat's next turn 1.5–2.1× faster:** 2,049 new tokens after 119,960 at 72.3 tok/s instead of 34.4.
+  A whole prompt of 119,960 tokens takes it 24 minutes instead of 41. Qwen3.6 reads as fast as before.
+- **Two ways in which an answer followed the clock are gone.** How many rows came from RAM depended on whether a window of
+  two tokens went through the layers together or one half after the other, which the engine times: Qwen3.6's answers past
+  100,000 tokens changed with it. And where the engine guesses, which it times too, decided whether the card or the CPU
+  computed some of Qwen4's logits (the head ring, since M7): only last digits changed in these tests, but a near-tie can turn
+  on them. The same request now gives the same tokens and probabilities after another chat, whichever way a window goes,
+  wherever the engine guesses, and with the queue off, at all three lengths.
+- **The quality gate is as before:** Qwen4 passes 21 of 22, all but `summary_moe`,
+  and Qwen3.6 UD-Q4_K_M 21 of 22, all but `tool_loop`. The other answers are the same too, but Qwen3.6's
+  at 119,960 tokens, for the reason above.
+- **The times in sections 4.13 to 4.20 are from before this change.** The agentic tests were not run again.
+
+### 4.22 What is next
 
 The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"); M0 to M7 are done.
 
@@ -440,6 +483,7 @@ The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of
 | The card computing some experts, copied over PCIe | 7–28% slower | [Appendix J](#appendix-j) |
 | CPU kernels taking four weight rows a call | 0.93–1.01× the one-row kernels | [Appendix I](#appendix-i) |
 | `--dense-type q6_k` with the head split | a third closer to the reference for UD-Q4_K_M, but 13–22% slower: the CPU computes the head's other 117,248 rows | [Appendix M](#appendix-m) |
+| Recorded launches (CUDA graphs), upstream's default | Qwen3.6's decode 0–4% slower, and 56 MiB of the card | [Appendix X](#appendix-x) |
 | Qwen4 with prompt batches of 384 | the long prompt read 1.4× faster, but the card full and decode 9% slower | [Appendix N](#appendix-n) |
 | Qwen4's draft with 16,384 or 32,768 of the head's rows on the card | faster on short prompts, but out of VRAM on a 5,068-token one | [Appendix R](#appendix-r) |
 | Qwen4's draft with its state's copy in pinned RAM, written over the bus | 9% slower than on the card, and still no room for the head's 65,536 rows | [Appendix R](#appendix-r) |
@@ -536,13 +580,17 @@ other appendixes, use them as defined here.
 | a32000, a64000, a120000 | coding-agent prompts of 31,960, 63,960 and 119,960 tokens: the engine's own source files, then a request to rewrite its GGUF reader so that every error names the file and the byte offset |
 | head, head split, the head's rows | the output matrix (one row a vocabulary token, 248,320 rows); the split keeps its first rows on the card and has the CPU compute the others |
 | head ring | M7: the last rows of the head's share on the card, which hold the context's tokens, the oldest replaced first |
+| ring (of the attention caches), the newest rows | the last 4,096 positions' keys and values on the card (`--kv-resident`), each new position in the place of the oldest; RAM holds every position's |
+| block key | one key for every four positions, by which Qwen4's indexer scores them |
+| softmax | the function that turns a row of scores into weights that add up to 1 |
+| recorded launches, CUDA graphs | the card's launches for a token, recorded once and then started with one call |
 | plong, plong3 | a 2,541-token prompt (the fork's README and a request to summarize it), and a 7,623-token one |
 | pp512, tg32, d4096, `-ub` | `llama-bench`'s tests: reading a prompt of 512 tokens, generating 32, at a depth of 4,096 tokens of context; `-ub`, its micro-batch |
 | JSON, CSV, SQLite, API, UI, OS, SHA-256 | data formats, a database, a programming interface, a user interface, the operating system, a checksum |
 | README | a repository's introductory file |
 | Tesla P4, P40 | NVIDIA data-center cards of the same compute capability as the GTX 1050 |
 | DeepSeek V4 | another model the upstream engine runs |
-| nvprof, ccache, mold | NVIDIA's profiler; a compiler cache; a fast linker |
+| nvprof, nsys, ccache, mold | NVIDIA's profilers, the older one and Nsight Systems; a compiler cache; a fast linker |
 
 <a id="appendix-b"></a>
 
@@ -573,7 +621,8 @@ register notes of [Appendix K](#appendix-k)), and, with a pointer to the archive
   F1, C2's answers ([Appendix T](#appendix-t)), the quality gates (three attempts a prompt in one run, and greedy, so
   the same answer three times but for the fault of [Appendix W](#appendix-w)), the settings tried on the way (suites
   `m2-explore`, `m3-explore`, `m4c-explore`, `tl-sweep`, `m6-opt` and `i3-var`), "before" at 63,960 and 119,960 tokens
-  in [Appendix V](#appendix-v), and llama.cpp on the CPU alone ([Appendix W](#appendix-w)).
+  in [Appendix V](#appendix-v), llama.cpp on the CPU alone ([Appendix W](#appendix-w)), and the profiles, the steps and the
+  other Qwen4 files in [Appendix X](#appendix-x).
 - **One thing at a time.** The suites ran one after another from one driver script, with nothing else on the card or
   the CPU, and a warm-up run before each model's group, so the model's file is in the page cache.
 - **Peak VRAM.** The card's whole use, sampled every 50 ms with `nvidia-smi`, less its use just before the run.
@@ -634,6 +683,8 @@ setting of [Appendix L](#appendix-l).
 | `ag/build/strata-fourgbvram` | `bd3cb462` | MMQ |
 | `i3/build/strata-fourgbvram` | `b96f8340` | MMQ |
 | `rf/build/strata-fourgbvram` | `1f9281f9` | MMQ |
+| `i4/build/strata-fourgbvram` | the commit that adds [Appendix X](#appendix-x), after `87a82fbb`, without its change to the head ring | MMQ |
+| `i4r/build/strata-fourgbvram` | that commit | MMQ |
 | `llama-bench`, `llref` | llama.cpp `3cf0325`, built with CUDA for `sm_61` and flash attention | — |
 
 The three builds never committed were experiments that did not stay; each appendix that uses one says what it changed,
@@ -660,6 +711,7 @@ On the ML350, under `~/2gbvram/`:
 | M7 | `m7/`: the prompts' ids (`c1.ids` to `c3.ids`, `s1.ids`, `a32000.ids`, `a64000.ids`, `a120000.ids`), `order.txt` (the ranked tokens), `m7r/`, `m7s/` and `m7long/` (each run's answer and stderr, and the log) |
 | The prompt read (section 4.20) | `i3/`: `var.txt` and `var/` (the variants), `long/` (the long prompts' answers, stderr and log), `gate/`, `i3plong.txt`, and `kl/past/` and `kl/dense/` (each position's distance from llama.cpp, TSV) |
 | The review of 23 December | `review/`: `llspec/` (llama.cpp with its draft), `cpuonly.txt`, `ring/` (the head ring before), `kl4/` (Qwen4 against llama.cpp on both texts: each position's distance, TSV), and `rf/check/` and `rf/check.txt` (the head ring after) |
+| Decode at depth (section 4.21) | `i4/`: `sess/` (the prompts' sessions, 7 GB), `log/` (the engines' stderr), `long/` (the whole prompts' answers, stderr and log), `gate/`, `end-*` (the profiles), `benches.txt`, and the logs of `i4a.sh` to `i4d.sh`; `i4r/gate/` (Qwen4's gate) |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -3478,3 +3530,279 @@ most.)
   call that it holds what a ring that had only that request would.
 - **It concerned Qwen4 with its draft on a small card,** which alone has the ring: the server runs behind section 4.19
   and [Appendix U](#appendix-u), where every chat followed others. Qwen3.6 has its whole head on the card.
+
+<a id="appendix-x"></a>
+
+## Appendix X. Decode with a long context: where the newest rows were, the bus, and the kernels
+
+**Builds to reproduce:** "after" is the commit that adds this appendix, "before" its parent `87a82fbb`, whose engine is
+`1f9281f9`'s (`~/2gbvram/rf/build`), both MMQ builds, configured as [bench/2gb/i4/build.sh](../bench/2gb/i4/build.sh) does.
+The commit has two builds on the machine. `~/2gbvram/i4r/build` is its code. `~/2gbvram/i4/build` is the same without the last
+change, to the head ring of Qwen4's draft, which came in the evening; it measured what does not have that ring. Scripts in
+[bench/2gb/i4/](../bench/2gb/i4/): `i4a.sh` and `i4b.sh` (with `i4/build`: Qwen3.6, the new text, p2 without the draft, the
+profiles, the benches and Qwen3.6's gate), `i4c.sh` (`i4r/build`: the tests and the same answers) and `i4d.sh` (`i4r/build`:
+Qwen4 with its draft, decode without the draft, the other Qwen4 files and the whole prompts); suites `i4`, `i4-turn`,
+`i4-short`, `i4-plain`, `i4-long` and `i4-others`. They use `sess.py` (the runs from saved sessions), `same.py`, `turns.py`,
+`busy.py` and `skip.py` (does an answer depend on anything but its request), `sesscmp.py` and `own.py` (is a prompt read as before),
+`prof.py`, `line.py` and `pieces.py` (the profiles), and `i4_tables.py` (the tables below, from `bench.db`). From 14:42 on 23
+December to 06:37 on the 24th (the ML350's clock).
+
+**How decode at depth was measured.** The prompts are M7's a32000, a64000 and a120000 ([Appendix A](#appendix-a)). Each was read
+once and saved to a file (`SAVE`), and every run below is a process of its own that brings the session back in 0.4–6 seconds
+(`RESTORE`) and decodes 128 tokens, greedy, with `--max-context 131072`; the two builds take turns. A restored session gives
+the tokens that the engine gave when it had read the prompt itself, 128 of 128, but for Qwen3.6 with its draft at 119,960
+tokens, whose answer followed the clock before this change and moved with it (below).
+
+### Decode after a long prompt (suite i4; 128 tokens, tok/s)
+
+| Model, tokens in the context | Draft | Before, each run | Mean | After, each run | Mean | | Guesses right, after | Peak VRAM, before → after |
+|---|---|---|---:|---|---:|---:|---:|---|
+| Qwen4, 31,960 | yes | 17.0 / 17.6 / 17.6 | 17.4 | 19.5 / 19.4 / 19.5 | **19.5** | 1.12× | 49 of 65 | 1,950 → 1,960 MiB |
+| Qwen4, 31,960 | no | 14.1 / 13.7 / 13.7 | 13.8 | 14.8 / 17.1 / 16.9 | **16.3** | 1.18× | – | 1,950 → 1,942 MiB |
+| Qwen4, 63,960 | yes | 16.3 / 16.3 / 16.4 | 16.3 | 19.7 / 19.7 / 19.7 | **19.7** | 1.21× | 54 of 65 | 1,950 → 1,960 MiB |
+| Qwen4, 63,960 | no | 12.9 / 12.9 / 12.9 | 12.9 | 16.3 / 16.2 / 14.8 | **15.8** | 1.22× | – | 1,950 → 1,942 MiB |
+| Qwen4, 119,960 | yes | 15.0 / 15.0 / 15.0 | 15.0 | 19.5 / 19.5 / 19.6 | **19.5** | 1.30× | 56 of 64 | 1,950 → 1,960 MiB |
+| Qwen4, 119,960 | no | 11.9 / 11.8 / 13.0 | 12.2 | 14.3 / 14.2 / 15.6 | **14.7** | 1.20× | – | 1,950 → 1,942 MiB |
+| Qwen3.6, 31,960 | yes | 16.6 / 17.0 / 17.4 | 17.0 | 28.0 / 27.9 / 27.8 | **27.9** | 1.64× | 64 of 64 | 1,974 → 1,958 MiB |
+| Qwen3.6, 31,960 | no | 14.6 / 15.0 / 15.2 | 14.9 | 18.4 / 18.2 / 18.4 | **18.3** | 1.23× | – | 1,892 → 1,844 MiB |
+| Qwen3.6, 63,960 | yes | 10.9 / 11.0 / 11.0 | 11.0 | 16.9 / 16.9 / 17.0 | **16.9** | 1.54× | 56 of 64 | 1,974 → 1,958 MiB |
+| Qwen3.6, 63,960 | no | 10.0 / 9.8 / 9.7 | 9.8 | 14.2 / 14.6 / 14.6 | **14.5** | 1.47× | – | 1,892 → 1,844 MiB |
+| Qwen3.6, 119,960 | yes | 7.2 / 7.2 / 7.2 | 7.2 | 9.7 / 10.1 / 10.1 | **10.0** | 1.38× | 54 of 72 | 1,974 → 1,958 MiB |
+| Qwen3.6, 119,960 | no | 6.2 / 6.2 / 6.2 | 6.2 | 7.9 / 7.7 / 7.9 | **7.8** | 1.25× | – | 1,892 → 1,844 MiB |
+
+- **A fourth run stands in for three others here and below** that found the model's file partly out of the page cache, as
+  another job on the machine had filled it: Qwen3.6 "before" at 63,960 tokens (6.5 tok/s), and its new text "after" at
+  31,960 (87.4) and at 63,960 (16.2). The first round of Qwen4's short prompts, both builds, is replaced as well: it was
+  the first after a switch of model and read the file from the disk. All of them are in `bench.db`. From 17:00 on each run
+  also records what it read from the disk (`disk_mib`), and from 21:00 on how many CPU threads other programs kept busy
+  meanwhile (`others`). Eight runs of the evening count for nothing (suite `i4-loops`): a load test of ours had been stopped
+  and its 20 loops had not, and Qwen4 decoded at 7 tok/s beside them.
+- **Without the draft Qwen4's runs scatter by up to 15%, before and after,** with the same tokens. A process keeps the speed it
+  starts with, and nothing else on the machine explains it. The card's part of a token is the same in all of them; the CPU's takes
+  16–18 ms in the fast ones and 24–27 in the slow ones, all of the difference in the experts' first products. With the draft
+  a slow run is rare. Qwen3.6 without its draft has the two speeds too (18 and 20 tok/s at 31,960). They are not this change's.
+  The cause was found during the night (suite `i4-spin` is from that search): the ten threads read a token's input row from one
+  copy, which in some processes keeps leaving their caches. Mending that is a change of its own.
+
+### The newest rows were in RAM
+
+`--kv-resident 4096` (the small card's default since M5) keeps the last 4,096 positions of the attention caches on the card in
+a ring, and all of them in RAM. In q8_0 the ring is 47 MiB for Qwen3.6's ten attention layers and its draft's. The engine
+reserved four arrays a layer (keys, values and the scales of each), 44 in all, each in whole pages of 2 MiB: 88 MiB. And
+where the caches would leave less than 256 MiB of the card free, which is what a larger card's expert cache needs, it backed
+them with RAM. The runs' own records (`dump_kv_vram_mib` and `dump_kv_host_mib` in `bench.db`) say how much:
+
+| Model, with its draft | In RAM before | After |
+|---|---:|---:|
+| Qwen3.6 UD-Q2_K_XL | 0 of 88 MiB | 0 of 48 |
+| Qwen3.6 UD-Q4_K_M, q5_k | 78 of 88 MiB (80 with a context of 131,072) | 0 of 48 |
+| Qwen4 UD-IQ2_XS | 88 of 88 MiB | 0 of 48 |
+
+- **In earlier reports too:** UD-Q4_K_M and UD-Q3_K_M with the draft had 44 of 48 MiB in RAM in M4's runs, and Qwen4 all of
+  its caches from M5's first run on. Without the draft Qwen3.6's were on the card.
+- **What it cost:** the card's threads fetch such rows over the bus as they ask for them. In Qwen3.6's profile below, the
+  4,096 rows of the ring took 2.90 ms of a layer's attention for a window of two tokens (1.72 for one token), where a
+  chunk of 4,096 older rows, copied to the card first, took 0.54 (0.31). They now take 0.34 ms (0.20).
+- **Now** the ring is one reservation for all the layers, mapped whole down to 24 MiB of free VRAM, which is what a prompt's
+  products need at their first launch. If a part of it still has to be in RAM, a line on stderr says so.
+
+The room, on a card under 3 GiB:
+
+- **No recorded launches** (CUDA graphs, upstream's default). They took 56 MiB beside Qwen3.6, and decode is as fast or
+  faster without them (128 tokens; UD-Q4_K_M two runs each, UD-Q2_K_XL one; Qwen4 with its draft had none since section
+  4.18):
+
+  | Model, p1 / p2 / p3 | With them, tok/s | Without | Peak VRAM |
+  |---|---|---|---|
+  | Qwen3.6 UD-Q4_K_M | 42.3 / 46.2 / 43.7 | 42.4 / 46.6 / 44.3 | 1,958 → 1,902 MiB |
+  | Qwen3.6 UD-Q2_K_XL | 40.4 / 46.5 / 43.4 | 42.0 / 46.4 / 44.9 | 1,954 → 1,898 MiB |
+
+- **Less scratch for the scores** (`score_`): 24 MiB for Qwen4 in place of 64. It had been sized for the whole context, which
+  no launch reads at once when there is a ring; every product keeps the room it used.
+
+### Where a token's time went
+
+`nsys`, 65 tokens less 1, a window's two tokens together (`STRATA_WAY=whole`), ms of the card and of the bus a generated token
+(the two overlap; one profile each):
+
+| A token, at 119,960 | Qwen3.6, before → after | Qwen4, before → after |
+|---|---|---|
+| The attention's scores (`attn_score_*`), ms | 29.3 → 28.3 | 0.5 → 0.5 |
+| Their softmax, ms | 6.1 → 6.8 | 0.2 → 0.1 |
+| Its last step, the weighted values (`attn_value_*`), ms | 69.3 → 24.8 | 1.2 → 0.4 |
+| The indexer's scores and the rows it picks (`qsa_*`), ms | – | 21.1 → 6.5 |
+| Copies to the card, ms | 93.3 → 82.8 | 1.9 → 8.6 |
+| Copies to the card, MB | 831.9 → 862.6 | 24.0 → 88.1 |
+
+- **The attention's last step** sums each head's 256 values of every row by the row's weight. A group of 32 threads took 32 of
+  the values and read the row's weights for them, every thread the same ones, and this card waited for those reads. In
+  `attn_value_wide_kernel` the group takes 128 values, and each thread reads one of the weights and passes it on. The sums
+  are made in the same order, so their bits are the same. A chunk's 4,096 rows take this step 135 µs instead of 349 for a
+  window of two tokens, and 71 instead of 200 for one.
+- **The queue** (`ColdFeed`, [src/fourgbvram/cold_feed.hpp](../src/fourgbvram/cold_feed.hpp)) copies the rows before the ring in
+  chunks of 4,096 to nine buffers, in the order the layers will ask for them: seven in the 32 MiB where a prompt's experts
+  are staged, which decoding does not use, and the two there were. A layer's attention with Qwen3.6 took 17.6 ms and 9.7 after, with
+  0.2 and 2.9 ms of copying in the 5.0 ms between two layers' attention.
+- **The queue needs the faster kernel:** copying ahead alone made Qwen3.6 slower, as the card's kernels were the limit then.
+  Decode at 119,960 tokens on the way (one run each):
+
+  | Step | Decode, tok/s |
+  |---|---:|
+  | before | 7.4 |
+  | the kernel for the last step | 8.5 |
+  | the newest rows on the card, and the queue | 10.5 |
+
+- **What is left is mostly the bus:** a step of Qwen3.6 and its draft reads 1.4 GB of older rows, about 135 ms at the bus's 10.4
+  GB/s, and gives 1.7 tokens. The CPU is idle during the attention and could take a part of those rows; that was not tried.
+
+The kernels by themselves (the tests' `--bench`, the card warm):
+
+| | Before, µs | After, µs |
+|---|---:|---:|
+| The attention over 4,096 rows, 1 token | 304 | 171 |
+| … 2 tokens, a window | 529 | 309 |
+| The indexer's scores, 30,000 keys in RAM, 1 token | 1,377 | 1,321 |
+| … 2 tokens | 2,770 | 1,342 |
+| … 16 tokens | 22,156 | 3,322 |
+| … the keys on the card, 1 token | 371 | 195 |
+| … 2 tokens | 739 | 326 |
+| … 16 tokens | 6,035 | 2,971 |
+
+### Qwen4: the indexer's keys, and the draft block
+
+- **`qsa_score`** compares a token's query with one key for every four positions, 30,000 keys and 15 MB a layer at 119,960
+  tokens, which are in RAM past about 24,000 positions (M5). It read all of them for each query. It now takes up to 16
+  queries a read. For decoding, the keys of the next attention layer are copied to the staging buffer while the layers
+  before it run (`STRATA_QSA_AHEAD=0` turns that off).
+- **The draft block** ran its whole attention, with an indexer of its own, for every token the model reads, of a prompt or of an
+  answer, to have the token's rows in its caches. Only a guess needs that attention's result. The other tokens' rows are now
+  stored without it. This and the shared reads of the keys are why Qwen4 reads prompts faster (below).
+
+### The same answer whatever came before
+
+Which rows a token reads from RAM and which from the ring decides where its sums are split, and so their last bits. The split
+was taken from the last position of a call: for a window's first token it was one row further than for the same token by
+itself. Whether a window goes through the layers whole or in two halves follows the clock (`pick_way()`), so Qwen3.6's greedy
+answers past 100,000 tokens did too. `kv_split()` now makes it a function of the token's own position, in steps of 64 rows, so
+that a window's two tokens share one read. This changed Qwen3.6's tokens at 119,960, from the third on; at 31,960 and 63,960,
+and for Qwen4 at all three, the 128 tokens are the old build's. **A prompt is read as before:** `sesscmp.py` compares the
+attention rows of Qwen3.6's saved sessions, those with the draft (read by the build before) and those without it (read by this
+one). They are the same bits but for rows that went through the layers in groups of fewer than 32 tokens, to which the split
+applies: the last one at 31,960, and the last 24 at 119,960.
+When this build reads the prompt itself, its answer at 119,960 with the draft is the one without it, 256 of 256 tokens
+(`own.py`).
+
+**The head ring took guesses too early.** `turns.py` found one more way in which Qwen4's answers followed the clock: when a
+long chat came back, the last digits of 4 of 40 probabilities were not those of a run that another job had slowed down. The
+engine guesses while its own times say that a guess pays, so a slow machine guesses at other places. A guess is the draft
+block's, which is always a token whose row of the head is on the card, or, where the context repeats itself, the token that
+followed the last time, whose row may have left the card since ([Appendix S](#appendix-s)). Such a guess had its row moved to
+the card ahead of the whole window, so the token before it saw the card's logit for it where it was guessed and the CPU's where
+it was not, and the two round differently; the row of a wrong guess stayed. It had been so since M7. **A guess now joins the
+ring just ahead of its own logits, and leaves it if it was wrong,** so that a token's logits are those it gets by itself.
+`STRATA_GUESS_SKIP=N` (for measuring) leaves every Nth round without a guess, and `same.py` and `turns.py` now ask with it too.
+After the prompt of 119,960 tokens and 240 more, 40 tokens against those with a guess in every round:
+
+| Rounds without a guess | Probabilities that differ, of 40, without the change | With it |
+|---|---|---|
+| every one | 6 / 6 / 6 | 0 / 0 / 0 |
+| every other | 3 / 3 / 5 | 0 / 0 / 0 |
+| every third | 6 / 6 / 4 | 0 / 0 / 0 |
+
+(The three numbers: before the chat is parked, and after its first and its second return.) Nothing but Qwen4 with its draft has
+the ring.
+
+- **`same.py`:** 64 greedy tokens, each with its five likeliest and their probabilities, after each of the three prompts:
+  with a window whole, in halves and as timed, with nothing copied ahead, with no guess, and with none in every third round;
+  each before and after another request of 1,500 tokens. For both models all twelve answers are the same to the last digit,
+  at all three lengths.
+- **`turns.py`:** seven turns of a chat that starts from the prompt of 119,960 tokens, or of 31,960: it goes on with 300 new
+  tokens and with 9, is cut back into the prompt and goes on differently, is taken up again where it was cut, makes room for a
+  short chat of 600 tokens (parked in RAM, `--conversation-cache-mib`), and comes back. Every turn's tokens and
+  probabilities are the same in five settings, for both models: a window as timed, in halves and whole, with nothing copied
+  ahead, and with guesses in every other round only. At 31,960 tokens the long chat was also read again from its first token,
+  with what is copied ahead and without: the same.
+- **`busy.py`:** p1, p2, p3 and c3 (128 tokens), and 48 tokens after the prompt of 119,960, with nothing else running and beside
+  20 threads of other work, which move the engine's guesses to other places. Both models give the same tokens and
+  probabilities.
+
+### A chat's next turn (suite i4-turn; 2,049 new tokens of source code after the prompt, tok/s)
+
+| Model, tokens before it | Before, each run | Mean | After, each run | Mean | |
+|---|---|---:|---|---:|---:|
+| Qwen4, 31,960 | 58.5 / 58.5 / 58.7 | 58.6 | 86.0 / 85.7 / 85.8 | **85.8** | 1.47× |
+| Qwen4, 63,960 | 46.8 / 46.7 / 46.7 | 46.7 | 80.3 / 80.4 / 80.5 | **80.4** | 1.72× |
+| Qwen4, 119,960 | 34.4 / 34.5 / 34.5 | 34.4 | 72.2 / 72.4 / 72.4 | **72.3** | 2.10× |
+| Qwen3.6, 31,960 | 108.2 / 107.8 / 107.4 | 107.8 | 109.6 / 110.2 / 109.5 | **109.8** | 1.02× |
+| Qwen3.6, 63,960 | 75.9 / 75.9 / 75.8 | 75.9 | 76.7 / 76.4 / 76.6 | **76.6** | 1.01× |
+| Qwen3.6, 119,960 | 48.8 / 48.7 / 48.8 | 48.8 | 49.4 / 49.4 / 49.2 | **49.3** | 1.01× |
+
+### Short prompts and plong (suite i4-short; 128 tokens, 64 after plong)
+
+| Model, prompt | Decode before, each run | Mean | After, each run | Mean | | Prompt read, before → after | Same tokens | Peak VRAM |
+|---|---|---:|---|---:|---:|---|---|---|
+| Qwen4, p1 | 20.9 / 21.0 / 20.9 | 20.9 | 21.1 / 21.1 / 21.2 | **21.2** | 1.01× | 31.5 → 31.9 | yes | 1,950 → 1,960 MiB |
+| Qwen4, p2 | 23.4 / 23.3 / 23.4 | 23.3 | 23.7 / 23.7 / 23.6 | **23.7** | 1.01× | 31.5 → 31.5 | yes | 1,950 → 1,960 MiB |
+| Qwen4, p3 | 21.7 / 21.9 / 21.9 | 21.8 | 22.3 / 22.3 / 22.2 | **22.3** | 1.02× | 30.1 → 30.3 | yes | 1,950 → 1,960 MiB |
+| Qwen4, c3 | 19.3 / 19.2 / 19.2 | 19.2 | 20.6 / 20.6 / 20.7 | **20.7** | 1.07× | 102.6 → 123.3 | yes | 1,954 → 1,962 MiB |
+| Qwen4, plong | 21.2 / 21.4 / 21.3 | 21.3 | 22.8 / 22.8 / 22.8 | **22.8** | 1.07× | 122.5 → 138.1 | yes | 1,952 → 1,964 MiB |
+| Qwen3.6 UD-Q4_K_M, p1 | 42.2 / 40.2 / 41.7 | 41.4 | 42.6 / 41.0 / 42.8 | **42.1** | 1.02× | 39.8 → 41.3 | yes | 1,958 → 1,940 MiB |
+| Qwen3.6 UD-Q4_K_M, p2 | 45.4 / 45.4 / 45.6 | 45.5 | 47.0 / 47.1 / 47.2 | **47.1** | 1.04× | 40.0 → 42.1 | yes | 1,958 → 1,940 MiB |
+| Qwen3.6 UD-Q4_K_M, p3 | 42.3 / 43.6 / 43.5 | 43.1 | 45.0 / 44.9 / 44.8 | **44.9** | 1.04× | 38.2 → 39.4 | yes | 1,958 → 1,940 MiB |
+| Qwen3.6 UD-Q4_K_M, plong | 30.2 / 30.5 / 30.5 | 30.4 | 41.3 / 41.5 / 41.4 | **41.4** | 1.36× | 206.1 → 208.3 | yes | 1,960 → 1,942 MiB |
+| Qwen3.6 UD-Q2_K_XL, p1 | 40.0 / 41.9 / 40.6 | 40.8 | 42.3 / 42.2 / 43.2 | **42.6** | 1.04× | 42.2 → 40.2 | yes | 1,954 → 1,858 MiB |
+| Qwen3.6 UD-Q2_K_XL, p2 | 46.4 / 45.0 / 46.5 | 46.0 | 46.3 / 47.2 / 47.1 | **46.9** | 1.02× | 42.9 → 42.6 | yes | 1,954 → 1,862 MiB |
+| Qwen3.6 UD-Q2_K_XL, p3 | 44.8 / 45.0 / 45.0 | 45.0 | 45.6 / 45.1 / 45.0 | **45.2** | 1.01× | 41.3 → 41.8 | yes | 1,954 → 1,858 MiB |
+| Qwen3.6 UD-Q2_K_XL, plong | 40.4 / 40.4 / 40.4 | 40.4 | 41.9 / 41.4 / 40.8 | **41.4** | 1.02× | 227.1 → 226.2 | yes | 1,956 → 1,860 MiB |
+
+Without the draft, p2 (suite i4-plain; 128 tokens, tok/s):
+
+| Model | Before, each run | Mean | After, each run | Mean | Same tokens | Peak VRAM, before → after |
+|---|---|---:|---|---:|---|---|
+| Qwen4 | 18.9 / 18.8 / 18.9 | 18.9 | 19.1 / 19.3 / 19.2 | **19.2** | yes | 1,950 → 1,942 MiB |
+| Qwen3.6 UD-Q4_K_M | 30.3 / 30.3 / 30.3 | 30.3 | 30.6 / 30.6 / 30.7 | **30.6** | yes | 1,874 → 1,826 MiB |
+| Qwen3.6 UD-Q2_K_XL | 32.1 / 32.0 / 32.0 | 32.0 | 32.0 / 31.7 / 32.0 | **31.9** | yes | 1,792 → 1,744 MiB |
+
+### Whole prompts (suite i4-long; section 4.20's prompts; "before" is [Appendix V](#appendix-v)'s "after")
+
+| Model, prompt | Before, each run | Mean | After, each run | Mean | | Time |
+|---|---|---:|---|---:|---:|---|
+| Qwen4, 4,096 | 99.3 / 98.7 / 99.0 | 99.0 | 121.6 / 121.4 / 120.0 | **121.0** | 1.22× | 0.7 → 0.6 min |
+| Qwen4, 31,960 | 70.2 / 70.2 / 70.1 | 70.2 | 96.6 / 96.6 / 96.6 | **96.6** | 1.38× | 7.6 → 5.5 min |
+| Qwen4, 63,960 | 60.4 / 60.5 / 60.5 | 60.5 | 90.8 / 91.6 / 91.6 | **91.3** | 1.51× | 17.6 → 11.7 min |
+| Qwen4, 119,960 | 49.0 / 49.0 / 49.0 | 49.0 | 84.9 / 85.1 / 85.2 | **85.1** | 1.74× | 40.8 → 23.5 min |
+| Qwen3.6, 4,096 | 175.5 / 203.7 / 203.6 | 194.3 | 208.0 / 206.2 / 206.8 | **207.0** | 1.07× | 0.4 → 0.3 min |
+| Qwen3.6, 31,960 | 149.7 / 149.6 / 149.7 | 149.7 | 152.0 / 152.3 / 152.2 | **152.2** | 1.02× | 3.6 → 3.5 min |
+| Qwen3.6, 63,960 | 115.2 / 115.3 / 115.2 | 115.2 | 116.6 / 116.8 / 116.9 | **116.8** | 1.01× | 9.3 → 9.1 min |
+| Qwen3.6, 119,960 | 82.4 / 82.6 / 82.6 | 82.5 | 83.3 / 83.3 / 83.4 | **83.3** | 1.01× | 24.2 → 24.0 min |
+
+- **Four of the runs "after" are second tries.** Other tests of ours, with the other model, had pushed a part of the model's file
+  out of the page cache just before: Qwen4's first two at 4,096 tokens (78.4 and 109.7 tok/s) and its first at 31,960 (87.1), and
+  Qwen3.6's first at 4,096 (79.4). `i4/long/log.txt` keeps their lines, `bench.db` only the second tries. Three of the
+  table's runs "after" still read 0.7–1.7 GiB from the disk; they are within 1% of the others.
+- **The password was found every time** in the prompts of 31,960 tokens and more, by both models.
+
+### The quality gate, the other Qwen4 files, and the tests
+
+- **The gate** ([Appendix U](#appendix-u)'s, suites `i4-gate` and, with the commit's build, `i4r-gate`):
+  Qwen4 passes 21 of 22, all but `summary_moe`, and Qwen3.6 UD-Q4_K_M 21 of 22, all but `tool_loop`.
+  Both builds gave Qwen4's 66 answers word for word alike.
+- **The larger Qwen4 files fill the card further,** so each was loaded, read a prompt and decoded, one run each (p5k is M5's
+  5,068-token prompt):
+
+  | File, `--dense-type q5_k` | Prompt | Prompt read, tok/s | Decode, tok/s | Guesses right | Peak VRAM |
+  |---|---|---:|---:|---:|---:|
+  | UD-Q2_K_XL | p2 | 23.9 | 19.8 | 26 of 35 | 1,886 MiB |
+  | UD-Q2_K_XL | p5k | 113.8 | 21.1 | 27 of 36 | 1,888 MiB |
+  | UD-Q2_K_XL | plong | 129.4 | 22.7 | 28 of 34 | 1,888 MiB |
+  | UD-Q3_K_XL | p2 | 31.5 | 19.8 | 27 of 34 | 1,886 MiB |
+  | UD-Q3_K_XL | p5k | 109.3 | 21.4 | 26 of 35 | 1,888 MiB |
+  | UD-Q3_K_XL | plong | 124.1 | 24.3 | 28 of 33 | 1,888 MiB |
+  | UD-Q4_K_M | p2 | 32.0 | 23.8 | 27 of 33 | 1,896 MiB |
+  | UD-Q4_K_M | p5k | 100.3 | 21.7 | 28 of 35 | 1,900 MiB |
+  | UD-Q4_K_M | plong | 112.7 | 22.9 | 28 of 34 | 1,900 MiB |
+
+- **Without a card:** `fourgbvram_cold_feed_test` runs the queue against a model of the bus and the buffers: every row a layer
+  reads is the right one, and no buffer is filled while it is still read (105 million checks). **With a card:**
+  `fourgbvram_pascal_launches_test` and `fourgbvram_attend_test` compare the attention's kernels with the ones they stand in
+  for, bit for bit, and the new `fourgbvram_qsa_test` the indexer's with the same work on the host.

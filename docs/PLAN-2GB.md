@@ -269,9 +269,9 @@ their order on 18 December ("Order of work", below).
 - answers that followed the clock: a prompt read's CPU share was timed. **Fixed on 18 December** (fixed share on a card
   under 3 GiB); the expert cache's timed uploads (`vram_ahead()`) by keeping every expert on the CPU there (M4).
 
-With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2_K_XL at 41.9 / 46.6 / 45.1 tok/s,
-2.2–2.3× llama.cpp with the same draft (`docs/BENCH-2GB.md`, Appendix W), and UD-Q4_K_M with `--dense-type q5_k` at 42.5
-/ 46.4 / 44.0, with answers equal to plain greedy decoding (`docs/BENCH-2GB.md`, Appendix L).
+With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2_K_XL at 42.6 / 46.9 / 45.2 tok/s,
+2.2–2.3× llama.cpp with the same draft (`docs/BENCH-2GB.md`, Appendix W), and UD-Q4_K_M with `--dense-type q5_k` at 42.1
+/ 47.1 / 44.9, with answers equal to plain greedy decoding (`docs/BENCH-2GB.md`, Appendix X).
 
 | | Scope | Done when |
 |---|---|---|
@@ -306,7 +306,11 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
    faster (120,000 tokens in 41 and 24 minutes).
 10. **A review of all of it.** Done on 23 December (`docs/BENCH-2GB.md`, Appendix W): llama.cpp measured with its own
    draft, and without the card; a request's answer no longer depends on the ones before it; every run in the database.
-11. **The draft's decode at 120k** (one cache read a window), then A1, A3, D2 and E2.
+11. **Decode with a long context.** Done on 23 December (`docs/BENCH-2GB.md`, Appendix X): the attention caches' newest
+   positions, which were in RAM for want of room, are on the card, the older ones are copied ahead of the layer that reads
+   them, and the attention's last step is 2.8 times faster. With 119,960 tokens in the context Qwen4 decodes at 19.5 tok/s
+   instead of 15.0 and Qwen3.6 at 10.0 instead of 7.2; Qwen4 also reads a chat's next turn 1.5–2.1 times faster.
+12. **A1, A3, D2 and E2.**
 
 ### The agentic tests
 
@@ -350,7 +354,9 @@ target use is very large prompts:
   on p1 and p3** (66 / 82 / 70% with the head ring) and has since M6, which nothing said until 23 December: its guesses
   come from the 8,192 tokens whose head rows fit on the card. Decode is 10–23% faster with the draft all the same.
   Whether Qwen4 gets a bar of its own is open.
-- An answer depends on its request alone, not on the ones before it (since 23 December; `bench/2gb/review/ringhist.py`).
+- An answer depends on its request alone (since 23 December): not on the ones before it (`bench/2gb/review/ringhist.py`), nor
+  on the machine's times, which decide where the engine guesses and how a window goes through the layers
+  (`bench/2gb/i4/same.py`, `turns.py` and `busy.py`: the same tokens and probabilities, to the last digit).
 - With every expert on the CPU, the answers are identical with and without the draft.
 
 **Benchmark reference:** llama.cpp built for `sm_61`, on the same machine with the same placement.
