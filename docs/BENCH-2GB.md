@@ -468,7 +468,30 @@ Decode in tok/s with the draft, the mean of three runs of 128 tokens after a cod
   at 119,960 tokens, for the reason above.
 - **The times in sections 4.13 to 4.20 are from before this change.** The agentic tests were not run again.
 
-### 4.22 What is next
+### 4.22 A long chat without the draft: the same speed in every run
+
+Without the draft, decode after a long prompt scattered by up to 12% from run to run: a process that started slow stayed slow to
+its last token, with the same tokens as a fast one, and only the CPU's part of a token took longer. The ten threads that compute
+the experts read a token's input row again with every weight row of an expert, and all of them read the one copy there was. In
+some processes that copy kept leaving the cores' caches. Each task of theirs now works on a copy of its own
+([Appendix Y](#appendix-y)).
+
+Decode in tok/s without the draft, the slowest and the fastest of five runs of 128 tokens after a coding agent's prompt:
+
+| Tokens in the context | Qwen4 UD-IQ2_XS, before → after | Qwen3.6 UD-Q4_K_M, before → after |
+|---:|---|---|
+| 31,960 | 15.2–17.2 → **17.1–17.2** | 18.4–19.6 → **19.9–20.0** |
+| 63,960 | 14.7–16.7 → **16.6–16.7** | 14.1–14.6 → **14.6–14.7** |
+| 119,960 | 14.2–15.7 → **15.8** | 7.9 → **7.9** |
+
+- **No answer changes.** The two builds give the same tokens and the same probabilities, to the last digit, with both models,
+  with the draft and without, on short and long prompts, and the quality gate's 132 answers are the same word for word.
+- **With the draft, which is the default, decode is as fast as before** (−0.1% to +0.3% at these lengths): a slow process is
+  rare there.
+- **Qwen3.6 at 119,960 tokens gains nothing:** there a token waits for the bus, not for the CPU, whose part is shorter all the
+  same.
+
+### 4.23 What is next
 
 The order of the remaining work is in [docs/PLAN-2GB.md](PLAN-2GB.md) ("Order of work"); M0 to M7 are done.
 
@@ -683,8 +706,9 @@ setting of [Appendix L](#appendix-l).
 | `ag/build/strata-fourgbvram` | `bd3cb462` | MMQ |
 | `i3/build/strata-fourgbvram` | `b96f8340` | MMQ |
 | `rf/build/strata-fourgbvram` | `1f9281f9` | MMQ |
-| `i4/build/strata-fourgbvram` | the commit that adds [Appendix X](#appendix-x), after `87a82fbb`, without its change to the head ring | MMQ |
-| `i4r/build/strata-fourgbvram` | that commit | MMQ |
+| `i4/build/strata-fourgbvram` | `f721f129` without its change to the head ring | MMQ |
+| `i4r/build/strata-fourgbvram` | `f721f129` | MMQ |
+| `rows/build/strata-fourgbvram` | the commit that adds [Appendix Y](#appendix-y), after `f721f129` | MMQ |
 | `llama-bench`, `llref` | llama.cpp `3cf0325`, built with CUDA for `sm_61` and flash attention | — |
 
 The three builds never committed were experiments that did not stay; each appendix that uses one says what it changed,
@@ -712,6 +736,7 @@ On the ML350, under `~/2gbvram/`:
 | The prompt read (section 4.20) | `i3/`: `var.txt` and `var/` (the variants), `long/` (the long prompts' answers, stderr and log), `gate/`, `i3plong.txt`, and `kl/past/` and `kl/dense/` (each position's distance from llama.cpp, TSV) |
 | The review of 23 December | `review/`: `llspec/` (llama.cpp with its draft), `cpuonly.txt`, `ring/` (the head ring before), `kl4/` (Qwen4 against llama.cpp on both texts: each position's distance, TSV), and `rf/check/` and `rf/check.txt` (the head ring after) |
 | Decode at depth (section 4.21) | `i4/`: `sess/` (the prompts' sessions, 7 GB), `log/` (the engines' stderr), `long/` (the whole prompts' answers, stderr and log), `gate/`, `end-*` (the profiles), `benches.txt`, and the logs of `i4a.sh` to `i4d.sh`; `i4r/gate/` (Qwen4's gate) |
+| The experts' input row (section 4.22) | `rows/`: `rows.txt` (every check and run, a line each), `gate/`; `i4w/` (the night's search: `copy1.txt` to `copy4.txt`, `detail.txt` and `detail2.txt`) |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -3582,7 +3607,7 @@ tokens, whose answer followed the clock before this change and moved with it (be
   16–18 ms in the fast ones and 24–27 in the slow ones, all of the difference in the experts' first products. With the draft
   a slow run is rare. Qwen3.6 without its draft has the two speeds too (18 and 20 tok/s at 31,960). They are not this change's.
   The cause was found during the night (suite `i4-spin` is from that search): the ten threads read a token's input row from one
-  copy, which in some processes keeps leaving their caches. Mending that is a change of its own.
+copy, which in some processes keeps leaving their caches. [Appendix Y](#appendix-y) mends that.
 
 ### The newest rows were in RAM
 
@@ -3806,3 +3831,123 @@ Without the draft, p2 (suite i4-plain; 128 tokens, tok/s):
   reads is the right one, and no buffer is filled while it is still read (105 million checks). **With a card:**
   `fourgbvram_pascal_launches_test` and `fourgbvram_attend_test` compare the attention's kernels with the ones they stand in
   for, bit for bit, and the new `fourgbvram_qsa_test` the indexer's with the same work on the host.
+
+<a id="appendix-y"></a>
+
+## Appendix Y. The experts' input row: a copy for each task
+
+**Builds to reproduce:** "before" is `f721f129`, [Appendix X](#appendix-x)'s commit (`~/2gbvram/i4r/build`), "after" the commit
+that adds this appendix (`~/2gbvram/rows/build`), both MMQ builds, configured as
+[bench/2gb/rows/build.sh](../bench/2gb/rows/build.sh) does. Scripts in [bench/2gb/rows/](../bench/2gb/rows/): `rows.sh` runs all
+of them, `unit.sh` (the new unit test on this machine's CPU), `bits.py` (are the two builds' answers the same bits), `rows.py`
+(decode at depth, suite `rows`), the short prompts (suite `rows-short2`), item 4's `same.py` and `busy.py`, and the quality gate
+(suite `rows-gate`); `rows_tables.py` makes the tables from `bench.db`. 24 December 2026 (the ML350's clock), 10:35–13:12.
+
+### What was slow
+
+In a slow process every task of an expert's first two products (gate and up) takes longer: 75–83 µs instead of 42–47 with Qwen4
+at 31,960 tokens, on all ten threads, in all 40 layers, from the first token to the last. The tasks of the third product (down)
+take 40–43 µs in both. The weights pass through a core's caches once. A token's input row (2,336 bytes, the token's values in 8
+bits) is read again with each of the task's 64 gate rows and 64 up rows, and every thread read it from the same place.
+
+What the search gave (Qwen4 without its draft at 31,960 tokens, 128 tokens a run, tok/s; two series of runs in turn, a build
+with a switch for each way, which was not kept; suite `rows-search`, logs in `i4w/`):
+
+| The shared row | First series | Second series |
+|---|---|---|
+| as it was | 16.4 / 16.9 / 16.8 / 17.1 / 17.2 / 14.7 | 16.6 / 14.5 / 17.0 / 14.5 / 14.6 |
+| alone on its cache lines, 128 bytes free on either side | 17.2 / 17.0 / 17.2 / 14.7 / 17.2 / 17.2 | not run |
+| and so every other buffer the threads share | not run | 16.8 / 16.9 / 15.9 / 17.2 / 17.2 |
+| **copied by every task** | 17.2 / 17.2 / 17.2 / 17.2 / 17.1 / 17.2 | 17.2 / 17.2 / 17.2 / 17.2 / 17.2 |
+
+- **It is not two threads writing to one cache line:** lines of its own did not keep the row from being slow, a copy did.
+- **What evicts it was not measured** (the CPU's counters need a system setting that was left as it is). The pattern fits the
+  cache that all cores share. That cache holds a copy of whatever a core's own caches hold, and a line it drops leaves those
+  too. A row that the threads keep reading from their own caches looks unused there while the weights stream through. Which
+  other lines it competes with depends on where in memory it lies, which stays the same for a process's whole life.
+
+### The change
+
+`cpu_experts()` ([src/fourgbvram/cpu_experts.cpp](../src/fourgbvram/cpu_experts.cpp)): in a decode step (four tokens at most: a
+token and its guesses) a gate and up task first copies the input rows it reads into a buffer of its thread. The products are the
+same ones on the same values, in the same order. A prompt batch reads the shared rows as before: its rows would not stay in a
+core's own cache either way. A first build copied them too, where a few tokens of the batch share an expert. In its runs (suite
+`rows-short`) Qwen3.6 with its draft read p1–p3, 24 tokens each, 4.1% slower and plong 0.6%. That is little more than two builds
+with the same code for it differ by: the commit's read p1–p3 2.9% faster than the build before.
+
+The runs at depth, the checks on a busy machine and the gate below are that first build's, whose decode steps are the same code.
+The short prompts, the comparison bit for bit and one more run at each depth (suite `rows-final`: all twelve within 0.4% of the
+first build's means) are the commit's.
+
+### Decode after a long prompt (suite rows; 128 tokens, tok/s)
+
+From [Appendix X](#appendix-x)'s saved sessions, the two builds in turn; five runs without the draft, as the slow processes come
+at random, and three with it. `STRATA_CPU_PROF=1` measured the CPU's part (its experts, for a token).
+
+| Model, tokens in the context | Draft | Before, each run | Mean | After, each run | Mean | | The CPU's part of a token, before → after, ms | Same tokens |
+|---|---|---|---:|---|---:|---:|---|---|
+| Qwen4, 31,960 | no | 16.8 / 15.2 / 17.2 / 17.1 / 16.9 | 16.6 | 17.1 / 17.1 / 17.2 / 17.1 / 17.1 | **17.1** | 1.03× | 16.5–24.0 → 16.4–16.6 | yes |
+| Qwen4, 63,960 | no | 16.6 / 16.3 / 14.7 / 16.3 / 16.7 | 16.1 | 16.7 / 16.6 / 16.7 / 16.7 / 16.7 | **16.7** | 1.04× | 16.7–24.8 → 16.6–16.8 | yes |
+| Qwen4, 119,960 | no | 15.7 / 14.2 / 15.2 / 15.4 / 14.3 | 15.0 | 15.8 / 15.8 / 15.8 / 15.8 / 15.8 | **15.8** | 1.05× | 17.5–24.6 → 17.4–17.5 | yes |
+| Qwen4, 31,960 | yes | 19.4 / 19.5 / 19.5 | 19.5 | 19.5 / 19.6 / 19.6 | **19.6** | 1.00× | 18.5–18.8 → 18.1–18.3 | yes |
+| Qwen4, 63,960 | yes | 19.7 / 19.7 / 19.6 | 19.7 | 19.7 / 19.7 / 19.7 | **19.7** | 1.00× | 17.6–17.7 → 17.5–17.6 | yes |
+| Qwen4, 119,960 | yes | 19.4 / 19.5 / 19.6 | 19.5 | 19.5 / 19.4 / 19.5 | **19.5** | 1.00× | 16.6–16.8 → 16.4–16.6 | yes |
+| Qwen3.6, 31,960 | no | 18.4 / 18.5 / 19.6 / 18.5 / 18.4 | 18.7 | 19.9 / 20.0 / 19.9 / 19.9 / 19.9 | **19.9** | 1.07× | 16.4–19.9 → 15.5–15.6 | yes |
+| Qwen3.6, 63,960 | no | 14.6 / 14.6 / 14.6 / 14.1 / 14.6 | 14.5 | 14.7 / 14.7 / 14.7 / 14.7 / 14.6 | **14.7** | 1.01× | 16.8–20.3 → 15.9–16.2 | yes |
+| Qwen3.6, 119,960 | no | 7.9 / 7.9 / 7.9 / 7.9 / 7.9 | 7.9 | 7.9 / 7.9 / 7.9 / 7.9 / 7.9 | **7.9** | 1.00× | 16.2–18.3 → 16.0–16.1 | yes |
+| Qwen3.6, 31,960 | yes | 28.0 / 28.0 / 28.0 | 28.0 | 28.0 / 28.0 / 28.0 | **28.0** | 1.00× | 15.3–15.3 → 15.0–15.3 | yes |
+| Qwen3.6, 63,960 | yes | 17.0 / 16.9 / 16.9 | 17.0 | 16.9 / 16.9 / 17.0 | **16.9** | 1.00× | 14.3–14.4 → 14.3–14.4 | yes |
+| Qwen3.6, 119,960 | yes | 10.1 / 10.1 / 10.1 | 10.1 | 10.1 / 10.1 / 10.1 | **10.1** | 1.00× | 16.1–16.2 → 16.0–16.1 | yes |
+
+- **With the copy no process is slow:** the CPU's part of a token takes 15.5–17.5 ms in every run without the draft, and took up
+  to 24.8 before.
+- **What that is worth depends on what a token waits for.** Qwen4 waits for the CPU at every length, Qwen3.6 at 31,960 tokens.
+  At 119,960 tokens Qwen3.6 waits for the bus (section 4.21), and the CPU's shorter part does not show.
+- **With the draft the means move by −0.1% to +0.3%.** A window of two tokens goes through the experts together, and slow
+  processes were rare before too.
+- **Qwen4's runs at depth were made twice.** The first series was disturbed: we logged in to follow it, which takes CPU time,
+  and the page cache was full of both models' files, so the kernel had to make room while the engines ran. The copy gave
+  16.4–17.2, 16.2–16.7 and 15.5–15.8 tok/s there, the build before 14.1–17.2, 5.7–16.6 and 13.8–15.7. In the run of 5.7 the
+  CPU's part was as short as in the others and the rest of a token three times as long; it did not come again, and why is not
+  known. For the second series the other model's files were taken out of the cache (`drop.py`) and nobody logged in. `bench.db`
+  has both, the table the second.
+
+### Short prompts and plong (suite rows-short2; 128 tokens, 64 after plong, 3 runs each, tok/s)
+
+| Model, prompt | Draft | Before, each run | Mean | After, each run | Mean | | Prompt read, before → after | Same tokens | Peak VRAM |
+|---|---|---|---:|---|---:|---:|---|---|---|
+| Qwen4, p1 | no | 19.2 / 19.4 / 19.1 | 19.2 | 19.3 / 19.3 / 19.2 | **19.3** | 1.00× | 32.1 → 32.1 | yes | 1,942 MiB |
+| Qwen4, p2 | no | 19.3 / 19.2 / 19.2 | 19.2 | 19.3 / 19.3 / 19.3 | **19.3** | 1.00× | 32.2 → 32.2 | yes | 1,942 MiB |
+| Qwen4, p3 | no | 19.2 / 19.2 / 19.1 | 19.2 | 19.4 / 19.3 / 19.3 | **19.3** | 1.01× | 30.6 → 30.9 | yes | 1,942 MiB |
+| Qwen4, p1 | yes | 21.2 / 21.2 / 21.1 | 21.1 | 21.2 / 21.2 / 21.2 | **21.2** | 1.00× | 31.8 → 31.9 | yes | 1,960 MiB |
+| Qwen4, p2 | yes | 23.8 / 23.7 / 23.6 | 23.7 | 23.7 / 23.7 / 23.7 | **23.7** | 1.00× | 31.8 → 31.8 | yes | 1,960 MiB |
+| Qwen4, p3 | yes | 22.2 / 22.3 / 22.2 | 22.3 | 22.3 / 22.3 / 22.3 | **22.3** | 1.00× | 30.3 → 30.4 | yes | 1,960 MiB |
+| Qwen4, plong | yes | 22.9 / 22.8 / 22.8 | 22.8 | 22.9 / 22.9 / 22.7 | **22.8** | 1.00× | 137.3 → 138.2 | yes | 1,962 MiB |
+| Qwen3.6, p1 | no | 30.7 / 30.6 / 30.5 | 30.6 | 30.7 / 30.7 / 30.8 | **30.7** | 1.00× | 41.4 → 41.4 | yes | 1,826 MiB |
+| Qwen3.6, p2 | no | 30.6 / 30.6 / 30.7 | 30.6 | 30.7 / 30.8 / 30.6 | **30.7** | 1.00× | 41.9 → 41.8 | yes | 1,826 MiB |
+| Qwen3.6, p3 | no | 30.7 / 30.6 / 30.7 | 30.7 | 30.7 / 30.8 / 30.7 | **30.7** | 1.00× | 39.5 → 39.4 | yes | 1,826 MiB |
+| Qwen3.6, p1 | yes | 42.6 / 42.6 / 42.6 | 42.6 | 42.8 / 42.7 / 42.5 | **42.7** | 1.00× | 40.1 → 41.0 | yes | 1,940 → 1,944 MiB |
+| Qwen3.6, p2 | yes | 47.2 / 47.1 / 47.1 | 47.2 | 47.2 / 47.1 / 47.3 | **47.2** | 1.00× | 40.4 → 41.7 | yes | 1,940 MiB |
+| Qwen3.6, p3 | yes | 44.9 / 44.8 / 44.8 | 44.8 | 44.9 / 44.7 / 44.8 | **44.8** | 1.00× | 38.0 → 39.1 | yes | 1,940 MiB |
+| Qwen3.6, plong | yes | 41.5 / 41.4 / 41.5 | 41.5 | 41.5 / 41.5 / 41.5 | **41.5** | 1.00× | 208.7 → 209.6 | yes | 1,942 MiB |
+
+- **No process was slow here before either:** the slow ones came only with a long context, when the card reads the older rows of
+  the attention caches from RAM while the CPU computes the experts.
+- **The means move by** 0.0% to +0.3% (Qwen4) and 0.0% to +0.1% (Qwen3.6) with the draft, and by +0.2% to +0.7% and +0.1% to
+  +0.5% without it.
+- **Prompts are read as fast as before:** plong at 137.3 → 138.2 tok/s with Qwen4 and 208.7 → 209.6 with Qwen3.6.
+
+### The same answers
+
+- **The two builds** (`bits.py`): p1, p2, p3 and c3 from their first token, so that each build reads the prompt too, and the
+  prompt of 119,960 tokens from its saved session; both models, with the draft and without. All 1,236 greedy tokens are the
+  same, and at each of them the five likeliest tokens and their probabilities, to the last digit.
+- **The unit test** (`fourgbvram_cpu_experts_test`, new; it needs no model and no card): `cpu_experts()` on random weights in
+  Q4_K, in IQ2_XS and IQ3_XXS, and in Q8_0, 1 to 40 tokens on 1, 4 and 10 threads, is bit for bit what a call for each token
+  alone gives. The checksum over its 1,013,760 values is the same with the code before.
+- **Whatever else the machine does** (item 4's `same.py` and `busy.py` with the new build): the answer after 119,960 tokens is
+  the same alone and after another request, a window's two tokens together or in halves, with the copies ahead and without,
+  wherever the engine guesses; and 1,940 tokens are the same, with their probabilities, on a quiet machine and beside 20 busy
+  threads. Both models.
+- **The quality gate:** Qwen4 passes 21 of 22 (all but `summary_moe`) and Qwen3.6 UD-Q4_K_M 21 of 22 (all but `tool_loop`), as
+  before, and all 132 answers are the earlier builds' word for word.

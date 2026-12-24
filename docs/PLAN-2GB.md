@@ -310,7 +310,10 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
    positions, which were in RAM for want of room, are on the card, the older ones are copied ahead of the layer that reads
    them, and the attention's last step is 2.8 times faster. With 119,960 tokens in the context Qwen4 decodes at 19.5 tok/s
    instead of 15.0 and Qwen3.6 at 10.0 instead of 7.2; Qwen4 also reads a chat's next turn 1.5–2.1 times faster.
-12. **A1, A3, D2 and E2.**
+12. **The same speed in every run without the draft.** Done on 24 December (`docs/BENCH-2GB.md`, Appendix Y): each task of the
+    CPU's experts works on its own copy of a token's input row. Some processes had decoded up to 12% slower from start to end;
+    every answer is the same, bit for bit.
+13. **A1, A3, D2 and E2.**
 
 ### The agentic tests
 

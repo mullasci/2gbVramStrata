@@ -37,6 +37,9 @@ constexpr int kRowsStep = 4;   // a gate and up task's rows are a multiple of th
 constexpr int kRowsPerDownTask = 16;
 constexpr int kMaxDownRows = 256;
 constexpr int kRowsOnCaller = 4;   // up to this many rows' activations are quantized by the caller's thread
+// A gate and up task copies the activation rows it reads when the call has no more tokens than this: a decode step's, a token and its
+// guesses.  A prompt batch's rows would not stay in a core's own cache either way, so a copy of them could only cost.
+constexpr int kOwnRows = 4;
 // An idle thread's spin before it sleeps, by the clock: STRATA_SPIN_US microseconds, 1,000 by default.  A count of
 // pause instructions is no time: PAUSE takes about 140 cycles on Skylake and later and about 10 on Broadwell, where
 // the 20,000 that were "about a millisecond" lasted about 80 us on a Xeon E5-2640 v4.  That is less than the card's
@@ -828,6 +831,25 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             // is decoded once for all of them.  Each product is the bits of its own.
             if (!handled_batched) {
                 const RunMats& rm = matsp[u];
+                // A task reads its uses' activation rows again with every weight row, up to 256 times.  All the threads read them
+                // from one copy, whose lines, in some processes and there from the first token to the last, kept leaving the cores'
+                // caches while the weights streamed through them: Qwen4 without its draft spent 24 to 28 ms a token here in
+                // place of 16 (docs/BENCH-2GB.md, Appendix Y).  A copy of the task's own stays (kOwnRows).
+                static thread_local std::vector<Chunk32> own;
+                const size_t uses = (size_t) (i1 - i0), acts_bytes = uses * a_bytes, own_bytes = acts_bytes + (own_act ? uses * au_bytes : 0);
+                const uint8_t *acts = nullptr, *acts_u = nullptr;   // the copies, a use after the other; null: read the shared rows
+                if (rows <= kOwnRows) {
+                    constexpr size_t kMargin = 4;   // 128 bytes at either end: no other thread writes to a line of these
+                    own.resize(own_bytes / 32 + 1 + 2 * kMargin);
+                    uint8_t* to = own[kMargin].b;
+                    acts = to;
+                    acts_u = own_act ? to + acts_bytes : to;
+                    for (size_t k = 0; k < uses; ++k) {
+                        const size_t row = (size_t) experts[byp[(size_t) i0 + k]].row;
+                        std::memcpy(to + k * a_bytes, actp + row * a_bytes, a_bytes);
+                        if (own_act) std::memcpy(to + acts_bytes + k * au_bytes, actup + row * au_bytes, au_bytes);
+                    }
+                }
                 for (int r = r0; r < r1;) {
                     const int nr = r + 4 <= r1 ? 4 : 1;
                     const uint8_t* gate = rm.gate + (size_t) r * rm.gu_row;
@@ -837,8 +859,9 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                         float gs[4][kUses], us[4][kUses];
                         const void *as[kUses], *aus[kUses];
                         for (int k = 0; k < m; ++k) {
-                            as[k] = actp + (size_t) experts[byp[i + k]].row * a_bytes;
-                            aus[k] = actup + (size_t) experts[byp[i + k]].row * au_step;
+                            const size_t row = acts ? (size_t) (i - i0 + k) : (size_t) experts[byp[i + k]].row;
+                            as[k] = (acts ? acts : actp) + row * a_bytes;
+                            aus[k] = (acts ? acts_u : actup) + row * au_step;
                         }
                         products(*rm.tg, n_embd, nr, m, gs, gate, rm.gu_row, as);
                         products(*rm.tu, n_embd, nr, m, us, up, rm.u_row, aus);

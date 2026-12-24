@@ -21,6 +21,10 @@ if(STRATA_BUILD_TESTS)
   add_test(NAME fourgbvram_head_ring_test COMMAND fourgbvram_head_ring_test)
   add_executable(fourgbvram_cold_feed_test src/fourgbvram/cold_feed_test.cpp)
   add_test(NAME fourgbvram_cold_feed_test COMMAND fourgbvram_cold_feed_test)
+  # the CPU experts on random weights: a token's result is the one of a call of its own, bit for bit, without a model
+  add_executable(fourgbvram_cpu_experts_test src/fourgbvram/cpu_experts_test.cpp src/fourgbvram/cpu_experts.cpp)
+  target_link_libraries(fourgbvram_cpu_experts_test PRIVATE strata_quant Threads::Threads)
+  add_test(NAME fourgbvram_cpu_experts_test COMMAND fourgbvram_cpu_experts_test)
 
 endif()
 
