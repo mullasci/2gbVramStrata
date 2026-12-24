@@ -3,7 +3,7 @@ decode rate where the line has one; the whole line goes in extra."""
 import json, os, subprocess, sys
 suite, path, model, tests = sys.argv[1], sys.argv[2], sys.argv[3], set(sys.argv[4:])
 gov = open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read().strip()
-PARTS = {"a1": ("where", "ctx"), "a3": ("turn",), "a3w": ("step",)}   # what else tells a test's lines apart
+PARTS = {"a1": ("where", "ctx"), "a3": ("turn",), "a3w": ("step",), "copy": ("file", "form", "seed")}   # what else tells a test's lines apart
 n = 0
 for line in open(path):
     d = json.loads(line)

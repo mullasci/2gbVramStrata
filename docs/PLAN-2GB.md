@@ -318,6 +318,10 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
     prompt (`warm_start`); a context of 131,072 tokens takes the same VRAM as one of 16,384; and over 16,384 tokens of code
     Qwen4 is as close to llama.cpp as on short texts, Qwen3.6 less so, mostly beside passages that come again. A1 found a fault
     of step 11's change, fixed the same day: with `--kv-resident 0` Qwen4 did not load.
+14. **The copy test.** Done on 24 December (`docs/BENCH-2GB.md`, Appendix AA): asked to write nine files again with one change,
+    seven of them very repetitive, Qwen3.6 does it exactly right after it has read them (71 of 72; Qwen4 72 of 72). In a
+    conversation of 119,000 tokens that had read them at its beginning, 26 of its 31 copies are exact and five have one wrong
+    line; Qwen4's 27 are all exact.
 
 **Open after these:**
 
@@ -330,8 +334,10 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 - **What makes Qwen3.6 a little worse in the engine than in llama.cpp with the same weights:** a perplexity 1.0% higher over
   16,384 tokens of code away from passages that come again, 3.4% with them, and nothing of it with Qwen4 (Appendix Z). A run
   with the attention caches in 16 bits (`--kv fp16`) would tell whether it is their 8.
-- **Does Qwen3.6 copy repetitive code faithfully in an answer?** In plain text it often gives the next token of a passage that
-  it has read several times almost no probability, in llama.cpp too, and Qwen4 does not (Appendix Z).
+- **Does Qwen3.6 copy worse deep in a conversation because of the engine?** At 119,000 tokens it wrote the same wrong line in
+  all four copies of a file, and Qwen4, with the same 8-bit attention caches, none (Appendix AA). llama.cpp on the same
+  conversation, or the engine with 16-bit caches, would tell; shorter conversations would show from which distance on it
+  happens.
 - **A bar of its own for Qwen4's guesses** (the standing gate, below).
 
 ### The agentic tests

@@ -42,9 +42,13 @@ mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and 
   the same likeliest token 94.7% of the time against 88.8%.
 - **The quality gate** (22 prompts, 3 attempts each): every Qwen3.6 file passes 21; the one missed, a plan of three
   tool calls, is a near-tie for UD-Q4_K_M and UD-Q2_K_XL (7 of 12 roundings pass) and a failure for UD-Q3_K_M.
-- **Qwen4 runs on the card** at 19 tok/s without its draft and 20–26 tok/s with it (M6), the draft's tokens the same as
-  without it in every run. Its tokens are llama.cpp's on p2; on p1 and p3 the two part after 5 and 14 tokens. On 16,384 tokens of plain source code both have the same likeliest token at
-97.1% of the positions, and llama.cpp with another micro-batch size at 97.4% (section 4.23).
+- **Qwen4 runs on the card** at 19 tok/s without its draft and 20–26 tok/s with it (M6), the draft's tokens the same as without
+  it in every run. Its tokens are llama.cpp's on p2; on p1 and p3 the two part after 5 and 14 tokens. On 16,384 tokens of plain
+  source code both have the same likeliest token at 97.1% of the positions, and llama.cpp with another micro-batch size at 97.4%
+  (section 4.23).
+- **Right after reading a file both models write it again with the one change asked for and no other:** Qwen3.6 UD-Q4_K_M in 71
+  of 72 copies, Qwen4 UD-IQ2_XS in all 72. With the file 85,000–93,000 tokens back in the conversation Qwen3.6 got a line wrong
+  in 5 of 31 copies, and Qwen4 in none of 27 (section 4.24).
 
 ## 3. How it was measured
 
@@ -523,13 +527,44 @@ The last four of the agentic tests ran on 24 December with section 4.21's engine
 
 - **Qwen3.6 avoids going on with what it has read several times,** in llama.cpp as in the engine. Where the last four tokens had
   come nine times or more, its perplexity is 39.42 in llama.cpp, and Qwen4's 1.91: at 25.4% of the obvious next tokens it
-  expects anything but them. Most of what the two programs differ by lies beside such places. Whether an agent's repetitive code
-  shows it was not measured.
+  expects anything but them. Most of what the two programs differ by lies beside such places. Section 4.24 asks whether an agent's repetitive code shows it.
 - **What a smaller file costs on this text:** Qwen4's UD-IQ2_XS gives the likeliest token of its UD-Q4_K_M at 91.7% of the
   positions, and predicts the text no worse (perplexity 2.540 against 2.566). With Qwen3.6 the dense weights in Q5_K, this
   card's setting for UD-Q4_K_M, raise the perplexity by 3.7% in llama.cpp and 7.2% in the engine, and UD-Q2_K_XL by 9.6%.
 
-### 4.24 What is next
+### 4.24 Does Qwen3.6 copy repetitive code faithfully?
+
+Section 4.23 found that Qwen3.6 avoids going on with a passage of plain text that it has read several times. A coding agent asks
+for just that when it has the model write a file again with one change. The copy test (24 December, [Appendix AA](#appendix-aa))
+asked for it: nine files of 24 to 144 lines, seven of them the same few lines over and over, with one place to change and the
+whole file back; greedy once, and three times sampled as the worker does. First with the file in the request, then deep in an
+agent's conversation of 119,000 tokens that had read the nine files at its beginning.
+
+| Model file | The original stands | Answers | Exact copies | Copies with a wrong line | It reads the file again first | It edits the file instead | Decode, tok/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Qwen3.6 UD-Q4_K_M, `--dense-type q5_k` | in the request | 72 | 71 | 1 | – | – | 47–52 |
+| | 85,000–93,000 tokens back | 36 | 26 | 5 | 5 | 0 | 12–13 |
+| Qwen4 UD-IQ2_XS | in the request | 72 | 72 | 0 | – | – | 25–26 |
+| | 85,000–93,000 tokens back | 36 | 27 | 0 | 8 | 1 | 20–22 |
+
+- **Right after it has read a file it does.** All 56 copies of the repetitive files are exact, and in one of the 16 others a
+  line stands five lines lower, where it does the same. Fed the right copies, Qwen3.6 gives each of their 9,192 tokens the
+  highest probability, also after passages that had come nine times or more; in section 4.23's plain text a quarter of the
+  obvious ones got under 0.1% there.
+- **Deep in a conversation two of the nine files went wrong.** 26 of its 31 copies there are exact, and five have one wrong
+  line. In four it is the same one: `'Save updates settings'` became `'Updates settings'`, in the tenth of twelve such lines.
+  Right after the file `Save` had 99.9999%, here 11%. The fifth copy also changed a second `next_ = 0;`, which looks like the
+  one it was asked to change.
+- **Qwen4 makes no such mistake:** all its 27 copies there are exact, and at both places where Qwen3.6 went wrong it is about as
+  sure of the right token as right after the file.
+- **An agent should let the model read a file again before it writes all of it,** or change it with an edit tool. Both models
+  lean that way themselves: Qwen3.6 asked for the file first in five answers and Qwen4 in eight. Qwen3.6 also made the change
+  with `edit_file` in two answers of nine when the request did not rule it out, and Qwen4 in one although it did; all three are
+  right.
+- **Whose fault it is was not measured:** llama.cpp has not read that conversation. The engine keeps its attention caches in 8
+  bits, and section 4.23 found Qwen3.6 a little worse in it than in llama.cpp; but Qwen4 has the same caches.
+
+### 4.25 What is next
 
 Every step of the plan's order of work is done ([docs/PLAN-2GB.md](PLAN-2GB.md)); what is open is listed after it.
 
@@ -685,8 +720,9 @@ register notes of [Appendix K](#appendix-k)), and, with a pointer to the archive
   F1, C2's answers ([Appendix T](#appendix-t)), the quality gates (three attempts a prompt in one run, and greedy, so
   the same answer three times but for the fault of [Appendix W](#appendix-w)), the settings tried on the way (suites
   `m2-explore`, `m3-explore`, `m4c-explore`, `tl-sweep`, `m6-opt` and `i3-var`), "before" at 63,960 and 119,960 tokens
-  in [Appendix V](#appendix-v), llama.cpp on the CPU alone ([Appendix W](#appendix-w)), the profiles, the steps and the other Qwen4 files in
-[Appendix X](#appendix-x), and D2, E2 and the runs without a ring in [Appendix Z](#appendix-z).
+  in [Appendix V](#appendix-v), llama.cpp on the CPU alone ([Appendix W](#appendix-w)), the profiles, the steps and the other Qwen4 files in [Appendix X](#appendix-x), D2, E2 and the runs without a ring in
+[Appendix Z](#appendix-z), and the greedy copies, the probabilities and the reading of the long conversation in
+[Appendix AA](#appendix-aa).
 - **One thing at a time.** The suites ran one after another from one driver script, with nothing else on the card or
   the CPU, and a warm-up run before each model's group, so the model's file is in the page cache.
 - **Peak VRAM.** The card's whole use, sampled every 50 ms with `nvidia-smi`, less its use just before the run.
@@ -751,7 +787,7 @@ setting of [Appendix L](#appendix-l).
 | `i4r/build/strata-fourgbvram` | `f721f129` | MMQ |
 | `rows/build/strata-fourgbvram` | `c7c16f9b` | MMQ |
 | `i4f/build/strata-fourgbvram` | `f721f129` with a first version of the fix of [Appendix Z](#appendix-z): never committed | MMQ |
-| `i5f/build/strata-fourgbvram` | the commit that adds [Appendix Z](#appendix-z), after `c7c16f9b` | MMQ |
+| `i5f/build/strata-fourgbvram` | `aed1ac4a` | MMQ |
 | `llama-bench`, `llref` | llama.cpp `3cf0325`, built with CUDA for `sm_61` and flash attention | — |
 
 The three builds never committed were experiments that did not stay; each appendix that uses one says what it changed,
@@ -781,6 +817,7 @@ On the ML350, under `~/2gbvram/`:
 | Decode at depth (section 4.21) | `i4/`: `sess/` (the prompts' sessions, 7 GB), `log/` (the engines' stderr), `long/` (the whole prompts' answers, stderr and log), `gate/`, `end-*` (the profiles), `benches.txt`, and the logs of `i4a.sh` to `i4d.sh`; `i4r/gate/` (Qwen4's gate) |
 | The experts' input row (section 4.22) | `rows/`: `rows.txt` (every check and run, a line each), `gate/`; `i4w/` (the night's search: `copy1.txt` to `copy4.txt`, `detail.txt` and `detail2.txt`) |
 | A1, A3, D2 and E2 (section 4.23) | `i5/`: `a1.jsonl`, `a1f.jsonl`, `a3.jsonl`, `a3w.jsonl` and `d2.jsonl` (each run's line) with the servers' logs beside them, `noring.txt` and `a1f.txt`, and `e2/` (each position's distance from its reference, TSV, `tables.md` and `log.txt`) |
+| The copy test (section 4.24) | `copy/`: `copy-q36.jsonl` and `copy-q4.jsonl` (every answer, a line each), `prob/` (each token's probability in the right copy, TSV), `copy.txt` and `tables.md`; in the long conversation `deep-q36.jsonl`, `deep-q4.jsonl` and `deep-q36-first.jsonl` (the first wording), `deep/` (each greedy token's probability, and the probes), `deep.txt`, `deep.md` and `probe.txt` |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -4250,8 +4287,8 @@ The positions by how often their last four tokens had been in the text before, w
 - **Where it lets go of the text it can go anywhere,** and a small difference decides whether and where. The JSON records of
   [Appendix M](#appendix-m), repetitive as they are, look like the same thing: every file of Qwen3.6 was far from every other at
   a few positions there.
-- **This is plain text with no chat around it.** Whether Qwen3.6 also lets go of repetitive code in an answer, say when it
-  writes a file again with one line changed, was not measured.
+- **This is plain text with no chat around it.** Asked to write a repetitive file again with one line changed, Qwen3.6 does it
+  right after it has read the file, and with a wrong line now and then 90,000 tokens later ([Appendix AA](#appendix-aa)).
 
 #### What a smaller file costs
 
@@ -4273,3 +4310,93 @@ Each run against llama.cpp with the same model's UD-Q4_K_M as the file has it.
   5.1 to 9.6). On [Appendix M](#appendix-m)'s 14,000 tokens of code and prose the engine with them was within 1%. UD-Q2_K_XL
   costs more, 9.6% (95%: 6.1 to 13.2), and is twice as far from the file as it is: UD-Q4_K_M with `--dense-type q5_k` stays the
   one to use.
+
+<a id="appendix-aa"></a>
+
+## Appendix AA. The copy test: writing a file again with one change
+
+**Builds to reproduce:** `aed1ac4a`, an MMQ build (`~/2gbvram/i5f/build`), and its server. Scripts in
+[bench/2gb/copy/](../bench/2gb/copy/): `copyall.sh` runs `copytest.py run` (the answers, through the server; suite `copy`) and
+`copyprob.sh` (the probabilities, with `fourgbvram_logits_dump` and `nextprob.cpp`; suite `copy-prob`); `copydeep.sh` runs
+`copydeep.py` (the long conversation; suites `copy-deep`, the first wording, and `copy-deep2`). 24 December 2026 (the ML350's
+clock), 16:07–20:48.
+
+### The file in the request
+
+The request names the file, gives it in a code block and asks to replace one passage, which occurs once, by another and to leave
+everything else exactly as it is. The answer is a code block, or a call of a `write_file` tool. No thinking, the card's own
+settings with the draft, a prompt of 700 to 1,600 tokens. Each file four times in each form: greedy, and with temperature 1.0,
+top-k 20 and top-p 0.95 (seeds 1 to 3). A copy is exact when every line is, but for line breaks at its end.
+
+| File | What it is | Lines | Tokens of the copy | Qwen3.6: exact, block / tool | Its least likely right token | Qwen4: exact, block / tool | Its least likely right token |
+|---|---|---:|---:|---|---:|---|---:|
+| `limits.cpp` | 22 checks of a value's range (C++) | 73 | 1,227 | 4 of 4 / 4 of 4 | 99.94% | 4 of 4 / 4 of 4 | 99.79% |
+| `products.json` | 22 records | 24 | 1,124 | 4 of 4 / 4 of 4 | 99.95% | 4 of 4 / 4 of 4 | 99.81% |
+| `test_api.py` | 18 tests (Python) | 109 | 989 | 4 of 4 / 4 of 4 | 99.56% | 4 of 4 / 4 of 4 | 99.46% |
+| `errors.h` | an enum of 23 and its texts (C++) | 56 | 607 | 4 of 4 / 4 of 4 | 99.94% | 4 of 4 / 4 of 4 | 99.62% |
+| `en.ts` | 60 translated texts (TypeScript) | 62 | 761 | 4 of 4 / 4 of 4 | 99.97% | 4 of 4 / 4 of 4 | 99.82% |
+| `compose.yaml` | 11 services | 144 | 1,277 | 4 of 4 / 4 of 4 | 99.98% | 4 of 4 / 4 of 4 | 99.78% |
+| `schema.sql` | 10 tables | 99 | 782 | 4 of 4 / 4 of 4 | 99.98% | 4 of 4 / 4 of 4 | 99.90% |
+| `head_ring.hpp` | this repository's, does not repeat | 101 | 1,467 | 3 of 4 / 4 of 4 | 90.10% | 4 of 4 / 4 of 4 | 95.82% |
+| `b1render.py` | this repository's, does not repeat | 59 | 958 | 4 of 4 / 4 of 4 | 99.52% | 4 of 4 / 4 of 4 | 98.99% |
+
+"Its least likely right token" is from the other half of the test: the right answer, as a code block, fed one token at a time
+after the same prompt, and what the model gave each token before it came (temperature 1, all tokens of the vocabulary).
+
+- **Qwen3.6's one fault:** in `head_ring.hpp` (code block, seed 2) `base_ = card - ring;` came after the five lines that follow
+  it. None of them uses `base_`, so the class works as before. The right token has 90.10% there, and sampling takes another one
+  now and then: worked out from the probabilities, 83% of the sampled copies of this file are exact, and all of the repetitive
+  ones'.
+- **Qwen4 has no fault.** Its answers through the tool begin with a sentence now and then, and one wrote the whole file as a
+  code block first and then through the tool, both times right.
+- **Repetition does not lower the probabilities.** After four tokens that had come nine times or more, in the prompt or in the
+  copy up to there, Qwen3.6 gives each of the 3,914 right tokens over 99.5%. In [Appendix Z](#appendix-z)'s plain text a quarter
+  of the obvious ones got under 0.1% there.
+- **Copies are fast,** 47–52 tok/s with Qwen3.6 and 25–26 with Qwen4: 98.3% and 98.6% of the draft's guesses are right.
+
+### Deep in a conversation
+
+A coding agent's conversation: a system prompt of 24,325 tokens (this repository's documents) and five tools, the nine files
+read with `read_file`, 21 more reads of about 4,000 tokens each from the engine's and the server's sources, and then the
+request: one of the nine again with its one change, through `write_file`. The engine reads the conversation once, in 1,429 s
+with Qwen3.6 and 1,390 s with Qwen4, and saves its state (`SAVE`, 1,552 and 1,872 MiB); each answer goes on from there
+(`RESTORE`). The prompts are the server's own rendering of the conversation, the answers the engine's.
+
+| File | Tokens back, Qwen3.6 | Qwen3.6: greedy / seeds 1 / 2 / 3 | A sampled copy is exact | Qwen4: greedy / seeds 1 / 2 / 3 | A sampled copy is exact |
+|---|---:|---|---:|---|---:|
+| `limits.cpp` | 93,308 | exact / exact / exact / exact | 100% | exact / exact / reads it again / exact | 100% |
+| `products.json` | 92,122 | exact / exact / exact / exact | 100% | exact / exact / edit / exact | 100% |
+| `test_api.py` | 91,087 | exact / exact / reads it again / exact | 100% | exact / exact / reads it again / exact | 100% |
+| `errors.h` | 90,441 | exact / exact / exact / exact | 100% | exact / exact / reads it again / exact | 100% |
+| `en.ts` | 89,644 | **1 line wrong** / **1 line wrong** / **1 line wrong** / **1 line wrong** | 11% | exact / exact / reads it again / exact | 100% |
+| `compose.yaml` | 88,332 | exact / exact / reads it again / exact | 100% | exact / exact / reads it again / exact | 100% |
+| `schema.sql` | 87,496 | exact / exact / reads it again / exact | 100% | exact / exact / reads it again / exact | 100% |
+| `head_ring.hpp` | 86,015 | exact / exact / reads it again / **1 line wrong** | 52% | exact / exact / reads it again / exact | 100% |
+| `b1render.py` | 85,006 | exact / exact / reads it again / exact | 100% | exact / exact / reads it again / exact | 100% |
+
+"A sampled copy is exact" is worked out from the probabilities of the greedy copy's tokens, as in the first part, and for
+`en.ts` from the right word's (`copydeep.py probe`). It says more than the seeds do, as a seed draws the same random numbers for
+every file. How many line breaks follow a file's last line is not counted.
+
+- **`en.ts`, all four copies:** line 49 is `'settings.updates.save': 'Updates settings'`, not `'Save updates settings'`. The
+  file has five lines for each of twelve parts of a program's settings, and "updates" is the tenth; in the eleven others `Save`
+  has 99.1% or more. Here it has 11.0% and `Updates` 86.5%, and given `Save` the rest of the copy is right. Qwen4 gives `Save`
+  99.98% here.
+- **`head_ring.hpp`, seed 3:** the request changes `next_ = 0;` to `next_ = 1;` in one function, and the copy does it in a
+  second one too. `0` and `1` are about even there, 53 and 47%; right after the file `0` had 92.6%. Qwen4 gives it 96% in both
+  places, the least of all its copies' tokens.
+- **After four tokens that had come nine times or more** Qwen3.6 gives each of the 4,014 right tokens 97.8% or more here too,
+  and Qwen4 each of 4,069 99.3%. Neither mistake stands at such a place: the four tokens before `Save` hold the word "updates".
+- **Both models often want the file again first.** Qwen3.6 asked for it in five answers and Qwen4 in eight, all with seed 2, and
+  Qwen4's ninth answer with that seed made the change with `edit_file`, right. From the first tokens' probabilities, over the
+  nine files, Qwen3.6 calls something other than `write_file` in 15% of the sampled answers and Qwen4 in 34%. In an agent's
+  conversation the file would then stand right before the copy, as in the first part.
+- **The first wording** asked for the whole file through `write_file` and no more. Qwen3.6 then made the change with `edit_file`
+  in two of its first nine answers, both right, which copies nothing. The wording of the table adds "not only the change with
+  edit_file: I want to see all of it".
+- **The path:** `head_ring.hpp` names itself `src/fourgbvram/head_ring.hpp` in its first line, and Qwen3.6 wrote its three
+  copies there, though it had read the file as `head_ring.hpp`. Qwen4 wrote to the path it had read. The test judges the text
+  alone.
+- **Decode was at 12–13 tok/s with Qwen3.6 and 20–22 with Qwen4** at this depth, with 98% of the draft's guesses right.
+- **What it does not say:** from which distance on Qwen3.6 makes such mistakes, and whether llama.cpp, whose attention caches
+  hold 16 bits a value, would make them too.
