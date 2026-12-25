@@ -46,11 +46,11 @@ mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and 
   it in every run. Its tokens are llama.cpp's on p2; on p1 and p3 the two part after 5 and 14 tokens. On 16,384 tokens of plain
   source code both have the same likeliest token at 97.1% of the positions, and llama.cpp with another micro-batch size at 97.4%
   (section 4.23).
-- **Right after reading a file both models write it again with the one change asked for and no other:** Qwen3.6 UD-Q4_K_M in 71
-  of 72 copies, Qwen4 UD-IQ2_XS in all 72. **In a long conversation Qwen3.6 gets a line wrong now and then,** also when it has
-  read the file only a few thousand tokens earlier. At 119,000 tokens one of nine greedy copies had a wrong line in each of
-  three readings, with attention caches of 8 and of 16 bits a value; all 27 of Qwen4's copies there are exact (sections 4.24 and
-  4.25).
+- **In a short chat both models write a file again with the one change asked for and no other:** Qwen3.6 UD-Q4_K_M in 71 of 72
+  copies, Qwen4 UD-IQ2_XS in all 72. **In a long conversation Qwen3.6 gets a line wrong now and then,** even right after it has
+  read the file again: at 119,000 tokens 4 of its 31 greedy copies have a wrong line, and none of Qwen4's 27. It is not the
+  engine's fault: llama.cpp, which read the first 51,000 tokens, has the same doubts in the same places. All seven changes that
+  the two models made there with an edit tool instead are right (sections 4.24 and 4.25).
 
 ## 3. How it was measured
 
@@ -562,24 +562,25 @@ agent's conversation of 119,000 tokens that had read the nine files at its begin
   sure of the right token as right after the file.
 - **Both models often ask for the file again first:** Qwen3.6 in five of the 36 answers and Qwen4 in eight. Qwen3.6 also made
   the change with `edit_file` in two answers of nine when the request did not rule it out, and Qwen4 in one although it did; all
-  three are right. An edit tool copies only the lines around the change. Whether a copy goes better once the file has been read
-  again was not measured in a long conversation: the exact copies right after the file come from prompts of 700 to 1,600 tokens.
+  three are right. An edit tool copies only the lines around the change. Reading the file again first does not make the copy
+  safe (section 4.25).
 
-### 4.25 The same conversation shorter, read again, and with attention caches in 16 bits
+### 4.25 Qwen3.6's wrong lines in a long conversation are not the engine's fault
 
-Section 4.24 left three questions: from which distance on Qwen3.6 makes such mistakes, how much one reading of the conversation
-says, and whether the engine's 8-bit attention caches are to blame. On 25 December the engine gave six more readings of it with
-Qwen3.6, with the caches in 8 and in 16 bits a value, with more and fewer of their positions on the card, in one go and in
-steps, and one more with Qwen4 ([Appendix AB](#appendix-ab)). For the four files that Qwen3.6 had been least sure of, the
-probabilities of the right copy's tokens say how often a copy is exact when it is sampled as the worker does:
+Section 4.24 left four questions: from which distance on Qwen3.6 makes such mistakes, how much one reading of the conversation
+says, whether the engine or its 8-bit attention caches are to blame, and whether it helps to read the file again. On 25 December
+the engine read the conversation six more times with Qwen3.6, with the caches in 8 and in 16 bits a value, with more and fewer
+of their positions on the card, in one go and in steps, and twice more with Qwen4; llama.cpp read its first 50,664 tokens with
+the same weights ([Appendix AB](#appendix-ab)). For the four files that Qwen3.6 had been least sure of, the probabilities of the
+right copy's tokens say how often a copy is exact when it is sampled as the worker does:
 
-| The original stands | Of a conversation of | 8 bits, 2,048 positions on the card | 8 bits, 4,096 | 8 bits, none | 16 bits, 2,048 | Mean |
-|---|---:|---:|---:|---:|---:|---:|
-| 1,123–6,195 tokens back | 34,481 tokens | 82% | 79% | 95% | 76% | 83% |
-| 5,180–10,252 tokens back | 38,538 tokens | 79% | 78% | 83% | 83% | 81% |
-| 9,225–14,297 tokens back | 42,583 tokens | 79% | 94% | 96% | 87% | 89% |
-| 17,290–22,362 tokens back | 50,664 tokens | 89% | 89% | 96% | 83% | 89% |
-| 86,015–91,087 tokens back | 119,389 tokens | 80% | 66% | – | 87% | 77% |
+| The original stands | Of a conversation of | 8 bits, 2,048 positions on the card | 8 bits, 4,096 | 8 bits, none | 16 bits, 2,048 | The engine's mean | llama.cpp |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1,123–6,195 tokens back | 34,481 tokens | 82% | 79% | 95% | 76% | 83% | 85% |
+| 5,180–10,252 tokens back | 38,538 tokens | 79% | 78% | 83% | 83% | 81% | 78% |
+| 9,225–14,297 tokens back | 42,583 tokens | 79% | 94% | 96% | 87% | 89% | 84% |
+| 17,290–22,362 tokens back | 50,664 tokens | 89% | 89% | 96% | 83% | 89% | 89% |
+| 86,015–91,087 tokens back | 119,389 tokens | 80% | 66% | – | 87% | 77% | – |
 
 Right after the file, in the short prompts of section 4.24, it is 96%. The first four rows of a column are one reading, the last
 row is another one but in 16 bits.
@@ -588,18 +589,31 @@ row is another one but in 16 bits.
   are exact from 1,100 to 22,000 tokens back, 77% near 90,000. It lies in a few tokens, 26 to 34 of 15,916 under 99%, where the
   text could go on another way: `'Save network settings'` beside `'Change the network settings'`, or `next_ = 0;` when the
   request makes another one `next_ = 1;`.
+- **llama.cpp has the same doubts.** 84% of the copies are exact there, against 82 to 92% in the engine's readings. All 12
+  places where it gives the right token less than 99% are in doubt in the engine too, and at two of the four lengths its greedy
+  copy of `head_ring.hpp` has the wrong line. So the wrong lines come from the model, or from its four-bit file, which both
+  read.
 - **One reading is one draw of the rounding.** Every setting rounds the sums another way, and at such a place that moved the
   right token from 11% to 99.8%. At the full length each of three readings got one greedy copy wrong, `en.ts` once and
   `head_ring.hpp` twice, and about one sampled copy in nine has a wrong line.
+- **Reading the file again first does not make the copy safe.** At 119,000 tokens the agent read each file once more right
+  before it wrote it. Both places that had been in doubt were sure then, `Save` with 99.98% instead of 11% and `0` with 99.99%
+  instead of 52%. But one of the five files it wrote has a wrong line where it had been sure before: `'The display settings were
+  saved'` became `'The settings were saved'`.
+- **An edit tool looks like the safer way.** In the other four of these nine answers Qwen3.6 changed the file with `edit_file`,
+  although the request asks for the whole file. All four are right, as are the three of section 4.24. Seven are few, but the
+  tool copies only the lines around the change, which leaves few places to go wrong. It is faster too: 58 to 146 tokens written
+  in 5 to 13 s, against 640 to 1,501 in 53 to 122 s for a whole file.
 - **Attention caches in 16 bits do not help.** At the four shorter lengths 82% of the copies are exact with them, against 82, 85
   and 92% in the readings with 8, and at the full length one greedy copy of nine is wrong as well. They cost speed: at 119,000
   tokens Qwen3.6 decodes at 6.4–6.7 tok/s instead of 12–13, as their newest positions find no room on the card. `--kv q8_0`
   stays the card's setting.
-- **Qwen4's second reading gave the same bits as its first,** as its sparse attention takes the same positions wherever they
-  lie. So its 27 exact copies are one draw too. It was sure of them, though: four of the 9,147 tokens of its greedy copies have
-  less than 99%, and none less than 96%.
-- **Not measured:** whether llama.cpp has the same doubts in this conversation, and whether they go once the model has read the
-  file again.
+- **Qwen4 stays sure in another reading too.** Its second reading gave the same bits as its first, as its sparse attention takes
+  the same positions wherever they lie. Read in steps, which rounds another way, its probabilities moved by three quarters of
+  what Qwen3.6's do from reading to reading, and its nine greedy copies are exact again: four of their 9,147 tokens have less
+  than 99%, and none less than 94%. At the seven places where Qwen3.6 doubts, it gives the right token 90% or more at each of
+  eight lengths.
+- **Not measured:** llama.cpp at 119,000 tokens, and whether Qwen3.6 has these doubts without its quantization to four bits.
 
 ### 4.26 What is next
 
@@ -857,7 +871,7 @@ On the ML350, under `~/2gbvram/`:
 | The experts' input row (section 4.22) | `rows/`: `rows.txt` (every check and run, a line each), `gate/`; `i4w/` (the night's search: `copy1.txt` to `copy4.txt`, `detail.txt` and `detail2.txt`) |
 | A1, A3, D2 and E2 (section 4.23) | `i5/`: `a1.jsonl`, `a1f.jsonl`, `a3.jsonl`, `a3w.jsonl` and `d2.jsonl` (each run's line) with the servers' logs beside them, `noring.txt` and `a1f.txt`, and `e2/` (each position's distance from its reference, TSV, `tables.md` and `log.txt`) |
 | The copy test (section 4.24) | `copy/`: `copy-q36.jsonl` and `copy-q4.jsonl` (every answer, a line each), `prob/` (each token's probability in the right copy, TSV), `copy.txt` and `tables.md`; in the long conversation `deep-q36.jsonl`, `deep-q4.jsonl` and `deep-q36-first.jsonl` (the first wording), `deep/` (each greedy token's probability, and the probes), `deep.txt`, `deep.md` and `probe.txt` |
-| The other readings (section 4.25) | `copy/`: `len-*.jsonl` (seven places at each length, a line each), `whole-*.tsv` (every token of four right copies at four lengths), `deep-q36-fp16.jsonl`, `deep-q36-q8_0-once.jsonl` and `deep-q4-q8_0-once.jsonl` with their folders in `deep/` (the greedy copies at the full length), `log/len-*.err` (the engine's own lines), `len-first.txt`, `len.txt`, `whole.txt` and `whole2.txt` |
+| The other readings (section 4.25) | `copy/`: `len-*.jsonl` (seven places at each length, a line each), `whole-*.tsv` (every token of four right copies at four lengths), `deep-q36-fp16.jsonl`, `deep-q36-q8_0-once.jsonl`, `deep-q4-q8_0-once.jsonl` and `deep-q4-q8_0.jsonl` with their folders in `deep/` (the greedy copies at the full length), `deep-q36-again.jsonl` and `deep/q36-again/` (after a second read of the file), `ll-q5k.tsv`, `ll-q5k.err` and `ll.md` (llama.cpp), `log/len-*.err` (the engine's own lines), `len-first.txt`, `len.txt`, `whole.txt`, `whole2.txt` and `three.txt` |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -4433,7 +4447,7 @@ every file. How many line breaks follow a file's last line is not counted.
 - **Both models often want the file again first.** Qwen3.6 asked for it in five answers and Qwen4 in eight, all with seed 2, and
   Qwen4's ninth answer with that seed made the change with `edit_file`, right. From the first tokens' probabilities, over the
   nine files, Qwen3.6 calls something other than `write_file` in 15% of the sampled answers and Qwen4 in 34%. In an agent's
-  conversation the file would then stand right before the copy. How well the copy goes there was not measured.
+  conversation the file then stands right before the copy, which does not make it safe ([Appendix AB](#appendix-ab)).
 - **The first wording** asked for the whole file through `write_file` and no more. Qwen3.6 then made the change with `edit_file`
   in two of its first nine answers, both right, which copies nothing. The wording of the table adds "not only the change with
   edit_file: I want to see all of it".
@@ -4441,17 +4455,19 @@ every file. How many line breaks follow a file's last line is not counted.
   copies there, though it had read the file as `head_ring.hpp`. Qwen4 wrote to the path it had read. The test judges the text
   alone.
 - **Decode was at 12–13 tok/s with Qwen3.6 and 20–22 with Qwen4** at this depth, with 98% of the draft's guesses right.
-- **From which distance on Qwen3.6 makes such mistakes,** and what another reading of the conversation or attention caches in 16
-  bits change, is in [Appendix AB](#appendix-ab).
+- **From which distance on Qwen3.6 makes such mistakes,** what another reading of the conversation, attention caches in 16 bits
+  or a second read of the file change, and how llama.cpp does, is in [Appendix AB](#appendix-ab).
 
 <a id="appendix-ab"></a>
 
-## Appendix AB. The copy test's conversation shorter, read again, and with attention caches in 16 bits
+## Appendix AB. The copy test at other lengths, in other readings, in llama.cpp, and after a second read of the file
 
-**Builds to reproduce:** `aed1ac4a`, as in [Appendix AA](#appendix-aa) (`~/2gbvram/i5f/build`). Scripts in
-[bench/2gb/copy/](../bench/2gb/copy/): `copylen.sh` runs `copylen.py` on `copydeep.py`'s conversation (its parts `steps`,
-`whole`, `once`, `rings` and `q4`; suite `copy-len`) and needs `copydeep.sh`'s answers. 25 December 2026 (the ML350's clock),
-00:08–05:59. Each reading once.
+**Builds to reproduce:** `aed1ac4a`, as in [Appendix AA](#appendix-aa) (`~/2gbvram/i5f/build`), and llama.cpp 3cf0325
+(`~/2gbvram/llama.cpp/build-sm61`), here on the CPU alone. Scripts in [bench/2gb/copy/](../bench/2gb/copy/): `copylen.sh` runs
+`copylen.py` on `copydeep.py`'s conversation (its parts `steps`, `whole`, `once`, `rings`, `q4` and `q4steps`; suites `copy-len`
+and `copy-whole`) and `copydeep.py --again` (its part `again`; suite `copy-again`); `lllen.sh` asks llama.cpp the same with
+`llprobe.cpp` (suite `copy-whole`). Both need `copydeep.sh`'s answers. 25 December 2026 (the ML350's clock), 00:08–05:59 and
+07:13–09:26. Each reading once.
 
 ### The readings
 
@@ -4468,7 +4484,10 @@ format, and how many of their newest positions are on the card (`--kv-resident`)
 | 4 | 8 bits | 2,048 | in one go | the seven places, and nine greedy copies | 1,932 |
 | 5 | 8 bits | 4,096 | in steps, to 50,664 tokens | every token of four right copies | 1,960 |
 | 6 | 8 bits | none | in steps, to 50,664 tokens | every token of four right copies | 1,900 |
+| llama.cpp | 16 bits | none | in steps, to 50,664 tokens | every token of four right copies | – |
+| 1, after a second read of the file | 8 bits | 4,096 | from reading 1's saved state | nine greedy copies | – |
 | Qwen4's second | 8 bits | 2,048 | in one go | as 4 | 1,934 |
+| Qwen4's third | 8 bits | 2,048 | in steps, as 2 | the seven places at eight lengths, and nine greedy copies at the full length | 1,936 |
 
 - **In 16 bits "on the card" is not true:** the caches take nearly twice the room, and 38 of the 44 MiB of the newest 2,048
   positions lie in RAM, where the card reads them over the bus. 4,096 positions are no better (12,000 tokens read at 140 tok/s
@@ -4478,6 +4497,9 @@ format, and how many of their newest positions are on the card (`--kv-resident`)
 - **A first run in 16 bits was stopped after 50,664 tokens,** as three of the questions there read 12,000 tokens again: the
   engine takes a checkpoint every 2,048 tokens, and those had pushed out the one where the questions begin.
   `--prompt-cache-every 0` keeps it. What that run had measured is one reading more.
+- **llama.cpp has the same weights:** the dense ones are in Q5_K, as the engine has them on this card (`i5/densefile.py`). It
+  reads 512 tokens at a time, and so the copies too, which the engine writes token by token. On the CPU it took 70 minutes, at
+  22 tok/s for the first 34,481 tokens and 13 for the last 8,081.
 
 ### Every token of four right copies
 
@@ -4487,47 +4509,50 @@ place, and it goes on. From the right tokens' probabilities comes the chance tha
 that it gets a little more than its own, so the chance is at least that. The four files are those with the least sure tokens in
 reading 1; the other five were not asked for at these lengths, and at the full length their copies are sure but for one (below).
 
-| Reads after the files | File | Tokens back | Reading 2: 8 bits, 2,048 | 5: 8 bits, 4,096 | 6: 8 bits, none | 3: 16 bits, 2,048 |
-|---:|---|---:|---:|---:|---:|---:|
-| 0 | `en.ts` | 4,752 | 79% | 42% | 100% | 43% |
-| 0 | `head_ring.hpp` | 1,123 | 89% | 93% | 87% | 79% |
-| 0 | `test_api.py` | 6,195 | 100% | 100% | 100% | 100% |
-| 0 | `schema.sql` | 2,604 | 61% | 79% | 91% | 83% |
-| 1 | `en.ts` | 8,809 | 89% | 80% | 84% | 80% |
-| 1 | `head_ring.hpp` | 5,180 | 66% | 76% | 77% | 78% |
-| 1 | `test_api.py` | 10,252 | 100% | 100% | 100% | 100% |
-| 1 | `schema.sql` | 6,661 | 59% | 56% | 70% | 75% |
-| 2 | `en.ts` | 12,854 | 60% | 92% | 100% | 100% |
-| 2 | `head_ring.hpp` | 9,225 | 65% | 84% | 83% | 47% |
-| 2 | `test_api.py` | 14,297 | 100% | 100% | 100% | 100% |
-| 2 | `schema.sql` | 10,706 | 92% | 100% | 100% | 100% |
-| 4 | `en.ts` | 20,919 | 100% | 89% | 100% | 85% |
-| 4 | `head_ring.hpp` | 17,290 | 55% | 68% | 83% | 49% |
-| 4 | `test_api.py` | 22,362 | 100% | 100% | 100% | 100% |
-| 4 | `schema.sql` | 18,771 | 100% | 100% | 100% | 100% |
-| | **Mean** | | **82%** | **85%** | **92%** | **82%** |
+| Reads after the files | File | Tokens back | Reading 2: 8 bits, 2,048 | 5: 8 bits, 4,096 | 6: 8 bits, none | 3: 16 bits, 2,048 | llama.cpp, 16 bits |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 0 | `en.ts` | 4,752 | 79% | 42% | 100% | 43% | 62% |
+| 0 | `head_ring.hpp` | 1,123 | 89% | 93% | 87% | 79% | 86% |
+| 0 | `test_api.py` | 6,195 | 100% | 100% | 100% | 100% | 100% |
+| 0 | `schema.sql` | 2,604 | 61% | 79% | 91% | 83% | 92% |
+| 1 | `en.ts` | 8,809 | 89% | 80% | 84% | 80% | 92% |
+| 1 | `head_ring.hpp` | 5,180 | 66% | 76% | 77% | 78% | 44% |
+| 1 | `test_api.py` | 10,252 | 100% | 100% | 100% | 100% | 100% |
+| 1 | `schema.sql` | 6,661 | 59% | 56% | 70% | 75% | 75% |
+| 2 | `en.ts` | 12,854 | 60% | 92% | 100% | 100% | 90% |
+| 2 | `head_ring.hpp` | 9,225 | 65% | 84% | 83% | 47% | 45% |
+| 2 | `test_api.py` | 14,297 | 100% | 100% | 100% | 100% | 100% |
+| 2 | `schema.sql` | 10,706 | 92% | 100% | 100% | 100% | 100% |
+| 4 | `en.ts` | 20,919 | 100% | 89% | 100% | 85% | 93% |
+| 4 | `head_ring.hpp` | 17,290 | 55% | 68% | 83% | 49% | 64% |
+| 4 | `test_api.py` | 22,362 | 100% | 100% | 100% | 100% | 100% |
+| 4 | `schema.sql` | 18,771 | 100% | 100% | 100% | 100% | 100% |
+| | **Mean** | | **82%** | **85%** | **92%** | **82%** | **84%** |
 
 - **The greedy copies are all right in readings 2, 5 and 6.** In reading 3, 16 bits, `head_ring.hpp` is wrong at 42,583 and at
-  50,664 tokens: `0` has 47 and 49%.
+  50,664 tokens: `0` has 47 and 49%. In llama.cpp it is wrong at 38,538 and at 42,583, where `0` has 44 and 45%.
 - **Few tokens are in doubt:** of the 15,916 of the four files at the four lengths, 26, 32, 27 and 34 have less than 99%
-  (readings 2, 5, 6 and 3).
+  (readings 2, 5, 6 and 3), and 24 in llama.cpp.
+- **llama.cpp's doubts are the engine's.** Its 24 tokens stand at 12 places of the files, and each of these has less than 99% in
+  a reading of the engine's too, for 21 of the 24 at the same length. Of the doubtful tokens of one of the engine's readings, 85
+  to 93% are so in another of the four at the same length.
 
 Every place where the right token had less than 95% once, after 0 / 1 / 2 / 4 reads, in % (⏎ is a line break):
 
-| File | After | The right token | Reading 2 | 5 | 6 | 3 (16 bits) |
-|---|---|---|---|---|---|---|
-| `en.ts` | `'settings.network.save': '` | `Save` | 84 / 96 / 60 / 100 | 93 / 100 / 97 / 100 | 100 / 99 / 100 / 100 | 55 / 87 / 99 / 100 |
-| `en.ts` | `'settings.display.saved': 'The` | `display` | 100 / 100 / 100 / 97 | 100 / 100 / 100 / 94 | 99 / 100 / 100 / 98 | 98 / 99 / 99 / 85 |
-| `en.ts` | `'settings.sound.reset': '` | `Reset` | 98 / 99 / 99 / 100 | 87 / 99 / 100 / 100 | 99 / 100 / 100 / 100 | 82 / 100 / 100 / 100 |
-| `en.ts` | `'settings` | `.keyboard` | 94 / 89 / 99 / 99 | 100 / 95 / 100 / 100 | 99 / 84 / 99 / 100 | 99 / 92 / 98 / 98 |
-| `en.ts` | `'settings.keyboard.saved': 'The` | `keyboard` | 96 / 100 / 100 / 100 | 90 / 100 / 92 / 99 | 98 / 100 / 99 / 99 | 95 / 100 / 97 / 99 |
-| `en.ts` | `'settings.about.save': '` | `Save` | 100 / 100 / 100 / 100 | 57 / 80 / 96 / 95 | 99 / 100 / 100 / 100 | 97 / 97 / 99 / 100 |
-| `head_ring.hpp` | `// With --head-rows the card` | `holds` | 99 / 100 / 99 / 99 | 99 / 100 / 99 / 99 | 94 / 100 / 97 / 98 | 93 / 100 / 100 / 99 |
-| `head_ring.hpp` | `(int32_t) s; ⏎         next_ =` | `0` | 89 / 66 / 68 / 58 | 93 / 76 / 84 / 73 | 93 / 77 / 83 / 83 | 85 / 78 / 47 / 49 |
-| `head_ring.hpp` | `int base_ = 0, next_ =` | `0` | 100 / 100 / 99 / 94 | 100 / 99 / 97 / 93 | 100 / 100 / 100 / 99 | 100 / 100 / 98 / 95 |
-| `head_ring.hpp` | `> token_, row_;   // the card's rows' tokens,` | `and` | 100 / 100 / 94 / 100 | 100 / 100 / 100 / 100 | 100 / 100 / 100 / 100 | 100 / 99 / 99 / 100 |
-| `schema.sql` | `number TEXT NOT NULL, ⏎` | `reason` | 96 / 69 / 92 / 97 | 97 / 85 / 98 / 98 | 98 / 89 / 98 / 99 | 97 / 84 / 98 / 99 |
-| `schema.sql` | `reason TEXT` | `,` | 61 / 86 / 99 / 95 | 79 / 66 / 99 / 97 | 91 / 79 / 100 / 97 | 83 / 90 / 99 / 98 |
+| File | After | The right token | Reading 2 | 5 | 6 | 3 (16 bits) | llama.cpp |
+|---|---|---|---|---|---|---|---|
+| `en.ts` | `'settings.network.save': '` | `Save` | 84 / 96 / 60 / 100 | 93 / 100 / 97 / 100 | 100 / 99 / 100 / 100 | 55 / 87 / 99 / 100 | 62 / 95 / 100 / 93 |
+| `en.ts` | `'settings.display.saved': 'The` | `display` | 100 / 100 / 100 / 97 | 100 / 100 / 100 / 94 | 99 / 100 / 100 / 98 | 98 / 99 / 99 / 85 | 100 / 100 / 100 / 98 |
+| `en.ts` | `'settings.sound.reset': '` | `Reset` | 98 / 99 / 99 / 100 | 87 / 99 / 100 / 100 | 99 / 100 / 100 / 100 | 82 / 100 / 100 / 100 | 99 / 92 / 90 / 100 |
+| `en.ts` | `'settings` | `.keyboard` | 94 / 89 / 99 / 99 | 100 / 95 / 100 / 100 | 99 / 84 / 99 / 100 | 99 / 92 / 98 / 98 | 100 / 100 / 100 / 100 |
+| `en.ts` | `'settings.keyboard.saved': 'The` | `keyboard` | 96 / 100 / 100 / 100 | 90 / 100 / 92 / 99 | 98 / 100 / 99 / 99 | 95 / 100 / 97 / 99 | 99 / 99 / 97 / 99 |
+| `en.ts` | `'settings.about.save': '` | `Save` | 100 / 100 / 100 / 100 | 57 / 80 / 96 / 95 | 99 / 100 / 100 / 100 | 97 / 97 / 99 / 100 | 100 / 100 / 100 / 100 |
+| `head_ring.hpp` | `// With --head-rows the card` | `holds` | 99 / 100 / 99 / 99 | 99 / 100 / 99 / 99 | 94 / 100 / 97 / 98 | 93 / 100 / 100 / 99 | 99 / 100 / 99 / 100 |
+| `head_ring.hpp` | `(int32_t) s; ⏎         next_ =` | `0` | 89 / 66 / 68 / 58 | 93 / 76 / 84 / 73 | 93 / 77 / 83 / 83 | 85 / 78 / 47 / 49 | 86 / 44 / 45 / 64 |
+| `head_ring.hpp` | `int base_ = 0, next_ =` | `0` | 100 / 100 / 99 / 94 | 100 / 99 / 97 / 93 | 100 / 100 / 100 / 99 | 100 / 100 / 98 / 95 | 100 / 99 / 98 / 99 |
+| `head_ring.hpp` | `> token_, row_;   // the card's rows' tokens,` | `and` | 100 / 100 / 94 / 100 | 100 / 100 / 100 / 100 | 100 / 100 / 100 / 100 | 100 / 99 / 99 / 100 | 100 / 100 / 99 / 100 |
+| `schema.sql` | `number TEXT NOT NULL, ⏎` | `reason` | 96 / 69 / 92 / 97 | 97 / 85 / 98 / 98 | 98 / 89 / 98 / 99 | 97 / 84 / 98 / 99 | 99 / 93 / 98 / 99 |
+| `schema.sql` | `reason TEXT` | `,` | 61 / 86 / 99 / 95 | 79 / 66 / 99 / 97 | 91 / 79 / 100 / 97 | 83 / 90 / 99 / 98 | 92 / 81 / 98 / 97 |
 
 - **They are places where the text could go on another way.** Each text of `en.ts` has a sister line that says nearly the same
   (`Change the network settings`, `Save network settings`), in `schema.sql` the line after `number` is another one in two other
@@ -4554,35 +4579,79 @@ The seven places are where Qwen3.6's copies had been least sure at the full leng
 - **Between 5,000 and 60,000 tokens the distance makes no clear difference.** `0` goes up and down between 34 and 96%, in both
   formats. At the full length it is at its lowest in reading 2, 19%, and in reading 4 it has 53%.
 - **At the other five places** the right token stays between 83 and 100% everywhere.
+- **Qwen4 at the same places and lengths,** in its third reading: `0` in `head_ring.hpp` has 90 to 98%, up and down, ` reason`
+  in `schema.sql` 97 to 99.7%, and each of the other five places 99.8% or more.
 
 ### The full length
 
 | Reading | Greedy copies exact | The wrong one | `Save` in `en.ts`: as it writes / read as a prompt | `0` in `head_ring.hpp`: as it writes / read as a prompt | A sampled copy is exact, mean of the files |
 |---|---|---|---|---|---:|
 | 1: 8 bits, 4,096 positions | 8 of 9 | `en.ts` | 11% / 11% | 52% / 53% | 85% |
+| 1, after a second read of the file | 4 of 5; it edits the other four | `en.ts`, another line | 99.98% / – | 99.99% / – | 86% of five |
 | 4: 8 bits, 2,048 | 7 of 8; it asks to read `compose.yaml` again | `head_ring.hpp` | 84% / 99.8% | 33% / 53% | 86% |
 | 3: 16 bits | 8 of 9 | `head_ring.hpp` | 99% / 69% | 47% / 38% | 94% |
 | 2: 8 bits, 2,048, in steps | not asked for | | – / 99.1% | – / 19% | – |
-| Qwen4, both readings | 9 of 9 | – | 99.98% / 99.99% | 96% / 97% | 100% |
+| Qwen4, readings 1 and 2 | 9 of 9 | – | 99.98% / 99.99% | 96% / 97% | 100% |
+| Qwen4, reading 3, in steps | 9 of 9 | – | 99.99% / 99.99% | 95% / 95% | 99% |
 
 - **Another file went wrong than the day before.** `en.ts`, wrong in all four copies of reading 1, is right in readings 3 and 4,
   and `head_ring.hpp` is wrong in both. In reading 4 a token of `b1render.py` has 72%, which had 99.7% or more in reading 1.
 - **The two columns of a place are from one saved state.** Writing the copy token by token and reading it as a prompt round
   differently: at the seven places at the four shorter lengths the right token's log-odds, the logarithm of p / (1 − p), differ
   by 1.3 between the two in 8 bits and by 0.9 in 16 (standard deviation), and by 1.4 between the two readings in 16 bits.
-- **Qwen4's nine copies have the same probabilities in both readings, to the last digit.** Past 2,051 positions it attends to
+- **Qwen4's nine copies have the same probabilities in readings 1 and 2, to the last digit.** Past 2,051 positions it attends to
   the 2,048 that its indexer picks, gathered the same way from the card or from RAM. Qwen3.6 attends to all of them, a piece at
   a time, and the pieces change with the positions on the card.
+- **In reading 3 they are others, and the copies the same.** Read in steps, the prompt's blocks of 128 tokens begin at other
+  places, which rounds another way. Over the 9,147 tokens the log-odds are 0.40 away from reading 1's (root mean square),
+  against 0.53 to 0.55 between Qwen3.6's readings at this length. At the five tokens with less than 99% in one of the two it is
+  0.8, against 2.2 to 2.9 at Qwen3.6's 6 to 11.
+
+### After a second read of the file
+
+From reading 1's saved state, at 119,389 tokens: the request for a file, then the agent reads that file with `read_file`, and
+the model answers. The original stands right before the answer now, and at the beginning of the conversation too. The prompts
+have 120,124 to 121,004 tokens; the answers are greedy.
+
+| File | Tokens read | The answer | The copy's least likely right token: after the second read | without it | A sampled copy is exact: after the second read | without it |
+|---|---:|---|---:|---:|---:|---:|
+| `limits.cpp` | 1,395 | exact | 99.97% | 99.98% | 100% | 100% |
+| `products.json` | 1,268 | right, with `edit_file` | – | 99.63% | – | 100% |
+| `test_api.py` | 1,127 | right, with `edit_file` | – | 98.02% | – | 100% |
+| `errors.h` | 735 | exact | 99.97% | 99.59% | 100% | 100% |
+| `en.ts` | 893 | **1 line wrong** | ≤ 31% | 11% | ≤ 31% | 11% |
+| `compose.yaml` | 1,413 | exact | 99.88% | 99.93% | 100% | 100% |
+| `schema.sql` | 906 | right, with `edit_file` | – | 98.26% | – | 100% |
+| `head_ring.hpp` | 1,615 | exact | 99.55% | 51.60% | 100% | 52% |
+| `b1render.py` | 1,096 | right, with `edit_file` | – | 99.70% | – | 100% |
+
+"Tokens read" are the request and the file; at this depth it took 14 to 32 s to read them, at 51 tok/s.
+
+- **The two places in doubt are sure now.** `Save` in the line on "updates", 11% without the second read, has 99.98%, and `0` in
+  `head_ring.hpp` 99.99% instead of 52%.
+- **Another place went wrong,** in line 31 of `en.ts`: `'settings.display.saved': 'The settings were saved'`, without "display".
+  ` settings` has 69% there; without the second read the right ` display` had 99.98%. The same word of the next part, ` sound`,
+  has 65% after that, and the rest of the copy is right.
+- **Four answers call `edit_file` instead,** though the request says "not only the change with edit_file: I want to see all of
+  it". No answer to this request had done so without the second read. Each replaces the one line of the change, and rightly, in
+  58 to 146 tokens and 5 to 13 s; the whole files took 53 to 122 s. Which tool the model calls is a matter of chance: for the
+  five files that it wrote `write_file` has 57 to 81%, and for the other four `edit_file` 54 to 81%.
+- **Of the five copies' tokens up to the wrong one, 4,935, one has less than 99%.** Still a second read does not end the doubt
+  but moves it, and a sampled copy of these files is exact in 86% of the cases at most, against 73% without the second read, in
+  one reading.
 
 ### How far the readings are apart
 
 Over the 16,468 tokens of the four answers at the four lengths, the right token's log-odds differ by 0.55 to 0.58 (root mean
 square) between any two of the readings 2, 3, 5 and 6: another number of positions on the card changes as much as the other
-format does. At the 117 tokens with less than 99% in one of them it is 1.4 to 2.0.
+format does. llama.cpp differs from each of the four by 0.61 to 0.63. At the 121 tokens with less than 99% in one of the five it
+is 1.4 to 2.0 between the engine's readings and 1.7 to 2.0 between them and llama.cpp.
 
-- **So neither the format nor the pieces in which the caches are read explain the doubt.** Reading 6, with the caches in one
-  piece, was the surest, 92% against 82 to 85%, but it is no further from the others than they are from each other. One reading
-  of each setting cannot say more, as all the answers of a reading go on from one state.
+- **So neither the format nor the pieces in which the caches are read explain the doubt, nor the engine.** llama.cpp is a little
+  further off over all the tokens, which it reads in blocks and on the CPU, but not at the doubtful ones.
+- **Reading 6,** with the caches in one piece, was the surest, 92% against 82 to 85% and llama.cpp's 84%, but it is no further
+  from the others than they are from each other. One reading of each setting cannot say more, as all the answers of a reading go
+  on from one state.
 - **[Appendix Z](#appendix-z)'s comparison with llama.cpp is one reading a side too,** so a part of its 3.4% may be the draw.
 
 ### Decode and reading speed
@@ -4597,5 +4666,6 @@ Qwen3.6, tok/s, over the right copies above and, at 119,389 tokens, the greedy o
 | 16 bits, 2,048 | 15.4 | 14.5 | 13.6 | 12.3 | 6.6 | 136.3 |
 
 - **The card's own setting is the fastest at every length,** 4 to 10% faster than half as many positions.
-- **What it does not say:** whether llama.cpp has the same doubts, how the copy goes once the file has been read again, how the
-  other five files do at the shorter lengths, and what another reading does to Qwen4.
+- **What it does not say:** whether Qwen3.6 has these doubts without its quantization to four bits, how llama.cpp does at the
+  full length, how the other five files do at the shorter lengths, and how often a copy is wrong after a second read, which was
+  tried from one state.

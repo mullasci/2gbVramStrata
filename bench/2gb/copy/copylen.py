@@ -10,8 +10,8 @@ already written up to a place where Qwen3.6's copies at the full length were the
         --name: the same with other ENGINE-ARGS, or read in other steps, goes into files of its own, MODEL-KV-N.
   copylen.py plan MODEL FILE [--after 0,1,2,4] [--files en.ts,head_ring.hpp,test_api.py,schema.sql]
         the same for llama.cpp: the conversation and, at each length, the questions with the whole right answers, for llprobe.cpp
-  copylen.py take MODEL OUT.tsv NAME                        what llprobe's output, or --whole's, says of the whole answers, a row a length and file; the places
-                                                            of llprobe's into len-MODEL-NAME.jsonl, for the table
+  copylen.py take MODEL OUT.tsv NAME [--record]              what llprobe's output, or --whole's, says of the whole answers, a row a length and file; the places
+                                                            of llprobe's into len-MODEL-NAME.jsonl, for the table; --record: the rows into bench.db too (suite copy-whole)
   copylen.py table MODEL-KV ...                             the right token's probability, a row a length and place
 """
 import argparse, json, math, os, re, subprocess, sys, time
@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import copydeep as D
 
+NAME = {"q36": "Qwen3.6-35B-A3B-UD-Q4_K_M", "q4": "Qwen4-35B-A3B-UD-IQ2_XS"}
 READS = 21   # of 4,000 tokens, after the nine files: 120,000 tokens in all
 PLACES = {   # file -> (a name, what stands right before the token asked for)
     "en.ts": [("title", r"'settings\.updates\.title': 'Updates',\n  '$"), ("Save", r"'settings\.updates\.save': '$"), ("Save, backup", r"'settings\.backup\.save': '$")],
@@ -84,17 +85,22 @@ def whole(e, prompt: list[int], right: list[int], turn: int):
             if t != right[done - 1]: break
 
 
-def take(model: str, tsv: str, name: str):
+def take(model: str, tsv: str, name: str, record: bool):
     c = D.Chat(D.TOK[model], 120000); R = {}; after = list(range(READS + 1)); answers, at, prompts, turns = lengths(c, model, after)
     for l in open(tsv):
         turn, n, i, right, p, best, p_best = l.split(); R.setdefault((int(turn), n), []).append((int(i), int(right), float(p), int(best), float(p_best)))
-    out = open(f"{D.H}/len-{model}-{name}.jsonl", "w", encoding="utf-8") if not tsv.endswith(f"whole-{model}-{name}.tsv") else None; print("| Reads | File | Tokens back | Right tokens | Under 99% | Not the likeliest | The least likely one | A copy sampled as the worker does is exact, at least |\n|---:|---|---:|---:|---:|---:|---:|---:|")
+    ours = tsv.endswith(f"whole-{model}-{name}.tsv")   # the engine's, whose places are in its own lines already
+    out = None if ours else open(f"{D.H}/len-{model}-{name}.jsonl", "w", encoding="utf-8"); print("| Reads | File | Tokens back | Right tokens | Under 99% | Not the likeliest | The least likely one | A copy sampled as the worker does is exact, at least |\n|---:|---|---:|---:|---:|---:|---:|---:|")
     for (turn, n), v in R.items():
         k = max(k for k in after if turns[k] <= turn); ids = prompts[k][n]; _, text, old, new = c.files[n]; part, _ = D.copied(c.tok, text.replace(old, new), answers[n])
         assert [x[1] for x in v] == answers[n], (turn, n)
-        mine = [x for x in v if x[0] in part]; low = min(mine, key=lambda x: x[2])
-        print(f"| {k} | {n} | {len(ids) - c.end[n]:,} | {len(mine):,} | {sum(x[2] < .99 for x in mine)} | {sum(x[1] != x[3] for x in mine)} | {100 * low[2]:.2f}% {c.tok.decode([low[1]])!r} | {100 * math.prod(x[2] for x in mine if x[2] < .95):.0f}% |")   # from 95% on it is all that top-p 0.95 leaves; under that a little more than its own
-        for what, i in at[n] if not tsv.endswith(f"whole-{model}-{name}.tsv") else ():   # the engine's places are in there already
+        mine = [x for x in v if x[0] in part]; low = min(mine, key=lambda x: x[2]); exact = math.prod(x[2] for x in mine if x[2] < .95)   # from 95% on it is all that top-p 0.95 leaves; under that a little more than its own
+        says = {"after": k, "file": n, "back": len(ids) - c.end[n], "right_tokens": len(mine), "under_99": sum(x[2] < .99 for x in mine), "not_likeliest": sum(x[1] != x[3] for x in mine), "least": low[2], "least_token": c.tok.decode([low[1]]), "sampled_exact": exact}
+        print(f"| {k} | {n} | {says['back']:,} | {len(mine):,} | {says['under_99']} | {says['not_likeliest']} | {100 * low[2]:.2f}% {says['least_token']!r} | {100 * exact:.0f}% |")
+        if record:
+            subprocess.run([sys.executable, f"{D.W}/bench/record.py"], check=True, text=True, input=json.dumps({"time": time.strftime("%F %T", time.localtime(os.path.getmtime(tsv))), "suite": "copy-whole", "tool": "strata-fourgbvram" if ours else "llama.cpp",
+                "test": f"{name}/{k}/{n}", "run": 1, "exit": 0, "model": NAME[model], "n_prompt": len(ids), "n_gen": len(v), "line": says}))
+        for what, i in () if ours else at[n]:
             _, right, p, best, p_best = v[i]
             out.write(json.dumps({"test": "copy-len", "model": model, "build": "llama.cpp", "kv": name, "after": k, "file": n, "place": what, "token": i, "right": c.tok.decode([right]), "p": p, "likeliest": [(c.tok.decode([best]), round(100 * p_best, 4))],
                                   "back": len(ids) - c.end[n], "prompt_tokens": len(ids)}) + "\n")
@@ -155,8 +161,8 @@ def table(labels):
 if __name__ == "__main__":
     own, engine = (sys.argv[1:], []) if "--" not in sys.argv else (sys.argv[1:sys.argv.index("--")], sys.argv[sys.argv.index("--") + 1:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("run", "plan", "take", "table")); ap.add_argument("names", nargs="+"); ap.add_argument("--after", default="0,1,2,4,7,10,14,21"); ap.add_argument("--copies", action="store_true"); ap.add_argument("--whole", action="store_true"); ap.add_argument("--name", default=""); ap.add_argument("--files", default=",".join(PLACES)); a = ap.parse_args(own); after = [int(x) for x in a.after.split(",")]
+    ap.add_argument("what", choices=("run", "plan", "take", "table")); ap.add_argument("names", nargs="+"); ap.add_argument("--after", default="0,1,2,4,7,10,14,21"); ap.add_argument("--copies", action="store_true"); ap.add_argument("--whole", action="store_true"); ap.add_argument("--record", action="store_true"); ap.add_argument("--name", default=""); ap.add_argument("--files", default=",".join(PLACES)); a = ap.parse_args(own); after = [int(x) for x in a.after.split(",")]
     if a.what == "run": run(*a.names, after, a.copies, a.files.split(",") if a.whole else [], a.name, engine)
     elif a.what == "plan": plan(*a.names, after, a.files.split(","))
-    elif a.what == "take": take(*a.names)
+    elif a.what == "take": take(*a.names, a.record)
     else: table(a.names)
