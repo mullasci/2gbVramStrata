@@ -4,12 +4,13 @@ TOKENS long, and is asked for one of the nine again with one place changed, thro
 Asked no more than that, Qwen3.6 may answer with a right call of edit_file instead, which copies nothing (suite copy-deep; FIRST=1
 asks that way): so the question rules it out.
 
-  copydeep.py run MODEL BUILD [--tokens 120000] [--files A,B] [--seeds 3]
+  copydeep.py run MODEL BUILD [--tokens 120000] [--files A,B] [--seeds 3] [--again]
         MODEL q36 or q4 (i4/sess.py's names), BUILD a folder of ~/2gbvram.  The conversation is read once and saved, with a checkpoint where the
         nine questions part; every answer goes on from there, a file a process: greedy, with each token's probability, and sampled as a
         worker samples (temperature 1.0, top-k 20, top-p 0.95, seeds 1 to 3).  Lines in ~/2gbvram/copy/deep-MODEL.jsonl, the greedy answers'
         probabilities in deep/MODEL/, rows in bench.db (suite copy-deep2).  An answer already there is not made again.  bench.lock is taken a
-        process at a time.
+        process at a time.  --again: from the same saved conversation, but the agent reads the file again after the request and then writes it: into
+        deep-MODEL-again.jsonl and deep/MODEL-again/, suite copy-again; table takes MODEL-again.
   copydeep.py probe MODEL BUILD FILE[:TOKEN]    where FILE's greedy copy leaves the right one (or at its token TOKEN): the likeliest tokens there,
         and how the copy goes on once the right one is given.  Into deep/MODEL/FILE.probe.json
   copydeep.py show MODEL [--tokens N]           the conversation's shape, without a card
@@ -37,7 +38,7 @@ def ask_again(name: str, lang: str, old: str, new: str) -> str:
 class Chat:
     """the conversation, and what each question's prompt is as token ids"""
 
-    def __init__(self, tokenizer: str, tokens: int):
+    def __init__(self, tokenizer: str, tokens: int, again: bool = False):   # again: after the request the agent reads the file again
         import agentic as A
         from serve import server as S
         from serve.frontend import anthropic_to_messages
@@ -53,15 +54,18 @@ class Chat:
         self.chat = [{"role": "user", "content": f"Read these files first, as I will ask for changes to them later: {names}. Then read the engine's and the server's sources, which the work after that is about."}]
         self.end = {}   # name -> the tokens of the conversation up to the end of its original
         for name, (_, text, _, _) in self.files.items():
-            self.read(name, text); self.end[name] = len(self.ids(self.chat))
+            self.chat += self.read(self.chat, name, text); self.end[name] = len(self.ids(self.chat))
         rng = random.Random(5)
         sources = [p for p in sorted((C.REPO / "src").rglob("*.cpp")) + sorted((C.REPO / "serve").glob("*.py")) if p.stat().st_size > 20_000]
         for _ in range((tokens - 34500) // 4050):   # the same reads for both models, whatever their templates add
             p = sources[rng.randrange(len(sources))]; lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
             first = rng.randrange(max(1, len(lines) - 200)); text = self.start("".join(lines[first:first + 900]), 4000)
-            self.read(p.relative_to(C.REPO).as_posix(), text, first + 1)
-        self.prompts = {n: self.ids(self.chat + [{"role": "assistant", "content": "I have read the files."}, {"role": "user", "content": ask_again(n, lang, old, new)}])
-                        for n, (lang, _, old, new) in self.files.items()}
+            self.chat += self.read(self.chat, p.relative_to(C.REPO).as_posix(), text, first + 1)
+        self.prompts = {}
+        for n, (lang, text, old, new) in self.files.items():
+            asked = self.chat + [{"role": "assistant", "content": "I have read the files."}, {"role": "user", "content": ask_again(n, lang, old, new)}]
+            self.prompts[n] = self.ids(asked + self.read(asked, n, text) if again else asked)
+            if again: self.end[n] = len(self.prompts[n])
         v = list(self.prompts.values())
         self.common = next(i for i in range(len(v[0])) if len({p[i] for p in v}) > 1)   # where the questions part
 
@@ -74,10 +78,11 @@ class Chat:
             out.append(l)
         return "".join(out)
 
-    def read(self, path: str, text: str, offset: int = 0):
-        tid = f"toolu_{len(self.chat):03d}"
-        self.chat += [{"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "read_file", "input": {"path": path, **({"offset": offset} if offset else {})}}]},
-                      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text}]}]
+    def read(self, chat, path: str, text: str, offset: int = 0) -> list[dict]:
+        """the call of read_file that comes after chat, and its result"""
+        tid = f"toolu_{len(chat):03d}"
+        return [{"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "read_file", "input": {"path": path, **({"offset": offset} if offset else {})}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text}]}]
 
     def ids(self, chat) -> list[int]:
         messages, tools, kw = self.to({"model": "copy", "max_tokens": 4096, "thinking": {"type": "disabled"}, "system": self.system, "tools": self.tools, "messages": chat}, self.svc.anthropic_think_unasked)
@@ -149,39 +154,45 @@ def chance(lp: str, token: int) -> tuple[float, float]:
     return math.exp(float(own)), sampled([(int(a), math.exp(float(b))) for a, b in (x.split(":") for x in top)], token)
 
 
-def run(model: str, build: str, tokens: int, only, seeds: int):
+def judged(c: Chat, name: str, seed: int, ids: list[int], r: dict, tsv: str) -> dict:
+    """what an answer did, with its text: the file it writes against the right one, and of the greedy answer (seed 0) how likely its tokens were, each of them into tsv"""
+    _, text, old, new = c.files[name]; want = text.replace(old, new); said = c.tok.decode(r["tokens"]); got = written(said)
+    rec = {"file": name, "seed": seed, **C.judge(want, got), "prompt_tokens": r["prompt"], "reused": r["reused"],
+           "back": len(ids) - c.end[name], "output_tokens": r["n"], "finish": r["finish"], "decode_tok_s": r["tps"], "right": r["right"], "guessed": r["guessed"], "calls": re.findall(r"<function=(\w+)>", said), **({"by_edit": edited(said, text) == want} if got is None else {})}
+    if not seed:
+        p = [(t, *chance(l, t)) for t, l in zip(r["tokens"], r["lp"])]; part = content_of([c.tok.decode([t]) for t in r["tokens"]])
+        Path(tsv).write_text("".join(f"{i}\t{t}\t{a:.8f}\t{b:.8f}\t{int(i in part)}\n" for i, (t, a, b) in enumerate(p)))
+        part, wrong = copied(c.tok, want, r["tokens"]); mine, back = [p[i] for i in part], C.often(ids, r["tokens"], 4, 9); again = [p[i][1] for i in back if i in part]
+        if mine: rec.update(file_tokens=len(mine), least=min(a for _, a, _ in mine), under_99=sum(a < .99 for _, a, _ in mine), whole_sampled=math.prod(b for _, _, b in mine) if wrong is None else None,
+                            again=len(again), again_least=min(again, default=None))
+    return {**rec, "answer": said}
+
+
+def run(model: str, build: str, tokens: int, only, seeds: int, again: bool):
     sess = {}; argv, sys.argv = sys.argv, ["sess.py", "none"]
     exec(open(f"{W}/i4/sess.py").read().split('if sys.argv[1] == "make":')[0], sess); sys.argv = argv
     sess["D"] = H; Engine = sess["Engine"]; name_of = sess["MODELS"][model][1]
-    c = Chat(TOK[model], tokens); path = f"{H}/deep-{model}.sess"; first = c.prompts[next(iter(c.prompts))]
-    print(f"{model}: {len(first):,} tokens, the questions part at {c.common:,}", flush=True)
-    os.makedirs(f"{H}/deep/{model}", exist_ok=True)
+    c = Chat(TOK[model], tokens, again); path = f"{H}/deep-{model}.sess"; first = c.prompts[next(iter(c.prompts))]; label = model + ("-again" if again else "")
+    print(f"{label}: {len(first):,} tokens, the questions part at {c.common:,}", flush=True)
+    os.makedirs(f"{H}/deep/{label}", exist_ok=True)
     if not os.path.exists(path):
         e = Engine(model, build, log=f"deep-{model}-read"); r = answer(e, 1, first, f"temperature=0 turn_at={c.common}")
         f = e.ask(f"SAVE {path}", "SAVED"); e.end()
         print(f"{model}: read in {r['prompt_ms'] / 1000:.0f} s ({r['prompt'] / r['prompt_ms'] * 1000:.1f} tok/s), saved {int(f[2]) >> 20} MiB", flush=True)
-    lines = Path(f"{H}/deep-{model}{'-first' if FIRST else ''}.jsonl"); there = {(r["file"], r["seed"]) for r in map(json.loads, open(lines, encoding="utf-8"))} if lines.exists() else set()
+    lines = Path(f"{H}/deep-{label}{'-first' if FIRST else ''}.jsonl"); there = {(r["file"], r["seed"]) for r in map(json.loads, open(lines, encoding="utf-8"))} if lines.exists() else set()
     with open(lines, "a", encoding="utf-8") as out:
-        for name, (lang, text, old, new) in c.files.items():
+        for name in c.files:
             todo = [s for s in range(seeds + 1) if (name, s) not in there]
             if only and name not in only.split(",") or not todo: continue
-            want, ids = text.replace(old, new), c.prompts[name]; limit = min(4096, 131072 - len(ids) - 8)
-            e = Engine(model, build, log=f"deep-{model}-{name}"); e.ask(f"RESTORE {path}", "RESTORED")
+            ids = c.prompts[name]; limit = min(4096, 131072 - len(ids) - 8)
+            e = Engine(model, build, log=f"deep-{label}-{name}"); e.ask(f"RESTORE {path}", "RESTORED")
             for seed in todo:   # all but the first go on from the checkpoint before the prompt's last token
                 r = answer(e, limit, ids, SAMPLED.format(seed) if seed else "temperature=0 logprobs=20")
-                said = c.tok.decode(r["tokens"]); got = written(said)
-                rec = {"time": time.strftime("%F %T"), "test": "copy-deep", "model": name_of, "build": build, "file": name, "seed": seed, **C.judge(want, got), "prompt_tokens": r["prompt"], "reused": r["reused"],
-                       "back": len(ids) - c.end[name], "output_tokens": r["n"], "finish": r["finish"], "decode_tok_s": r["tps"], "right": r["right"], "guessed": r["guessed"], "calls": re.findall(r"<function=(\w+)>", said), **({"by_edit": edited(said, text) == want} if got is None else {})}
-                if not seed:
-                    p = [(t, *chance(l, t)) for t, l in zip(r["tokens"], r["lp"])]; part = content_of([c.tok.decode([t]) for t in r["tokens"]])
-                    Path(f"{H}/deep/{model}/{name}.tsv").write_text("".join(f"{i}\t{t}\t{a:.8f}\t{b:.8f}\t{int(i in part)}\n" for i, (t, a, b) in enumerate(p)))
-                    part, wrong = copied(c.tok, want, r["tokens"]); mine, back = [p[i] for i in part], C.often(ids, r["tokens"], 4, 9); again = [p[i][1] for i in back if i in part]
-                    if mine: rec.update(file_tokens=len(mine), least=min(a for _, a, _ in mine), under_99=sum(a < .99 for _, a, _ in mine), whole_sampled=math.prod(b for _, _, b in mine) if wrong is None else None,
-                                        again=len(again), again_least=min(again, default=None))
-                out.write(json.dumps({**rec, "answer": said}) + "\n"); out.flush()
-                subprocess.run([sys.executable, f"{W}/bench/record.py"], check=True, text=True, input=json.dumps({"time": rec["time"], "suite": "copy-deep" if FIRST else "copy-deep2", "tool": "strata-fourgbvram", "test": f"{name}/{'greedy' if not seed else f'seed {seed}'}",
+                rec = {"time": time.strftime("%F %T"), "test": "copy-again" if again else "copy-deep", "model": name_of, "build": build, **judged(c, name, seed, ids, r, f"{H}/deep/{label}/{name}.tsv")}
+                out.write(json.dumps(rec) + "\n"); out.flush(); del rec["answer"]
+                subprocess.run([sys.executable, f"{W}/bench/record.py"], check=True, text=True, input=json.dumps({"time": rec["time"], "suite": "copy-again" if again else "copy-deep" if FIRST else "copy-deep2", "tool": "strata-fourgbvram", "test": f"{name}/{'greedy' if not seed else f'seed {seed}'}",
                     "run": max(seed, 1), "exit": 0, "tps": r["tps"], "model": name_of, "build": build, "n_prompt": r["prompt"], "n_gen": r["n"], "line": rec}))
-                print(f"{name} {'greedy' if not seed else f'seed {seed}'}: {'exact' if rec['exact'] else ('no file, but a right edit_file call' if rec['by_edit'] else 'no file; ' + ' '.join(rec['calls'])) if got is None else str(rec['wrong_lines']) + ' lines wrong; ' + rec['first']}, {r['n']} tokens, {r['tps']} tok/s, {r['reused']:,} of {r['prompt']:,} kept"
+                print(f"{name} {'greedy' if not seed else f'seed {seed}'}: {'exact' if rec['exact'] else ('no file, but a right edit_file call' if rec['by_edit'] else 'no file; ' + ' '.join(rec['calls'])) if rec['wrong_lines'] is None else str(rec['wrong_lines']) + ' lines wrong; ' + rec['first']}, {r['n']} tokens, {r['tps']} tok/s, {r['reused']:,} of {r['prompt']:,} kept"
                       + (f", the least likely token {100 * rec['least']:.2f}%" if "least" in rec else ""), flush=True)
             e.end()
 
@@ -219,7 +230,7 @@ def sure(model: str, name: str, c: Chat) -> dict:
 def table(models, tokens: int):
     print("| Model | File | Tokens back | Greedy | Sampled, seeds 1 / 2 / 3 | A sampled answer calls write_file | A sampled copy is exact | The greedy copy's least likely token | Under 99% | Decode, tok/s |\n|---|---|---:|---|---|---:|---:|---:|---:|---:|")
     for m in models:
-        R, c, p, again = {}, Chat(TOK[m], tokens), [], []
+        R, c, p, again = {}, Chat(TOK[m.partition("-")[0]], tokens, m.endswith("-again")), [], []   # q36-fp16: copylen.py's
         for l in open(f"{H}/deep-{m}.jsonl", encoding="utf-8"):
             r = json.loads(l); R.setdefault(r["file"], {})[r["seed"]] = r   # an answer made again replaces the first
         cell = lambda r: "exact" if r["exact"] else f"**{r['wrong_lines']} wrong**" if r["wrong_lines"] is not None else "right edit_file" if r["by_edit"] else " ".join(r["calls"]) or "**no file**"
@@ -227,7 +238,7 @@ def table(models, tokens: int):
             g, v_ = v[0], [r["decode_tok_s"] for r in v.values()]
             if len(c.prompts[name]) != g["prompt_tokens"]: sys.exit(f"{name}: a prompt of {len(c.prompts[name]):,} tokens here and {g['prompt_tokens']:,} in the run: another tree, or other --tokens")
             if "least" in g: q = sure(m, name, c); p += q["p"]; again += q["again"]
-            print(f"| {g['model']} | {name} | {g['back']:,} | {cell(g)} | {' / '.join(cell(v[s]) for s in sorted(v) if s)} | "
+            print(f"| {g['model']}{' ' + m.partition('-')[2] if '-' in m else ''} | {name} | {g['back']:,} | {cell(g)} | {' / '.join(cell(v[s]) for s in sorted(v) if s)} | "
                   + (f"{100 * q['writes']:.0f}% | {'–' if q['exact'] is None else format(100 * q['exact'], '.0f') + '%'} | {100 * min(q['p']):.2f}% | {sum(x < .99 for x in q['p'])}" if "least" in g else "– | – | – | –") + f" | {min(v_):.1f}–{max(v_):.1f} |")
         a = [r for v in R.values() for r in v.values()]
         for what, plain in (("repetitive", False), ("the other two", True)):
@@ -238,8 +249,8 @@ def table(models, tokens: int):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=("run", "probe", "show", "table")); ap.add_argument("models", nargs="+"); ap.add_argument("--tokens", type=int, default=120000)
-    ap.add_argument("--files"); ap.add_argument("--seeds", type=int, default=3); a = ap.parse_args()
-    if a.what == "run": run(a.models[0], a.models[1], a.tokens, a.files, a.seeds)
+    ap.add_argument("--files"); ap.add_argument("--seeds", type=int, default=3); ap.add_argument("--again", action="store_true"); a = ap.parse_args()
+    if a.what == "run": run(a.models[0], a.models[1], a.tokens, a.files, a.seeds, a.again)
     elif a.what == "table": table(a.models, a.tokens)
     elif a.what == "probe":
         for f in a.models[2:]: name, _, at = f.partition(":"); probe(a.models[0], a.models[1], name, int(at) if at else None, a.tokens)

@@ -787,6 +787,9 @@ int default_reserve_mib(size_t total_b, bool ram_tight) {
     return (int) std::clamp<size_t>(total_b >> 25, 256, 768);
 }
 
+// The attention cells a small card keeps when the caches are in host RAM (--kv-resident).
+constexpr int kSmallCardRing = 4096;
+
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
 // A Pascal card with dp4a (compute capability 6.1: GTX 10 series, Tesla P4 / P40) decodes with its own matrix-vector
 // products for Q4_K, Q5_K and Q6_K matrices of 2048 or 4096 inputs (kernels::native_mmvq_set_pascal()), whatever its
@@ -835,9 +838,6 @@ void pascal_products() {
 //   guesses, UD-Q4_K_M as fast.  It also leaves no timed path: a cache's uploads ahead (vram_ahead()) and the
 //   miss split put an expert on the card or the CPU as their arrival times say, and the two round differently.
 // STRATA_SMALL_CARD=0 leaves every option as the defaults have it.
-// The attention cells a small card keeps when the caches are in host RAM (--kv-resident).
-constexpr int kSmallCardRing = 4096;
-
 // Whether the card is such a one and took them.
 bool small_card_settings(Options& o, const Shards& file, const std::string& name, bool qwen35) {
     if (const char* v = std::getenv("STRATA_SMALL_CARD"); v && std::string(v) == "0") return false;

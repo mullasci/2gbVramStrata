@@ -322,6 +322,10 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
     seven of them very repetitive, Qwen3.6 does it exactly right after it has read them (71 of 72; Qwen4 72 of 72). In a
     conversation of 119,000 tokens that had read them at its beginning, 26 of its 31 copies are exact and five have one wrong
     line; Qwen4's 27 are all exact.
+15. **The same conversation shorter, read again, and with attention caches in 16 bits.** Done on 25 December
+    (`docs/BENCH-2GB.md`, Appendix AB): Qwen3.6 doubts a few places already a few thousand tokens after it has read a file, and
+    at 119,000 tokens about one copy in nine has a wrong line. Which one it is changes from one reading of the conversation to
+    the next. Caches in 16 bits do not help, and decode is 38 to 46% slower with them.
 
 **Open after these:**
 
@@ -332,12 +336,15 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 - **What is left of the 2-bit Qwen4 file's distance from llama.cpp beyond its rounding,** 0.003 nats: llama.cpp's coarser
   product in the hyper-connections' gate fits it (Appendix N), but was not tested by itself.
 - **What makes Qwen3.6 a little worse in the engine than in llama.cpp with the same weights:** a perplexity 1.0% higher over
-  16,384 tokens of code away from passages that come again, 3.4% with them, and nothing of it with Qwen4 (Appendix Z). A run
-  with the attention caches in 16 bits (`--kv fp16`) would tell whether it is their 8.
-- **Does Qwen3.6 copy worse deep in a conversation because of the engine?** At 119,000 tokens it wrote the same wrong line in
-  all four copies of a file, and Qwen4, with the same 8-bit attention caches, none (Appendix AA). llama.cpp on the same
-  conversation, or the engine with 16-bit caches, would tell; shorter conversations would show from which distance on it
-  happens.
+  16,384 tokens of code away from passages that come again, 3.4% with them, and nothing of it with Qwen4 (Appendix Z). It is one
+  run a side, and another reading changes what Qwen3.6 makes of its doubtful places (Appendix AB). The same text again with
+  attention caches in 16 bits, and again with another rounding, would tell a fault from a draw.
+- **Does Qwen3.6 copy worse in a long conversation because of the engine?** Its 8-bit attention caches are not the cause, as 16
+  bits do not help (Appendix AB). llama.cpp on the same conversation would tell whether it is the model
+  (`bench/2gb/copy/lllen.sh`, not run yet).
+- **Does the copy go better once the model has read the file again?** (`bench/2gb/copy/copylen.sh again`, not run yet.)
+- **A second draw for Qwen4's copies:** its second reading of the conversation gave the same bits as the first. Read in steps it
+  would round another way (`bench/2gb/copy/copylen.sh q4steps`, not run yet).
 - **A bar of its own for Qwen4's guesses** (the standing gate, below).
 
 ### The agentic tests
