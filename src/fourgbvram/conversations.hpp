@@ -31,7 +31,8 @@
 namespace strata::fourgbvram {
 
 struct CacheOptions {
-    int checkpoints = 6;       ///< kept per conversation; 0: a prompt is reread unless it goes on from the last token
+    int checkpoints = 6;       ///< kept per conversation, beside the two at the places turn_at() names; 0: none at all,
+                               ///< and a prompt is reread unless it goes on from the last token
     int64_t every = 2048;      ///< a checkpoint every so many prompt tokens, besides the one at a prompt's end and
                                ///< the one where its last turn begins (turn_at()); 0: none
     int64_t park_mib = 0;      ///< host memory for parked conversations; 0: none is parked
@@ -55,7 +56,7 @@ public:
     /// Leaves the engine at the furthest point of `ids` that can be come back to, and returns that position.
     int64_t resume(const std::vector<int32_t>& ids) {
         const int64_t n = (int64_t) ids.size();
-        turn_ = -1;
+        turn_ = message_ = start_ = -1;
         size_t best = cur_;
         int64_t at = 0, same = 0;
         for (size_t i = 0; i < slots_.size(); ++i) {
@@ -81,25 +82,41 @@ public:
         return at;
     }
 
-    /// One more checkpoint of the prompt resume() took up: where its chat's last turn begins, which the server
-    /// knows from the template.  The chat's next request renders the conversation up to there as this one does,
-    /// but this turn's header and reply not always in the same tokens (a template drops the reply's thinking), so
-    /// the checkpoint before the prompt's last token is seldom where it goes on from.  A place the read does not
-    /// pass adds none.
-    void turn_at(int64_t at) { turn_ = at; }
+    /// More checkpoints of the prompt resume() took up, at places the server knows from the template.  A place the
+    /// read does not pass adds none; -1: not told.
+    ///
+    /// `turn`: where its chat's last turn begins, the reply's.  The chat's next request renders the conversation up
+    /// to there as this one does, but this turn's header and reply not always in the same tokens (a template drops
+    /// the reply's thinking), so the checkpoint before the prompt's last token is seldom where it goes on from.
+    ///
+    /// `message`: where the last message before that turn begins, for the same chat with another one there (it was
+    /// edited, or a client asks something beside the chat).  `start`: where the system prompt with the tools ends,
+    /// which every new chat of a client begins with.  These two are kept beside CacheOptions::checkpoints for as long
+    /// as the chat's requests name them: a chat of ten turns had thinned out everything near its system prompt's end.
+    void turn_at(int64_t turn, int64_t message = -1, int64_t start = -1) {
+        turn_ = turn;
+        start_ = start;
+        // A chat goes on from its reply's last token and the next message begins a token or two later.  The checkpoint
+        // is then taken where the read starts: a place inside it ends a batch, which costs more than those tokens.
+        const int64_t at = len(cur());
+        message_ = message > at && message - at <= kNear ? at : message;
+    }
 
     /// Of `want` tokens from position `at`, how many to read before the next checkpoint is due.
     int64_t until_checkpoint(int64_t at, int64_t want) const {
         if (o_.checkpoints < 1) return want;
         if (o_.every > 0) want = std::min(want, (at / o_.every + 1) * o_.every - at);
-        return turn_ > at ? std::min(want, turn_ - at) : want;
+        for (const int64_t p : {start_, message_, turn_})
+            if (p > at) want = std::min(want, p - at);
+        return want;
     }
 
     /// Before the engine reads the token at `at`; `last` says it is the prompt's last.  Takes a checkpoint if one is
     /// due.  One sits before the last token of every prompt, so coming back to it leaves a token to read and the
     /// logits that come with it.
     void before(int64_t at, bool last) {
-        if (o_.checkpoints < 1 || at < 1 || (!last && at != turn_ && (o_.every < 1 || at % o_.every != 0))) return;
+        const bool named = at == turn_ || at == message_ || at == start_;
+        if (o_.checkpoints < 1 || at < 1 || (!last && !named && (o_.every < 1 || at % o_.every != 0))) return;
         if (const BlobPtr b = mark(at)) e_.save_state(b->data());
     }
 
@@ -119,13 +136,14 @@ public:
         std::vector<int64_t> due;
         if (o_.every > 0)
             for (int64_t p = (at / o_.every + 1) * o_.every; p < at + n; p += o_.every) due.push_back(p);
-        if (turn_ > at && turn_ < at + n && (o_.every < 1 || turn_ % o_.every != 0))
-            due.insert(std::upper_bound(due.begin(), due.end(), turn_), turn_);
+        for (const int64_t p : {start_, message_, turn_})
+            if (p > at && p < at + n && !std::binary_search(due.begin(), due.end(), p))
+                due.insert(std::upper_bound(due.begin(), due.end(), p), p);
         if (due.empty()) return;
         for (const Checkpoint& m : cur().marks) after_.push_back(m.pos);
         for (const int64_t p : due) {
             after_.push_back(p);
-            while (after_.size() > (size_t) o_.checkpoints) after_.erase(after_.begin() + (std::ptrdiff_t) drop_of(after_));
+            for (size_t k; (k = drop_of(after_, start_, message_)) < after_.size();) after_.erase(after_.begin() + (std::ptrdiff_t) k);
         }
         for (const int64_t p : due) {
             const bool stays = std::find(after_.begin(), after_.end(), p) != after_.end();
@@ -268,11 +286,7 @@ public:
             e_.load_rows(buf.get(), first, m, first, m);
         }
         e_.load_state(in.marks.back().state->data(), n);
-        while (!in.marks.empty() && in.marks.size() > (size_t) std::max(o_.checkpoints, 0)) {
-            std::vector<int64_t> pos;
-            for (const Checkpoint& m : in.marks) pos.push_back(m.pos);
-            in.marks.erase(in.marks.begin() + (std::ptrdiff_t) drop_of(pos));
-        }
+        thin(in, -1, -1);
         in.prompt = (int64_t) head.prompt;
         in.stamp = ++clock_;
         slots_[cur_] = std::move(in);
@@ -335,6 +349,7 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+    static constexpr int64_t kNear = 32;   // turn_at(): a message this close to where the read starts
 
     using Blob = Spill;
     using BlobPtr = std::shared_ptr<const Blob>;
@@ -473,24 +488,34 @@ private:
         const BlobPtr b = blob(e_.state_bytes());
         if (!b) return nullptr;
         s.marks.push_back({at, b});
-        while (s.marks.size() > (size_t) o_.checkpoints) {
-            std::vector<int64_t> pos;
-            for (const Checkpoint& m : s.marks) pos.push_back(m.pos);
-            s.marks.erase(s.marks.begin() + (std::ptrdiff_t) drop_of(pos));
-        }
+        thin(s, start_, message_);
         return b;
     }
 
-    // Of more checkpoints than are kept, the one that goes: the one whose neighbours are closest together.  The
-    // last two stay, the end of this prompt and of the one before being where a client most often comes back to.
-    static size_t drop_of(const std::vector<int64_t>& pos) {
-        size_t drop = 0;
-        int64_t gap = INT64_MAX;
-        for (size_t k = 0; k + 2 < pos.size(); ++k) {
-            const int64_t g = pos[k + 1] - (k ? pos[k - 1] : 0);
+    // Leaves a conversation the checkpoints it may keep.
+    void thin(Slot& s, int64_t start, int64_t message) const {
+        for (;;) {
+            std::vector<int64_t> pos;
+            for (const Checkpoint& m : s.marks) pos.push_back(m.pos);
+            const size_t k = drop_of(pos, start, message);
+            if (k == pos.size()) return;
+            s.marks.erase(s.marks.begin() + (std::ptrdiff_t) k);
+        }
+    }
+
+    // Of more checkpoints than are kept, the one that goes, pos.size() when there are no more: the one whose
+    // neighbours are closest together.  The last two stay, the end of this prompt and of the one before being where
+    // a client most often comes back to.  Those at `start` and at `message` (turn_at()) stay and are not counted.
+    size_t drop_of(const std::vector<int64_t>& pos, int64_t start, int64_t message) const {
+        size_t drop = pos.size();
+        int64_t gap = INT64_MAX, count = 0;
+        for (size_t k = 0; k < pos.size(); ++k) {
+            if (pos[k] == start || pos[k] == message) continue;
+            if (count++ == 0) drop = k;   // where only the last two are left to choose from: the older one
+            const int64_t g = k + 2 < pos.size() ? pos[k + 1] - (k ? pos[k - 1] : 0) : INT64_MAX;
             if (g < gap) gap = g, drop = k;
         }
-        return drop;
+        return count > std::max(o_.checkpoints, 0) ? drop : pos.size();
     }
 
     static void cut(Slot& s, int64_t at) {
@@ -648,7 +673,7 @@ private:
     size_t refused_ = 0;
     std::vector<Checkpoint> due_;   // inside()'s checkpoints, until read() makes them the conversation's
     std::vector<int64_t> after_;    // where the conversation's checkpoints are once that read is done
-    int64_t turn_ = -1;             // turn_at()'s place in the prompt being read; -1: none
+    int64_t turn_ = -1, message_ = -1, start_ = -1;   // turn_at()'s places in the prompt being read; -1: none
 };
 
 }  // namespace strata::fourgbvram

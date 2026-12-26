@@ -5,7 +5,8 @@ draft blocks where they work, on a **2 GB** card.
 
 The target machine:
 - **Card:** GeForce GTX 1050, 2 GB, Pascal `sm_61`, 112 GB/s, headless, so no display takes VRAM.
-- **Host:** HPE ProLiant ML350 Gen9 running Linux, with one Xeon E5 v3/v4 (AVX2, no AVX-512).
+- **Host:** HPE ProLiant ML350 Gen9 running Linux, with one Xeon E5-2640 v4 (10 cores, 20 threads; AVX2, no
+  AVX-512).
 - **Memory and bus:** 64 GB of DDR4-2133 on 4 channels (68.3 GB/s); PCIe 3.0 x16.
 
 The target use is agentic coding: the model on the ML350 as the worker behind Claude Code, through an
@@ -14,8 +15,12 @@ and sampling at temperature 1.0, top-k 20, top-p 0.95. Very large prompts matter
 the attention caches live in system RAM, not VRAM ("The attention caches in system RAM", below).
 
 This page is the plan. Its first numbers come from the models' own file headers, read with `tools/vram_planner.py`.
-The measurements with a model loaded, Qwen3.6 UD-Q2_K_XL on the ML350, are in `docs/BENCH-2GB.md`, and the
-milestones at the end follow from them.
+The measurements with both models loaded on the ML350 are in `docs/BENCH-2GB.md`, and the milestones at the end follow
+from them.
+
+**Where it stands (25 December 2026):** every milestone (M0–M7) and every agentic test (A1–F1) is done. Both models run on
+the card with their drafts and with contexts of up to 131,072 tokens. What is still open is listed under "Open after
+these", below.
 
 ## Why the 4 GB engine does not fit
 
@@ -77,7 +82,8 @@ What stands out:
   (278–464 MiB) run on the CPU like the trunk's. The 4 GB fork's "+1 GB" for MTP is almost all experts.
 - **Qwen4's hyper-connection matrices** (`hc_*`) are 300–340 MiB of its dense part.
 - **Qwen4's sparse attention keeps host reads small.** Each query reads `attention.indexer.top_k` = 2048 cache rows;
-  the indexer keys are 1 per 4 tokens (`attention.compress_ratios`) and stay on the card.
+  the indexer keys are 1 per 4 tokens (`attention.compress_ratios`) and stay on the card up to about 24,000 positions
+  (in RAM past that, since M5).
 - **Qwen4's lookup tables (11.0 GiB, IQ4_NL) stay in host RAM.** 64 GB has room for them beside every size's experts.
 
 ## Plans for the GTX 1050
@@ -139,8 +145,9 @@ What the plans say:
 2. **Requantizing the dense part to Q6_K is the largest lever on the Q3/Q4 sizes.**
    - For Qwen3.6 Q3_K_M/Q4_K_M it moves the head from 5% to 79–89% on the card.
    - It also shortens the card's own reads.
-   - Its quality cost is not measured. It has to pass the quality gate (`docs/QUALITY-4GB.md`) and a KL comparison
-     against the file's own weights before it becomes a default.
+   - **Measured in M4, Q5_K is the one to use** (`--dense-type q5_k`). Q6_K is a third closer to llama.cpp's UD-Q4_K_M
+     (KL 0.014 against 0.022), but decodes 13–22% slower: the CPU then computes nearly half of the head's rows
+     (`docs/BENCH-2GB.md`, Appendix M).
 3. **The planner's decode figure is about 1.3–1.6× the CPU alone.**
    - With the head on the card, the card's reads are the larger share of a token's time, so the GTX 1050's
      bandwidth is what bounds it.
@@ -165,6 +172,8 @@ What the plans say:
 5. **Host RAM is not a constraint.**
    - 14–24 GiB with the lookup tables mapped from the file.
    - Qwen4's 11 GiB table fits in RAM beside it too.
+   - **Measured:** 20–21 GiB with a context of 131,072 tokens, and 31 GiB at most in a three-hour session with Qwen4 (A1
+     and F1, below).
 
 ## Measured on the ML350
 
@@ -188,9 +197,11 @@ Measured since with a model loaded (`docs/BENCH-2GB.md`, Appendix E): the AVX2 e
 - They unpack about 2.4–2.6 GB/s of quantized weights a thread, where one thread reads 13.5 GB/s.
 - They add about 8.5 ms a token that more threads do not shrink.
 
-Still to measure:
-- The engine's own context: it loads its kernels lazily.
-- The efficiency of the weight matvecs on the card.
+The card's matrix-vector products are measured too: since M3 they read the large matrices at 90–103 of its 105.8 GB/s
+(Appendix K).
+
+Still to measure: the engine's own context, as it loads its kernels lazily. Only the planner's estimate needs it; the
+VRAM of every run is measured as a whole.
 
 ## M0 on the ML350: built and tested
 
@@ -255,7 +266,8 @@ their order on 18 December ("Order of work", below).
   under the `performance` governor the CPU's experts ran 30% slower. In OS Control Mode, with `energy_perf_bias` 0
   and `performance`, the cores run at their turbo and Qwen3.6 UD-Q2_K_XL decodes 41.9 / 46.6 / 45.1 tok/s. Every
   benchmark was run again in this setting (`docs/BENCH-2GB.md`; the first runs are in `docs/archive/`, and Appendix L
-  compares them). **Still open:** the bias and the governor do not survive a reboot.
+  compares them). Neither setting outlives a restart by itself, so since 21 December a service of the machine sets both
+  at every start. **Still open:** it has not been restarted since, so that is untested.
 - Qwen4's long contexts: its attention caches stayed in VRAM, so on 2 GB a conversation of about 2,600 tokens was the
   limit; the indexer reads 2,051 rows a token whatever the context, which is what lets the caches live in host RAM
   (Appendix N). **Done in M5 (19 December):** the caches in host RAM, prompts of 120,000 tokens read on the card.
@@ -280,11 +292,11 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 | M2 | **Prefill.** Spend the ~300 MiB the expert cache left on large prompt batches, with experts streamed through the card a layer at a time, activations in pinned RAM. llama.cpp's `-ub 128` path shows the rate is there | the 2,541-token prompt at llama.cpp's rate or better: 79 tok/s at `-ub 128`. **Done:** 140.2 tok/s, 1.77× llama.cpp's 79.2 on the same prompt, built with llama.cpp's MMQ and batches of 384; 54.3 with Strata's own products (`docs/BENCH-2GB.md`, Appendix H) |
 | M3 | **The CPU expert path.** Profile it (`--trace-dir`), cut the fixed ~14 ms a token, and speed up the AVX2 kernels for IQ quants. The planner's CPU model becomes a compute rate per thread for each quant type | decode +20% over `docs/BENCH-2GB.md`'s best; planner ceilings within 15% of measured. **Done:** decode 39.7 / 43.0 / 40.5 tok/s, +43–55% over the best, 2.6–2.8× llama.cpp; plain decoding 30.4–30.6, +50% over M1's; with Appendix K's kernels 41.9 / 46.6 / 45.1 drafted and 32.0 plain. It took the workers' spin by the clock, the IQ2_XS / IQ3_XXS experts unpacked at load, and the card's own Pascal products for Q4_K / Q5_K / Q6_K; the card computing some experts made it slower and is not in. Drafted answers are plain decoding's; the Pascal products round differently, so p1's and p2's answers differ from M3's at one word each (p3's not). The planner is within 12% (`docs/BENCH-2GB.md`, Appendixes I, J and K) |
 | M4 | **Qwen3.6 UD-Q3_K_M.** Requantize dense at load (`--dense-type Q6_K`), behind the quality gate. Where the head still does not fit, the planner's placement (`--plan plan.json`) splits its rows between card and CPU. It also shows whether K-quant experts unpack faster on AVX2 | gate passed; tok/s measured against Q2_K_XL. **Done:** the engine's `--dense-type q5_k\|q6_k` and `--head-rows` (the head's rows split between the card and the CPU). Q3_K_M and Q4_K_M fit with q5_k (1948 MiB); Q4_K_M, whose experts are K-quants, decodes as fast as Q2_K_XL, Q3_K_M 14–24% slower. On 14,000 tokens of code and prose in seven chunks, the KL to llama.cpp's Q4_K_M is 0.022 for Q4_K_M q5_k, 0.048 for Q3_K_M q5_k and 0.093 for Q2_K_XL; q6_k (with the head's first 131,072 rows on the card) takes a third off Q4_K_M's but decodes 13–22% slower, so q5_k stays. The quality gate, 3 attempts a prompt: answers changed between runs because a prompt read's CPU share followed the clock; on a card under 3 GiB it is now a fixed 0.65, the same bits in every process, and every file passes 21/22, missing `tool_loop`, three tool calls in order (Q4_K_M and Q2_K_XL pass it in 7 of 12 roundings, Q3_K_M in none). Without the draft the card's settings now keep every expert on the CPU too: the expert cache held none beside the prompt batches and cost Q2_K_XL 25–27%, and its uploads were timed. The planner's `--dense-type` rule fixed (`docs/BENCH-2GB.md`, Appendix M) |
-| A | **Agentic tests (A1–F1, below):** long contexts with the attention caches in host RAM, multi-turn prompt caching, sampling with the draft, Claude Code against the server, the quality gate, a longer KL corpus, end-to-end coding tasks, a long session. Qwen3.6, the card's own settings | each built and run; results in `docs/BENCH-2GB.md` |
-| M5 | Qwen4 as an architecture of `strata-fourgbvram` (hyper-connections, PLE n-gram table from RAM, sparse-attention indexer, sigmoid output gate) on `sm_61`. **From M5 on the attention caches live in system RAM** (below), and the other Qwen4 sizes are measured | 128/128 greedy tokens match llama.cpp; long contexts with the caches in host RAM. **Done for UD-IQ2_XS with the caches in VRAM:** a variant of the `Qwen35` class (`qwen4_`), the kernels in `kernels_qwen4.cu`; on the 2 GB card with no flags (the head's first 65,536 rows on the card, batches of 128). p2: 128/128 tokens as llama.cpp's; p1 and p3 part at near-ties (0.32 against 0.29, 0.62 against 0.38), and layer 0's gate computed exactly is 3.6× nearer the engine's than llama.cpp's CPU rounding. The indexer's picks are llama.cpp's but for blocks at the cut. 19.0 tok/s without guesses, 16.0 past 2,051 positions (`docs/BENCH-2GB.md`, Appendix N). **19 December, the attention caches in host RAM:** `--kv-resident` works with Qwen4 and is the small card's default (4,096 positions on the card); the indexer gathers older cells from RAM and keeps its block keys, in RAM past about 24,000 positions. On a 5,068-token prompt the tokens are the card's with windows of 2,048 and 4,096; prompts of 32,000, 64,000 and 120,000 tokens are read at 49.6, 45.1 and 39.0 tok/s (means of three runs), decode 13–15 tok/s, with at most 1,956 MiB of the card, and the password hidden in them is found in all nine runs (`docs/BENCH-2GB.md`, Appendix N). Open: recorded graphs for the n-gram and attention layers, several sequences at once, the server's conversation cache |
+| A | **Agentic tests (A1–F1, below):** long contexts with the attention caches in host RAM, multi-turn prompt caching, sampling with the draft, Claude Code against the server, the quality gate, a longer KL corpus, end-to-end coding tasks, a long session. Qwen3.6 and Qwen4, the card's own settings | each built and run; results in `docs/BENCH-2GB.md`. **Done** on 18–24 December with both models |
+| M5 | Qwen4 as an architecture of `strata-fourgbvram` (hyper-connections, PLE n-gram table from RAM, sparse-attention indexer, sigmoid output gate) on `sm_61`. **From M5 on the attention caches live in system RAM** (below), and the other Qwen4 sizes are measured | 128/128 greedy tokens match llama.cpp; long contexts with the caches in host RAM. **Done for UD-IQ2_XS with the caches in VRAM:** a variant of the `Qwen35` class (`qwen4_`), the kernels in `kernels_qwen4.cu`; on the 2 GB card with no flags (the head's first 65,536 rows on the card, batches of 128). p2: 128/128 tokens as llama.cpp's; p1 and p3 part at near-ties (0.32 against 0.29, 0.62 against 0.38), and layer 0's gate computed exactly is 3.6× nearer the engine's than llama.cpp's CPU rounding. The indexer's picks are llama.cpp's but for blocks at the cut. 19.0 tok/s without guesses, 16.0 past 2,051 positions (`docs/BENCH-2GB.md`, Appendix N). **19 December, the attention caches in host RAM:** `--kv-resident` works with Qwen4 and is the small card's default (4,096 positions on the card); the indexer gathers older cells from RAM and keeps its block keys, in RAM past about 24,000 positions. On a 5,068-token prompt the tokens are the card's with windows of 2,048 and 4,096; prompts of 32,000, 64,000 and 120,000 tokens are read at 49.6, 45.1 and 39.0 tok/s (means of three runs), decode 13–15 tok/s, with at most 1,956 MiB of the card, and the password hidden in them is found in all nine runs (`docs/BENCH-2GB.md`, Appendix N). Of what was open then, the server's conversation cache works with Qwen4 since 21 December (B2, below), and the recorded graphs were dropped on 23 December: decode is as fast without them (Appendix X). Several answers at once are still open, below |
 | M6 | Qwen4 MTP (its block `blk.40`), with the attention caches in system RAM | drafts accepted, answers equal to plain greedy; upstream accepted 0 of 21 on 4 GB. **Done on 19 December:** the block runs as the model's 41st layer over streams of its own, its input each of the model's four streams beside the token's embedding; 50–82% of its guesses right, the tokens plain decoding's in every run on all four Qwen4 files, decode 7–42% faster (UD-IQ2_XS 19.0 → 20.3 / 23.1 / 21.6 tok/s on p1 / p2 / p3). To fit, a card under 3 GiB keeps 8,192 of the head's rows on it when Qwen4 guesses, and UD-Q2_K_XL, UD-Q3_K_XL and UD-Q4_K_M need `--dense-type q5_k` with or without the draft. On M5's long prompts it decodes 23% faster at 32k, 22% at 64k and 3% at 120k, and reads a prompt 5–6% slower (`docs/BENCH-2GB.md`, Appendix R) |
 
-### Order of work (18 December 2026)
+### Order of work (from 18 December 2026)
 
 1. **Download the other Qwen4 sizes in the background,** so that M5's measurements do not wait for them.
 2. **Finish M4.** Done on 18 December: `--dense-type q6_k` with the head split measured, the KL comparison on a
@@ -309,7 +321,8 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 11. **Decode with a long context.** Done on 23 December (`docs/BENCH-2GB.md`, Appendix X): the attention caches' newest
    positions, which were in RAM for want of room, are on the card, the older ones are copied ahead of the layer that reads
    them, and the attention's last step is 2.8 times faster. With 119,960 tokens in the context Qwen4 decodes at 19.5 tok/s
-   instead of 15.0 and Qwen3.6 at 10.0 instead of 7.2; Qwen4 also reads a chat's next turn 1.5–2.1 times faster.
+   instead of 15.0 and Qwen3.6 at 10.0 instead of 7.2; Qwen4 also reads a prompt of that length in 24 minutes
+   instead of 41, and a chat's next turn 1.5–2.1 times faster.
 12. **The same speed in every run without the draft.** Done on 24 December (`docs/BENCH-2GB.md`, Appendix Y): each task of the
     CPU's experts works on its own copy of a token's input row. Some processes had decoded up to 12% slower from start to end;
     every answer is the same, bit for bit.
@@ -328,40 +341,54 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
     llama.cpp, which read the first 51,000 tokens, doubts the same places, so it is not the engine. Caches in 16 bits do not
     help, and decode is 38 to 46% slower with them; nor does it make a copy safe to read the file again first. Qwen4 makes no
     such mistake in another reading either. All seven changes made with an edit tool instead are right.
+16. **A new chat, and a chat with another last message, read only what is new.** Done on 25 December (`docs/BENCH-2GB.md`,
+    section 4.26 and Appendix AC): the engine keeps a checkpoint where the system prompt ends and one where the last message
+    begins. After ten turns a new chat on a system prompt of 25,000 tokens waits 0.7 s for its first token with Qwen3.6 instead
+    of 63, and 1.0 with Qwen4 instead of 97. The answers are the same as from the first token, to the last digit, which with
+    Qwen4 took a fix of the head ring.
+17. **Is Qwen3.6's lower score than llama.cpp's a fault or a draw?** Done on 25 December (`docs/BENCH-2GB.md`, section 4.27 and
+    Appendix Z): read again in two other settings, Qwen3.6 is 3.3 to 5.0% behind on the same text each time, so it does not look
+    like chance, and with attention caches in 16 bits it is no better. The loss is in public source files, not measurable in
+    this repository's own. The cause is open.
 
 **Open after these:**
 
 - **The CPU attending to a part of Qwen3.6's older rows:** past 64,000 tokens the bus and the card are busy most of the time and
   the CPU waits for them (Appendix X).
-- **A checkpoint where a chat's last user message begins:** another question on the same system prompt would read no more than
-  itself, without `warm_start` too (Appendix Z).
 - **What is left of the 2-bit Qwen4 file's distance from llama.cpp beyond its rounding,** 0.003 nats: llama.cpp's coarser
-  product in the hyper-connections' gate fits it (Appendix N), but was not tested by itself.
-- **What makes Qwen3.6 a little worse in the engine than in llama.cpp with the same weights:** a perplexity 1.0% higher over
-  16,384 tokens of code away from passages that come again, 3.4% with them, and nothing of it with Qwen4 (Appendix Z). It is one
-  run a side, and another reading changes what Qwen3.6 makes of its doubtful places; the copy test finds the two alike (Appendix
-  AB). The same text again with attention caches in 16 bits, and again with another rounding, would tell a fault from a draw.
+  product in the hyper-connections' gate fits it (Appendix N), but was not tested by itself. It is small,
+  and most likely llama.cpp's own rounding.
+- **What makes Qwen3.6 a little worse in the engine than in llama.cpp with the same weights:** a perplexity 1.0 to 1.5% higher
+  over 16,384 tokens of code away from passages that come again, 3.3 to 5.0% with them, in all three readings, and nothing of it
+  with Qwen4 (step 17). Neither the draw of a reading nor the 8-bit attention caches explain it. Next would be a comparison with
+  llama.cpp layer by layer.
 - **Does Qwen3.6 doubt the same places without its quantization to four bits?** llama.cpp does with the same file (Appendix AB),
-  so it is the model or the file. A file with more bits a weight would tell.
+  so it is the model or the file. A file with more bits a weight would tell; the ML350 has none.
 - **A bar of its own for Qwen4's guesses** (the standing gate, below).
+- **Do the processor's power settings come back after a restart?** The service that sets them (above) has not been through one.
+- **Several answers at once with Qwen4** (`--batch`, the server's `"parallel"`): the engine refuses it ("Qwen4 runs one sequence
+  at a time in this engine").
 
 ### The agentic tests
 
-The suites so far are short chat prompts; the target workload has long, growing contexts and samples.
+The first suites were short chat prompts; the target workload has long, growing contexts and samples. All of these tests have
+run. B1, B2, C1–C3, D1, E3 and F1 ran before steps 9 and 11 made long prompts and long contexts faster, and were not run
+again: their times would be shorter now.
 
 | ID | Test | Why |
 |---|---|---|
 | A1 | Load at 16k, 32k, 64k and 128k context; VRAM and RAM | whether 120k works at all on 2 GB. **Run 24 December, 3 runs:** it does: 1,956–1,958 MiB of the card with Qwen3.6 and 1,956–1,960 with Qwen4 whatever the context, and 21,300 and 20,501–20,504 MiB of RAM at 128k (`docs/BENCH-2GB.md`, Appendix Z) |
 | A2 | Decode speed with 4k–120k tokens already in context | the attention cache is read from host RAM. **Run 18 December** (Appendix P); since 23 December the newest positions are on the card: 10.0 tok/s at 120k with Qwen3.6, 19.5 with Qwen4 (Appendix X) |
-| A3 | Time to the first token for a prompt of about 25k tokens | Claude Code's system prompt and tools come first. **Run 18 December (Qwen3.6) and 24 December, 3 runs:** 152 s with Qwen3.6 (246 before step 9), 257 with Qwen4; a new chat on the same system prompt 21 and 30 s, and 0.7–0.9 and 1.0–1.3 with the server's `warm_start` (Appendix Z) |
+| A3 | Time to the first token for a prompt of about 25k tokens | Claude Code's system prompt and tools come first. **Run 18 December (Qwen3.6) and 24 December, 3 runs:** 152 s with Qwen3.6 (246 before step 9), 257 with Qwen4; a new chat on the same system prompt 21 and 30 s, and 0.7–0.9 and 1.0–1.3 with the server's `warm_start` (Appendix Z); since step 16 0.9 and 1.3 without it too (B3) |
 | B1 | 20 turns, each adding 1–3k tokens of tool output; time to first token per turn | only the new tokens should be processed. **Run 18 December:** they were not, because Qwen3.6's template drops an empty thinking block once a new user message comes; with `preserve_thinking`, now the server's default on a card under 3 GiB, each turn read only its own 1–3k tokens, 16–51 s against 51–267 s (`docs/BENCH-2GB.md`, Appendix O). **Qwen4, 21 December, 3 runs:** each turn read only its own tokens too, but at 39 tok/s: 29–83 s; decode 18–20 tok/s to 65,000 tokens (Appendix U) |
 | B2 | An edited last message, and small side requests between turns | the prompt cache must survive both. **Run 18 December:** it survives the edit (14,336 of 16,883 tokens reused), not the side request: the chat's next turn read all of it again, 156 s; **19 December:** with the conversation cache on (`--conversation-cache-mib 4096`) it survives the side request too: 1.1 s in three runs (`docs/BENCH-2GB.md`, Appendix O). **Qwen4, 21 December, 3 runs:** the same, 1.1–2.3 s (Appendix U) |
+| B3 | A3's two requests, ten of B1's turns, another last message, and a new chat | what is read again when a request leaves the last one early. **Run 25 December, 3 runs:** the new message alone, 0.7–1.3 s on average where it had been 21–97 (`docs/BENCH-2GB.md`, Appendix AC) |
 | C1 | Speed and draft acceptance at temperature 1.0, top-k 20, top-p 0.95 | the worker samples; the suites so far are greedy. **Run 18 December (Qwen3.6) and 21 December (Qwen4):** guesses right as often as greedy, decode as fast (`docs/BENCH-2GB.md`, Appendix T) |
 | C2 | A statistical check that drafting does not change the sampled output | the greedy identity check does not cover sampling. **Run 18 and 21 December:** the same seed gives the same answer with the draft and without, but about 5 of Qwen4's 300 story openings (Appendix T) |
 | C3 | 4k–8k-token generations with a thinking budget | sustained speed as the context grows. **Run 18 and 21 December:** Qwen3.6 39 → 24 tok/s over 4,000 tokens, Qwen4 20 → 17–19 over 8,192 (Appendix T) |
 | D1 | Claude Code against the repo's server, ten trivial edit tasks | tool calls and thinking come through intact. **Run 19 December, 3 runs:** 29 of 30 passed, 84–99 s a task on average; the one failure, a comment above a function, passed in the other two runs (`docs/BENCH-2GB.md`, Appendix Q). **Qwen4, 22 December, 3 runs:** 30 of 30, 97 s a task after the first two (Appendix U) |
 | D2 | The server's own tests, run on the box | overflow, cancel and parallel requests. **Run 24 December:** those pass; of 1,351 tests two fail, neither by this fork's doing: an upstream one that its own commit broke, and one that needs Node (Appendix Z) |
-| E1 | The repo's quality gate | done (`docs/BENCH-2GB.md`, Appendix M). **Qwen4 behind the server, 21 December:** 21/22, missing `summary_moe`, after a fix to the server's end of Qwen4's thinking (Appendix U) |
+| E1 | The repo's quality gate | whether a file or a setting costs answers. **Run 18 December:** 21/22 with each Qwen3.6 file, missing `tool_loop` (`docs/BENCH-2GB.md`, Appendix M). **Qwen4 behind the server, 21 December:** 21/22, missing `summary_moe`, after a fix to the server's end of Qwen4's thinking (Appendix U) |
 | E2 | Probability comparison on a longer code corpus of 16k+ tokens | firmer quality numbers (with M4's longer text). **Run 24 December** on 16,384 tokens of code in one context: Qwen4 is as close to llama.cpp as on short texts, KL 0.0134 with UD-Q4_K_M and 0.0094 with UD-IQ2_XS where llama.cpp with another micro-batch is 0.0125 and 0.0065 from itself; Qwen3.6 is 0.1255 from it with the same weights, 85% of that at 306 positions (Appendix Z) |
 | E3 | About ten small coding tasks with tests, driven end to end | the deciding measure, but hours of box time. **Run 19 December, 3 runs:** 27 of 30 passed, 9 in each run; csvline (quoted comma-separated fields) failed all three with an exception; 4 of 30 ran into the 30-minute limit, as the model, with no shell, cannot run the tests (`docs/BENCH-2GB.md`, Appendix Q). **Qwen4, 22 December, 3 runs:** 30 of 30, csvline too, 206 s a task on average, 840 s at most (Appendix U) |
 | F1 | A session of several hours | slowdown over time, memory growth, crashes. **Run 18 December, 3 hours:** seven chats of 27k–100k tokens, 228 turns, no errors; 35 s mean to the first token after a chat's first turn, decode 16 → 9.5 tok/s as a chat grows, RAM steady at about 22,000 MiB (`docs/BENCH-2GB.md`, Appendix O). **Qwen4, 21 December, 3 hours:** 147 turns in five chats, no errors; 58 s mean to the first token after a chat's first turn, decode 19.7 → 17.4 tok/s, RAM 29,666 → 31,965 MiB (Appendix U) |
@@ -391,6 +418,8 @@ target use is very large prompts:
 - An answer depends on its request alone (since 23 December): not on the ones before it (`bench/2gb/review/ringhist.py`), nor
   on the machine's times, which decide where the engine guesses and how a window goes through the layers
   (`bench/2gb/i4/same.py`, `turns.py` and `busy.py`: the same tokens and probabilities, to the last digit).
+- An answer that goes on from a checkpoint is the one read from the first token, to the last digit (since 25 December:
+  `bench/2gb/ck/same_from_start.py`, both models, half an hour).
 - With every expert on the CPU, the answers are identical with and without the draft.
 - Both models load and answer with contexts of 2,048 to 131,072 tokens, also with `--kv-resident 0` (since 24 December:
   `bench/2gb/i5/noring.sh`, or its `quick` for Qwen4 with its draft alone, two minutes).
@@ -404,6 +433,7 @@ target use is very large prompts:
 - Flags: `-ngl 99 -ot exps=CPU -ub 128 -fa on`. Its default `-ub 512` does not fit this card.
 - Decode 15.4 tok/s, prompts 74–84 tok/s; 79.2 tok/s on the 2,541-token prompt (with the cores at their turbo
   clocks, `docs/BENCH-2GB.md`, Appendixes C and H).
+- With its own MTP draft, one guess at a time as more does not fit: 19.2 / 20.4 / 19.8 tok/s on p1 / p2 / p3 (Appendix W).
 
 ## Running the planner
 

@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from serve.frontend import ChatTemplate, OutputParser, think_end_glued
-from serve.server import Service
+from serve.server import Service, start_end
 from serve.test_server import ByteTokenizer, MockEngine
 
 REPLY = 'The user wants German. One sentence only.\n\n"Die Katze sitzt auf der Matte."</think>Die Katze sitzt auf der Matte.'
@@ -76,6 +76,13 @@ class KeptStart(unittest.TestCase):
         kept, text = self.kept(("user", "hi"), tools=self.TOOLS * 30)
         self.assertTrue(text[len(kept):].startswith("<|im_start|>user\nhi"))
         self.assertIsNone(self.kept(("user", "hi" * 2000))[0])   # a short start, whatever follows it
+
+    def test_the_engine_is_told_where_both_system_turns_end(self):
+        tok = ByteTokenizer()
+        ids = tok.encode("<|im_start|>system\n" + "T" * 300 + "<|im_end|>\n<|im_start|>system\n" + "S" * 300 + "<|im_end|>\n"
+                         "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>", parse_special=True)
+        at = start_end(ids, {ids[0]})
+        self.assertTrue(tok.decode(ids[at:]).startswith("<|im_start|>user\nhi"))
 
 
 if __name__ == "__main__":

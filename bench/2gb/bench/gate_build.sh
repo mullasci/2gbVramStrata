@@ -1,11 +1,12 @@
 #!/bin/bash
 # gate_build.sh BUILD [MODEL] - the quality gate (22 prompts, --repeat 3) behind the server, with the engine in
 # ~/2gbvram/BUILD/build.  MODEL: q4-iq2xs (Qwen4 UD-IQ2_XS, the default) or q4km-q5k (Qwen3.6 UD-Q4_K_M).
+# TREE in the environment: the repository whose server and gate to run (default ~/2gbvram/2gbVramStrata).
 # One prompt (code_runs) exec()s the model's Python in run.py's process, as the gate is written to.
 # Results: BUILD/gate/<name>.json (run.py's) and .server.log; one row per attempt in bench.db (suite BUILD-gate).
 # Log BUILD/gate/log.txt; then BUILD/gate/DONE.
 set -u
-W=~/2gbvram; N=${1:?the folder of the build}; export N; G=$W/$N/gate; LOG=$G/log.txt; R=$W/2gbVramStrata
+W=~/2gbvram; N=${1:?the folder of the build}; export N; G=$W/$N/gate; LOG=$G/log.txt; R=${TREE:-$W/2gbVramStrata}
 mkdir -p "$G"; rm -f "$G/DONE"
 say() { echo "$(date "+%F %T") $*" | tee -a "$LOG" >&2; }
 export PYTHONPATH=$W/pylib

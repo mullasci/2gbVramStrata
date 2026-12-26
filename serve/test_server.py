@@ -1622,6 +1622,8 @@ class SamplingKeys(unittest.TestCase):
 
     def test_a_clients_turn_at_is_not_sent(self):
         self.assertFalse([k for k in self.keys(turn_at=120) if k.startswith("turn_at=")])   # StrataEngine.turn_key
+        places = self.keys(message_at=120, start_at=120)                                    # and places_key
+        self.assertFalse([k for k in places if k.startswith(("message_at=", "start_at="))])
 
     def test_penalty_window(self):
         self.assertIn("penalty_last_n=64", self.keys(presence_penalty=1.5))
@@ -1752,6 +1754,74 @@ class LastTurn(unittest.TestCase):
         self.assertEqual(self.engine.turn_key(self.tok.encode("plain text")), "")
         ids = self.svc.encode_prompt(self.MSGS, None, {})
         self.assertEqual(StrataEngine("missing-executable", [], lazy=True).turn_key(ids), "")   # no Service's tokens
+
+
+class OtherPlaces(unittest.TestCase):
+    """strata-fourgbvram also keeps a checkpoint where the last message begins (message_at), for the chat with another last
+    message, and one where the system prompt with the tools ends (start_at), for the client's next new chat."""
+
+    TOOLS = ToolCallTerminators.SCHEMA
+    SYSTEM = {"role": "system", "content": "You are an agent. " * 40}
+
+    def setUp(self):
+        self.tok = ByteTokenizer()
+        self.engine = StrataEngine("missing-executable", [], lazy=True)
+        self.svc = Service(self.engine, self.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+
+    def ids(self, *turns, tools=TOOLS):
+        return self.svc.encode_prompt([self.SYSTEM, *({"role": r, "content": c} for r, c in turns)], tools, {})
+
+    def places(self, ids):
+        return {k: int(v) for k, v in (key.split("=") for key in self.engine.places_key(ids).split())}
+
+    def after(self, ids, at):
+        return self.tok.decode(ids[at:])
+
+    def test_a_new_chat_shares_the_start(self):
+        ids = self.ids(("user", "What does main.cpp do?"))
+        at = self.places(ids)
+        self.assertEqual(at["start_at"], at["message_at"])                      # the first message follows the system prompt
+        self.assertTrue(self.after(ids, at["start_at"]).startswith("<|im_start|>user\nWhat does main.cpp do?"))
+        other = self.ids(("user", "Name the tests."))
+        self.assertEqual(self.places(other)["start_at"], at["start_at"])
+        self.assertEqual(other[:at["start_at"]], ids[:at["start_at"]])
+
+    def test_a_long_chat_names_both(self):
+        chat = [("user", "What does main.cpp do?"), ("assistant", "It reads the prompt."), ("user", "And then?")]
+        ids = self.ids(*chat)
+        at = self.places(ids)
+        self.assertEqual(at["start_at"], self.places(self.ids(chat[0]))["start_at"])
+        self.assertTrue(self.after(ids, at["message_at"]).startswith("<|im_start|>user\nAnd then?"))
+        edited = self.ids(*chat[:2], ("user", "And before that?"))
+        self.assertEqual(self.places(edited), at)
+        self.assertEqual(edited[:at["message_at"]], ids[:at["message_at"]])
+
+    def test_a_tools_answer_is_the_last_message(self):
+        call = {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+            "name": self.TOOLS[0]["name"], "arguments": {}}}]}
+        ids = self.svc.encode_prompt([self.SYSTEM, {"role": "user", "content": "Read it."}, call,
+                                      {"role": "tool", "tool_call_id": "c1", "content": "int main() {}"}], self.TOOLS, {})
+        self.assertIn("int main() {}", self.after(ids, self.places(ids)["message_at"]).split("<|im_end|>")[0])
+
+    def test_what_gets_no_place(self):
+        self.assertEqual(self.places(self.tok.encode("plain text " * 100)), {})
+        short = self.svc.encode_prompt([{"role": "system", "content": "You are terse."}, {"role": "user", "content": "hi"}], None, {})
+        self.assertEqual(self.places(short), {})                                # quick to read again
+        alone = self.svc.encode_prompt([{"role": "user", "content": "hi " * 300}], None, {})
+        self.assertNotIn("message_at", self.places(alone))                      # the only message is the whole prompt
+        self.assertEqual(StrataEngine("missing-executable", [], lazy=True).places_key(self.ids(("user", "hi"))), "")
+
+    def test_the_request_carries_them(self):
+        import queue
+        ids = self.ids(("user", "hi"))
+        at = self.places(ids)
+        self.engine.proc, self.engine.alive = SimpleNamespace(stdin=io.StringIO()), lambda: True
+        self.engine.lines, self.engine.can_stop = queue.Queue(), False
+        self.engine.lines.put(f"DONE 0 {len(ids)} 1.0 0.0 stop 0 0 0")
+        self.assertEqual([t for t in self.engine.generate(ids, 4, {}, threading.Event()) if t is not None], [])
+        line = self.engine.proc.stdin.getvalue().split()
+        for key in (self.engine.turn_key(ids).strip(), f"message_at={at['message_at']}", f"start_at={at['start_at']}"):
+            self.assertIn(key, line)
 
 
 class WarmStart(unittest.TestCase):

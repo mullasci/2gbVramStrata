@@ -362,6 +362,11 @@ uint64_t fnv1a(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
     return h;
 }
 
+// The places in a prompt's ids that its GEN line names, for a checkpoint each (Conversations::turn_at()); -1: none.
+struct Places {
+    int64_t turn = -1, message = -1, start = -1;
+};
+
 // A request's pictures: strata-vision's records (tools/vision/strata_vision.cpp), one after the other in the
 // order of the prompt.
 struct Pictures {
@@ -621,7 +626,7 @@ struct Session {
     // `between`, when given, reads the prompt in pieces of piece_calls calls and is asked after each but the last
     // one, with where the read is: false stops it there, as a cancel does, and the conversation holds what was read.
     template<class OnToken, class OnProgress>
-    Result generate(const std::vector<int32_t>& ids, const Pictures& pictures, int32_t pad, int64_t turn_at,
+    Result generate(const std::vector<int32_t>& ids, const Pictures& pictures, int32_t pad, const Places& places,
                     int64_t max_new, const Sampling& s, const std::atomic<bool>& stop, OnToken on_token,
                     OnProgress on_progress, const std::function<bool(int64_t)>* between = nullptr,
                     int logprobs_top = -1,
@@ -651,7 +656,7 @@ struct Session {
                                  "before do not reach; the expert cache %d -> %d experts\n",
                          double(freed) / double(1ull << 30), had, engine.cached_experts());
         }
-        kept.turn_at(turn_at);
+        kept.turn_at(places.turn, places.message, places.start);
         asked += n;
         reused += r.resume;
         on_progress(r.resume, n, 0.0, true);
@@ -865,9 +870,10 @@ struct Session {
 };
 
 // GEN <max_new> [key=value ...] <id,id,...>, or GENI with the file of the prompt's pictures ahead of the ids and
-// the key image_pad, the token whose runs in the ids are the pictures' places.  turn_at is the place in the ids
-// where the prompt's last turn begins (the server knows the template's turn tokens): a checkpoint goes there.
-bool parse_gen(const std::string& line, long long& max_new, Sampling& s, int32_t& pad, int64_t& turn_at,
+// the key image_pad, the token whose runs in the ids are the pictures' places.  turn_at, message_at and start_at are
+// the places in the ids where the prompt's last turn begins, where the message before it does, and where the system
+// prompt ends (the server knows the template's turn tokens): a checkpoint goes to each (Conversations::turn_at()).
+bool parse_gen(const std::string& line, long long& max_new, Sampling& s, int32_t& pad, Places& places,
                std::string& pictures, std::vector<int32_t>& ids, int& logprobs_top,
                std::string& grammar_json, size_t& gprompt, bool more_samplers, bool grammar_enabled,
                std::string& error) {
@@ -876,7 +882,7 @@ bool parse_gen(const std::string& line, long long& max_new, Sampling& s, int32_t
     max_new = std::strtoll(line.c_str() + (geni ? 5 : 4), &p, 10);
     if (max_new < 1) { error = "bad max_new"; return false; }
     pad = -1;
-    turn_at = -1;
+    places = Places{};
     grammar_json.clear();
     gprompt = 0;
     error.clear();
@@ -921,7 +927,9 @@ bool parse_gen(const std::string& line, long long& max_new, Sampling& s, int32_t
         }
         else if (key == "seed") s.seed = std::strtoull(v, nullptr, 10);
         else if (key == "image_pad") pad = (int32_t) std::atoi(v);
-        else if (key == "turn_at") turn_at = std::strtoll(v, nullptr, 10);
+        else if (key == "turn_at") places.turn = std::strtoll(v, nullptr, 10);
+        else if (key == "message_at") places.message = std::strtoll(v, nullptr, 10);
+        else if (key == "start_at") places.start = std::strtoll(v, nullptr, 10);
         else if (key == "logprobs") logprobs_top = std::max(-1, std::min(20, std::atoi(v)));
         // other keys belong to the other engine and are skipped
     }
@@ -1650,7 +1658,7 @@ int serve(Session& ss) {
         Sampling s;
         std::vector<int32_t> ids;
         int32_t pad = -1;
-        int64_t turn_at = -1;
+        Places places;
         int logprobs_top = -1;   // the request's logprobs=K: an LP line after every T it emits
         std::string file;
         static long long last_vram_reserve = -1;
@@ -1758,7 +1766,7 @@ int serve(Session& ss) {
         }
         std::string grammar_json, parse_error;
         size_t gprompt = 0;
-        if (!parse_gen(line, max_new, s, pad, turn_at, file, ids, logprobs_top, grammar_json, gprompt,
+        if (!parse_gen(line, max_new, s, pad, places, file, ids, logprobs_top, grammar_json, gprompt,
                        ss.more_samplers, ss.grammar_enabled, parse_error)) {
             std::printf("ERR %s\n", parse_error.empty() ? "bad request" : parse_error.c_str());
             std::fflush(stdout);
@@ -1906,7 +1914,7 @@ int serve(Session& ss) {
                     tick_telemetry(false);
                 };
                 r = ss.generate(
-                    ids, pictures, pad, turn_at, max_new, s, lines.stop,
+                    ids, pictures, pad, places, max_new, s, lines.stop,
                     [&](int32_t t) {
                         first = t;
                         std::printf("T %d\n", (int) t);
@@ -2086,7 +2094,7 @@ int once(Session& ss, const std::vector<int32_t>& ids, const Pictures& pictures,
     std::string out;
     ss.reads_logits = top_probs > 0;
     const Session::Result r = ss.generate(
-        ids, pictures, pad, -1, max_new, s, stop,
+        ids, pictures, pad, {}, max_new, s, stop,
         [&](int32_t t) {
             if (top_probs > 0) print_top(ss.picked_from, ss.engine.n_vocab(), top_probs);
             out += (out.empty() ? "" : ",") + std::to_string(t);
@@ -2308,8 +2316,10 @@ void usage() {
                  "  --cpu-share F          under that, the share of those experts the CPU computes meanwhile, the\n"
                  "                         ones the fewest tokens chose (default: as the times say, below 0 too; on a\n"
                  "                         card under 3 GiB a fixed share; 0 = none)\n"
-                 "  --prompt-cache N       checkpoints kept of a conversation, about 150 MB of RAM each (default 6;\n"
-                 "                         0 = a prompt is read from its start unless it goes on from the last token)\n"
+                 "  --prompt-cache N       checkpoints kept of a conversation, about 150 MB of RAM each (default 6, and\n"
+                 "                         two beside them: where the system prompt ends and where the last message\n"
+                 "                         begins; 0 = a prompt is read from its start unless it goes on from the\n"
+                 "                         last token)\n"
                  "  --prompt-cache-every N a checkpoint every N prompt tokens, besides the one at a prompt's end\n"
                  "                         (default 2048, 0 = none)\n"
                  "  --conversation-cache-mib N   RAM for parked conversations, so that several can take turns\n"

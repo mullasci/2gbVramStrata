@@ -4,6 +4,7 @@
 //   g++ -std=c++20 src/fourgbvram/conversations_test.cpp src/fourgbvram/spill.cpp -o conversations_test && ./conversations_test
 #include "conversations.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -74,13 +75,16 @@ struct Chat {
     Conversations<Fake> kept;
     std::mt19937 rng{7};
     std::vector<std::pair<int64_t, uint8_t*>> due;
+    std::vector<int64_t> stops;   // where the last request's long reads were broken for a checkpoint
     explicit Chat(const CacheOptions& o) : kept(e, o) {}
 
-    // A request as the server makes it: the prompt, where its last turn begins, then `reply` generated tokens.
+    // A request as the server makes it: the prompt, where its last turn begins, then `reply` generated tokens;
+    // where its last message begins and where its system prompt ends, when the server says so.
     // Returns where the prompt was taken up, and leaves the tokens the engine then holds in `ids`.
-    int64_t ask(std::vector<int32_t>& ids, int reply = 3, int64_t turn = -1) {
+    int64_t ask(std::vector<int32_t>& ids, int reply = 3, int64_t turn = -1, int64_t message = -1, int64_t start = -1) {
         const int64_t n = (int64_t) ids.size(), from = kept.resume(ids);
-        kept.turn_at(turn);
+        kept.turn_at(turn, message, start);
+        stops.clear();
         check(from >= 0 && from < n && e.at == from, "a prompt is taken up before its last token");
         for (int64_t i = from; i < n;) {
             const bool last = i == n - 1;
@@ -95,12 +99,13 @@ struct Chat {
                 e.h ^= 0x5EEDull;
                 const int64_t back = kept.rewind();
                 check(back <= i && e.at == back && e.holds(kept.seq()), "a read given up leaves the last checkpoint");
-                return ask(ids, reply, turn);
+                return ask(ids, reply, turn, message, start);
             }
             if (far > 0 && !last) {
                 kept.inside(i, m, due);
                 int64_t done = 0;
                 for (const auto& d : due) {   // the engine writes a state when it has read up to it
+                    stops.push_back(i + d.first);
                     e.eval(ids.data() + i + done, d.first - done);
                     done = d.first;
                     if (d.second) e.save_state(d.second);
@@ -224,6 +229,90 @@ void last_turn() {
     e.ask(a);
     b = sys + head + text(4, 300) + head + think;
     check(e.ask(b) == 4096, "without the place, the checkpoint before the last token is past where they differ");
+}
+
+// The server also says where the prompt's last message begins and where the system prompt with the tools ends.  A new
+// chat goes on from the one, however long the chat before it got, and the same chat with another last message from the
+// other.  Both are beside the checkpoints a conversation keeps anyway.
+void named_places() {
+    const int64_t S = 5000;
+    const std::vector<int32_t> sys = text(1, (int) S), head = text(2, 3), think = text(3, 2), end = text(4, 2);
+    const auto size = [](const std::vector<int32_t>& v) { return (int64_t) v.size(); };
+
+    Chat c(options(64));
+    c.e.state = 1 << 20;
+    std::vector<int32_t> a = sys + text(5, 20) + head + think;
+    check(c.ask(a, 3, S + 20, S, S) == 0, "a first prompt is read from its start");
+    std::vector<int32_t> b = sys + text(6, 30) + head + think;
+    check(c.ask(b, 3, S + 30, S, S) == S, "another question on the same system prompt reads itself alone");
+
+    // the second chat goes on for 40 turns: its reply as it was written, the turn's end, then a message
+    std::mt19937 r(8);
+    int64_t message = 0;
+    for (int k = 0; k < 40; ++k) {
+        const int64_t reply_end = size(b);
+        message = reply_end + size(end);
+        b = b + end + text(100 + k, 50 + (int) (r() % 1000));
+        const int64_t turn = size(b);
+        b = b + head + think;
+        check(c.ask(b, 3, turn, message, S) == reply_end, "a next turn goes on from the reply");
+        check(std::find(c.stops.begin(), c.stops.end(), message) == c.stops.end(),
+              "a message that begins where the read starts does not break it");
+    }
+    std::vector<int32_t> edited(b.begin(), b.begin() + message);
+    edited = edited + text(200, 60) + head + think;
+    check(c.ask(edited, 3, message + 60, message, S) == message - size(end), "another last message reads itself alone");
+    std::vector<int32_t> fresh = sys + text(201, 25) + head + think;
+    check(c.ask(fresh, 3, S + 25, S, S) == S, "a new chat after a long one starts at the system prompt's end");
+
+    // what the long chat holds: six checkpoints of a MiB, those two and its rows, less than a MiB
+    Chat d(options(64));
+    d.e.state = 1 << 20;
+    b = sys + text(6, 30) + head + think;
+    d.ask(b, 3, S + 30, S, S);
+    for (int k = 0; k < 40; ++k) {
+        message = size(b) + size(end);
+        b = b + end + text(100 + k, 50 + (int) (r() % 1000));
+        const int64_t turn = size(b);
+        b = b + head + think;
+        d.ask(b, 3, turn, message, S);
+    }
+    std::vector<int32_t> other = text(202, 100);
+    d.ask(other);
+    check(d.kept.parked() == 1 && d.kept.parked_bytes() >> 20 == 8, "six checkpoints and the two beside them");
+
+    // a reply that comes back in other tokens: the chat goes on from the turn before, and the message is inside the read
+    Chat e(options(0));
+    a = sys + text(5, 20) + head + think;
+    e.ask(a, 3, S + 20, S, S);
+    b = sys + text(5, 20) + head + text(7, 300) + text(8, 400) + head + think;
+    const int64_t at = S + 20 + 3 + 300;
+    check(e.ask(b, 3, at + 400, at, S) == S + 20, "the next turn goes on from where the last one began");
+    std::vector<int32_t> again(b.begin(), b.begin() + at);
+    again = again + text(9, 50) + head + think;
+    check(e.ask(again, 3, at + 50, at, S) == at, "and another last message from where that one began");
+
+    // without the places
+    Chat f(options(0));
+    a = sys + text(5, 20) + head + think;
+    f.ask(a, 3, S + 20);
+    b = sys + text(6, 30) + head + think;
+    check(f.ask(b, 3, S + 30) == 4096, "a server that does not say has the checkpoint before the question's");
+
+    // a conversation that keeps one checkpoint, or none
+    CacheOptions few = options(0);
+    few.checkpoints = 1;
+    Chat g(few);
+    a = sys + text(5, 20) + head + think;
+    g.ask(a, 3, S + 20, S, S);
+    b = sys + text(6, 30) + head + think;
+    check(g.ask(b, 3, S + 30, S, S) == S, "the two are beside a single checkpoint too");
+    few.checkpoints = 0;
+    Chat h(few);
+    a = sys + text(5, 20) + head + think;
+    h.ask(a, 3, S + 20, S, S);
+    b = sys + text(6, 30) + head + think;
+    check(h.ask(b, 3, S + 30, S, S) == 0, "and a cache that is off keeps neither");
 }
 
 void limits() {
@@ -438,8 +527,9 @@ void any_order() {
                 if (what < 4) ids.resize(1 + rng() % ids.size());   // goes on from somewhere inside
                 ids = ids + text((int) rng(), (int) (rng() % 400));
             }
-            const int64_t turn = rng() % 2 ? (int64_t) (rng() % ids.size()) : -1;
-            c.ask(ids, (int) (rng() % 5), turn);
+            const auto place = [&] { return rng() % 2 ? (int64_t) (rng() % ids.size()) : -1; };
+            const int64_t turn = place(), message = place(), start = place();
+            c.ask(ids, (int) (rng() % 5), turn, message, start);
             chats.push_back(ids);
             check(c.kept.parked() <= (size_t) std::max(o.park_slots, 0), "no more parked than slots");
             check(c.kept.parked_bytes() <= ((size_t) o.park_mib << 20), "no more parked than the budget");
@@ -453,10 +543,18 @@ void any_order() {
 // state, and they are the ones that reading up to each checkpoint in turn leaves: where a prompt that goes on
 // from each place is taken up says which are there.
 void long_read() {
-    std::vector<int64_t> left[2];
+    std::vector<int64_t> left[2], named[2];
     const std::vector<int32_t> a = text(1, 31000);
     for (int way = 0; way < 2; ++way) {
         far = way ? 40000 : 0;
+        for (int64_t place = 950; place < 31000; place += 500) {   // with the places a server names
+            Chat c(options(0));
+            std::vector<int32_t> first = a;
+            c.ask(first, 3, 30900, 27000, 9000);
+            std::vector<int32_t> b(a.begin(), a.begin() + place + 1);
+            b = b + text(3, 5);
+            named[way].push_back(c.ask(b));
+        }
         for (int64_t place = 2048; place < 31000; place += 2048) {
             Chat c(options(0));
             c.e.state = 1 << 20;
@@ -472,6 +570,9 @@ void long_read() {
     const std::vector<int64_t> six = {0,     0,     0,     8192,  8192,  8192,  8192, 16384,
                                       16384, 16384, 22528, 22528, 22528, 28672, 30720};
     check(left[1] == six, "which are five of the fifteen inside, beside the one before the prompt's last token");
+    check(named[0] == named[1], "the same with the places a server names");
+    const auto has = [&](int64_t p) { return std::find(named[1].begin(), named[1].end(), p) != named[1].end(); };
+    check(has(9000) && has(27000) && has(30900), "which are among them");
 }
 
 // What is kept leaves the heap for a temporary file after a release, and reads back the same, before and after its
@@ -504,6 +605,7 @@ int main() {
         two_conversations();
         shared_start();
         last_turn();
+        named_places();
         limits();
         any_order();
     }

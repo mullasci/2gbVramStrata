@@ -9445,7 +9445,9 @@ static void way_dump(const char* kind, long long pos, const int32_t* tokens, con
 void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
     const bool picks = !next_ && std::exchange(eval_picks_, false) && want_logits && n == 1 && d_picks_;
     OnCard here(device_, split_);
-    head_note(tokens, n);
+    // A call of a read's: read() has noted the tokens.  Noted once more here, one the ring had given away in between came
+    // back, so that the rows on the card, and the last bits of Qwen4's logits, followed how much of the prompt was read.
+    if (read_depth_ == 0) head_note(tokens, n);
     try {
         run(tokens, n);
     } catch (...) {

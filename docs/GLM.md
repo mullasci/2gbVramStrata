@@ -272,7 +272,7 @@ goes on from where it stopped, and an edit goes back to the nearest checkpoint.
 | `--lock-experts` | off | the experts outside VRAM locked in RAM, so the system cannot drop them when another program wants the memory; Linux locks up to `ulimit -l`; not with `--ram-experts-mib` |
 | `--stage-ahead N` | 1024 | from N tokens, a batch copies those experts before the layer has chosen, as does every batch of a prompt of N tokens or more that is read several at a time; 0 = never |
 | `--cpu-share F` | as the times say | in a batch of fewer tokens than `--stage-ahead`, the share of the experts outside VRAM that the CPU computes while the others are copied: the ones the fewest tokens chose; 0 = none |
-| `--prompt-cache N` | 6 | checkpoints kept of a conversation; 0 = only a next turn is not read again |
+| `--prompt-cache N` | 6 | checkpoints kept of a conversation, and beside them two at places the server names: where the system prompt with the tools ends and where the last message begins; 0 = only a next turn is not read again |
 | `--prompt-cache-every N` | 2048 | a checkpoint every N prompt tokens, besides the one at a prompt's end; 0 = none |
 | `--conversation-cache-mib N` | 0 | RAM for parked conversations; 0 = off |
 | `--conversation-cache-slots N` | 4 | parked conversations at most |
@@ -323,4 +323,5 @@ three formats run within run-to-run scatter of each other (prompt 984.0 / 941.8 
   Linux.
 - Pictures. The model's image input is not read.
 - Several requests decoded together (`"parallel"`). Requests wait their turn.
-- `--prompt-cache-root` and `--turn-token`. Checkpoints are taken by position.
+- `--prompt-cache-root` and `--turn-token`. Checkpoints are taken by position, and where the server says that the
+  system prompt ends, the last message begins and the reply begins.

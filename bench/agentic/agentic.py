@@ -8,7 +8,7 @@ taken).  One JSON line a measurement goes to --out; stdout has a line a measurem
 many CPU threads the machine's other programs kept busy meanwhile; one or more, and the time is not the engine's alone.
 
     python3 bench/agentic/agentic.py a1 --engine BIN --model GGUF --tokenizer DIR --out a1.jsonl
-    python3 bench/agentic/agentic.py all ...       # a1 a2 a3 b1 b2 c1 c2 c3 d2, one after another
+    python3 bench/agentic/agentic.py all ...       # a1 a2 a3 b1 b2 b3 c1 c2 c3 d2, one after another
 
 The tests (docs/PLAN-2GB.md, "The agentic tests"):
   a1  load at 16k, 32k, 64k and 128k context, the attention caches in host RAM: VRAM and RAM, and the same with
@@ -20,6 +20,8 @@ The tests (docs/PLAN-2GB.md, "The agentic tests"):
       it, with side requests between them and after the server's restarts
   b1  20 turns, each adding 1-3k tokens of tool output: time to the first token and the tokens read a turn
   b2  an edited last message, and a side request between two turns: what the caches keep
+  b3  a3's two requests, ten of b1's turns, their last message exchanged for another, and a new chat with the same system
+      prompt: what each reads again of what the engine had read; every run a server of its own
   c1  decode speed and draft acceptance at temperature 1.0, top-k 20, top-p 0.95 against greedy
   c2  whether the draft changes what sampling gives: the first tokens' distribution with and without it
   c3  4k-8k-token answers with a thinking budget: the decode rate as the answer grows
@@ -135,7 +137,7 @@ class Server:
         self.engine_args = engine_args
         bind = ["--host", a.bind] if a.bind else []
         self.proc = subprocess.Popen([sys.executable, "-m", "serve.server", "--engine", "strata", "--config", str(cfg),
-                                      "--port", str(self.port)] + bind, cwd=REPO, stdout=open(self.log, "w"),
+                                      "--port", str(self.port)] + bind, cwd=a.serve or REPO, stdout=open(self.log, "w"),
                                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         t0, c0 = time.time(), cpu_s(self.proc.pid)
         while time.time() - t0 < 900:
@@ -318,6 +320,8 @@ class Out:
         self.f = open(path, "a", encoding="utf-8")
         self.base = {"model": Path(a.model).name, "engine": Path(a.engine).name, "dense_type": a.dense_type,
                      "preserve_thinking": a.preserve_thinking}
+        if a.serve:
+            self.base["serve"] = str(a.serve)
         if a.conversation_cache_mib:
             self.base.update(conversation_cache_mib=a.conversation_cache_mib,
                              conversation_cache_slots=a.conversation_cache_slots)
@@ -456,13 +460,15 @@ def t_a3w(a, out, logs):
             stop(srv)
 
 
-def tool_turns(srv: Server, n_turns: int, rng: random.Random, text: str):
+def tool_turns(srv: Server, n_turns: int, rng: random.Random, system: str | None = None, msgs: list | None = None):
     """b1's conversation, a generator: each turn the assistant asks for a file and the user returns 1-3k tokens of
-    it, then the model answers.  Yields (turn, request result, the tokens the turn added)."""
+    it, then the model answers.  Yields (turn, request result, the tokens the turn added).  `msgs`, a chat to go on
+    with under `system`, grows as the turns do."""
     files = [p for p in sorted((REPO / "src").rglob("*.cpp")) + sorted((REPO / "serve").glob("*.py"))
              if p.stat().st_size > 20_000]
-    system = agent_system(srv, 24576, f"b1-{time.time():.0f}")
-    msgs = [{"role": "user", "content": "Find where the engine picks its settings on a small card, and explain it."}]
+    if msgs is None:
+        system = agent_system(srv, 24576, f"b1-{time.time():.0f}")
+        msgs = [{"role": "user", "content": "Find where the engine picks its settings on a small card, and explain it."}]
     for turn in range(1, n_turns + 1):
         f = files[rng.randrange(len(files))]
         want = rng.randint(1024, 3072)
@@ -482,7 +488,7 @@ def t_b1(a, out, logs):
     """20 turns of tool output: the tokens read a turn should be the turn's own, not the whole context."""
     srv = Server(a, "b1", long_args(a), logs)
     try:
-        for turn, r, added in tool_turns(srv, 20, random.Random(1), corpus(2)):
+        for turn, r, added in tool_turns(srv, 20, random.Random(1)):
             out("b1", turn=turn, added_tokens=added, prompt_tokens=r["prompt_tokens"], reused=r["reused"],
                 read=(r["prompt_tokens"] or 0) - (r["reused"] or 0), ttft_s=r["ttft_s"], prompt_ms=r["prompt_ms"],
                 decode_tok_s=r["decode_tok_s"])
@@ -515,6 +521,37 @@ def t_b2(a, out, logs):
             ttft_s=r4["ttft_s"])
     finally:
         srv.stop()
+
+
+def t_b3(a, out, logs):
+    """What the engine reads again when a request leaves the last one's prompt early: at the end of the system prompt, right
+    after another question on it and after a long chat, and at the last message."""
+    for run in range(1, a.runs + 1):
+        srv = Server(a, "b3", long_args(a), logs)
+        try:
+            system = agent_system(srv, 24576, f"b3-{run}-{time.time():.0f}")
+
+            def record(step: str, r: dict, **kw):
+                out("b3", run=run, step=step, prompt_tokens=r["prompt_tokens"], reused=r["reused"],
+                    read=(r["prompt_tokens"] or 0) - (r["reused"] or 0), ttft_s=r["ttft_s"], prompt_ms=r["prompt_ms"],
+                    decode_tok_s=r["decode_tok_s"], others=r["others"], **kw)
+
+            def ask(step: str, messages: list):
+                record(step, srv.ask(messages, system=system, tools=TOOLS, max_tokens=64))
+
+            ask("the first request", [{"role": "user", "content": "Which test checks the planner's VRAM sums?"}])
+            msgs = [{"role": "user", "content": "Find where the engine picks its settings on a small card, and explain it."}]
+            ask("another question", msgs)
+            for turn, r, added in tool_turns(srv, 10, random.Random(1), system, msgs):
+                record("a turn", r, turn=turn, added_tokens=added)
+            asked = msgs[:-2]   # the last turn's request: what follows is the model's answer to it and the next "Go on."
+            last = {"type": "tool_result", "tool_use_id": asked[-1]["content"][0]["tool_use_id"],
+                    "content": "Stopped by the user. Say what you have found so far."}
+            ask("another last message", asked[:-1] + [{"role": "user", "content": [last]}])
+            ask("a new chat", [{"role": "user", "content": "Name the file that holds the Pascal products."}])
+            out("b3", run=run, step="memory", **srv.memory())
+        finally:
+            srv.stop()
 
 
 PROMPTS = {  # the benchmark's p1-p3 as chat text
@@ -670,11 +707,11 @@ def t_f1(a, out, logs):
     """b1's turns for --hours hours, a new conversation when one passes 100k tokens."""
     srv = Server(a, "f1", long_args(a), logs)
     t_end = time.time() + a.hours * 3600
-    session, rng, text = 0, random.Random(7), corpus(3)
+    session, rng = 0, random.Random(7)
     try:
         while time.time() < t_end:
             session += 1
-            for turn, r, added in tool_turns(srv, 200, rng, text):
+            for turn, r, added in tool_turns(srv, 200, rng):
                 out("f1", session=session, turn=turn, elapsed_min=round((time.time() - (t_end - a.hours * 3600)) / 60, 1),
                     prompt_tokens=r["prompt_tokens"], read=(r["prompt_tokens"] or 0) - (r["reused"] or 0),
                     ttft_s=r["ttft_s"], decode_tok_s=r["decode_tok_s"], **srv.memory())
@@ -684,8 +721,8 @@ def t_f1(a, out, logs):
         srv.stop()
 
 
-TESTS = {"a1": t_a1, "a2": t_a2, "a3": t_a3, "a3w": t_a3w, "b1": t_b1, "b2": t_b2, "c1": t_c1, "c2": t_c2, "c3": t_c3,
-         "d2": t_d2, "f1": t_f1}
+TESTS = {"a1": t_a1, "a2": t_a2, "a3": t_a3, "a3w": t_a3w, "b1": t_b1, "b2": t_b2, "b3": t_b3, "c1": t_c1, "c2": t_c2,
+         "c3": t_c3, "d2": t_d2, "f1": t_f1}
 
 
 def main(argv=None):
@@ -709,6 +746,8 @@ def main(argv=None):
     ap.add_argument("--samples", type=int, default=300, help="c2's answers each way")
     ap.add_argument("--c2-prompts", default="fruit,story", help="c2's prompts, of " + ",".join(C2_PROMPTS))
     ap.add_argument("--hours", type=float, default=3.0, help="f1's length")
+    ap.add_argument("--serve", type=Path, default=None,
+                    help="another checkout whose serve/ to start, to compare with; the texts stay this one's")
     ap.add_argument("--out", required=True, help="JSON lines, appended")
     ap.add_argument("--logs", default=None, help="the servers' logs and configs (default: beside --out)")
     a = ap.parse_args(argv)

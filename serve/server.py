@@ -163,8 +163,9 @@ EFFORT_TEXT = {"low": "Reasoning effort is set to low. Keep your thinking brief 
                         "clarity in the final answer."}
 VISION_START = "<|vision_start|>"
 # The tokens that open a chat turn in each call format's template.  The last one in a prompt begins the reply's
-# turn: strata-fourgbvram keeps a checkpoint there (turn_at), which the chat's next request goes on from.  The first one of
-# another role than the first turn's ends the system prompt with the tools, which "warm_start" keeps.
+# turn: strata-fourgbvram keeps a checkpoint there (turn_at), which the chat's next request goes on from.  The one before it
+# begins the last message (message_at).  The first one of another role than the first turn's ends the system prompt with
+# the tools (start_end()): a checkpoint there too (start_at), and what "warm_start" keeps.
 TURN_OPENERS = {"function": ("<|im_start|>",), "gemma": ("<|turn>",),
                 "glm": ("<|system|>", "<|developer|>", "<|user|>", "<|assistant|>", "<|observation|>"),
                 "dsml": ("<｜User｜>", "<｜Assistant｜>"), "lfm2": ("<|im_start|>",),
@@ -173,6 +174,7 @@ TURN_OPENERS = {"function": ("<|im_start|>",), "gemma": ("<|turn>",),
 # one token (<system>, <user> and <tool_response> are text)
 TURN_OPENERS_OF_PRE = {"laguna": ("<assistant>",), "hunyuan-dense": ("<｜hy_User｜>", "<｜hy_Assistant｜>")}
 WARM_MIN_TOKENS = 2048           # a shorter prompt start is quick to read again: not kept
+PLACE_MIN_TOKENS = 256           # and one this short gets no checkpoint of its own (StrataEngine.places_key())
 # #606: a reply that repeats one token this many times in a row is ended there ("length"): a model in a loop, or a
 # broken state that answers one token forever (an issue saw 36,689 tokens of "!"). The config's "repeat_stop_tokens"
 # sets it; 0 turns it off.
@@ -188,6 +190,16 @@ REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my 
 # #7084: Inkling's thinking budget stays armed after a wrap-up so a reopened thinking turn stays bounded.
 INKLING_REWRAP_BUDGET = 512
 INKLING_ANSWER_OPENER = "<|message_model|><|content_text|>"
+
+
+def start_end(ids, turn_ids) -> int | None:
+    """Where a prompt's start ends, the system prompt with the tools, which every chat of an agent begins with: the opener
+    of the next turn ends the first one.  A turn of the same role (the same opener and the same token after it) is still the
+    start: Qwen4's template writes the tools in a system turn of its own and the request's system prompt in a second one.
+    None: there is no turn, or none of another role."""
+    opens = (i for i, t in enumerate(ids) if t in turn_ids)
+    head = next(opens, None)
+    return next((i for i in opens if ids[i:i + 2] != ids[head:head + 2]), None)
 
 
 def closed_with(text: str, think_end: str) -> str:
@@ -1537,6 +1549,16 @@ class StrataEngine:
         at = next((i for i in range(len(ids) - 1, 0, -1) if ids[i] in self.turn_ids), None)
         return f" turn_at={at}" if at is not None else ""
 
+    def places_key(self, ids) -> str:
+        """Two more places strata-fourgbvram keeps a checkpoint at.  `message_at=POS`: where the message before the reply's
+        turn begins, for the same chat with another last message (it was edited, or a client asks something beside the
+        chat).  `start_at=POS`: where the system prompt with the tools ends (start_end()), which the client's next new chat
+        goes on from.  Not in the first PLACE_MIN_TOKENS, which are quick to read again.  The Qwen3.8 engine skips both."""
+        opens = (i for i in range(len(ids) - 1, 0, -1) if ids[i] in self.turn_ids)
+        next(opens, None)                               # the reply's own turn: turn_key()
+        places = {"message_at": next(opens, None), "start_at": start_end(ids, self.turn_ids)}
+        return "".join(f" {k}={at}" for k, at in places.items() if at is not None and at >= PLACE_MIN_TOKENS)
+
     def _send(self, text: str):
         btrace("send>", text[:60])
         try:
@@ -2289,7 +2311,7 @@ class StrataEngine:
         self.reused = 0
         self.prefill_tok_s_mean = None
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
-        keys = self.sampling_keys(sampling or {}) + self.turn_key(ids)
+        keys = self.sampling_keys(sampling or {}) + self.turn_key(ids) + self.places_key(ids)
         grammar = grammar_api.engine_key((sampling or {}).get(grammar_api.REQUEST_KEY)) + \
             grammar_api.gprompt_key((sampling or {}).get(grammar_api.GPROMPT_KEY))
         head = f"GENI {int(max_new)}{keys} {embeddings}{grammar}" if embeddings else f"GEN {int(max_new)}{keys}{grammar}"
@@ -4067,12 +4089,7 @@ class Service:
         or a folder written near its end) keeps that common start: it is what the next chat begins with as well, and
         the session file made of it (pin_start()) ends where a chat can go on from.  `seed`: the first turn is the
         config's own ("warm_start": "FILE"); it replaces a kept start that is not a part of it."""
-        opens = (i for i, t in enumerate(ids) if t in self.turn_ids)
-        head = next(opens, None)
-        # The next turn's opener ends the first turn.  A turn of the same role (the same opener and the same token after
-        # it) is still the start: Qwen4's template writes the tools in a system turn of its own and the request's system
-        # prompt in a second one.
-        end = next((i for i in opens if ids[i:i + 2] != ids[head:head + 2]), None)
+        end = start_end(ids, self.turn_ids)
         if end is None:
             return
         first, kept = ids[:end], self.warm_ids or []
