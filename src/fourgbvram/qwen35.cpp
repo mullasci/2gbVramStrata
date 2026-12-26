@@ -69,6 +69,15 @@ void ple_conv(const float*, const float*, const float*, const float*, float*, fl
 void gdn_sigmoid_gate(bool on) {
     if (on) no_qwen4();
 }
+void qsa_store(const float*, void*, int64_t, int, int, void*) { no_qwen4(); }
+void qsa_pool(const void*, float*, int, int, int, void*) { no_qwen4(); }
+void qsa_score(const float*, const float*, float*, int, int, int, int, int, void*) { no_qwen4(); }
+void qsa_select(const float*, int, int64_t, int, int, int, int32_t*, int, int*, void*) { no_qwen4(); }
+void qsa_gather(const void*, size_t, int, const int32_t*, int, const int*, int, int, void*, int, void*) { no_qwen4(); }
+void qsa_gather_ring(const void*, int, const void*, int64_t, size_t, int, const int32_t*, int, const int*, int, int, void*,
+                     int, void*) {
+    no_qwen4();
+}
 #endif
 
 void Qwen35::begin_pass() {

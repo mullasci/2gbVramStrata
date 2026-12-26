@@ -249,8 +249,13 @@ target_compile_definitions(strata_metal_kernels PRIVATE
   STRATA_METAL_DATA_DEFAULT="${STRATA_ROOT}/data")
 target_link_libraries(strata_metal_kernels PUBLIC strata_metal_host mtl_rt)
 
+# request grammars, which both engines' programs use (cmake/strata_grammar.cmake's sources; its paths are the main tree's)
+add_library(strata_grammar STATIC ${S}/program/grammar/grammar.cpp ${S}/program/grammar/guard.cpp ${S}/program/grammar/json_schema.cpp
+  ${S}/program/grammar/schema.cpp ${S}/program/grammar/schema_convert.cpp)
+target_include_directories(strata_grammar PUBLIC ${STRATA_ROOT}/include)
+
 add_executable(strata ${S}/program/generate.cpp)
-target_link_libraries(strata PRIVATE strata_metal_kernels strata_metal_host strata_metal_kernels)
+target_link_libraries(strata PRIVATE strata_metal_kernels strata_metal_host strata_metal_kernels strata_grammar)
 # the decode window on its own (probe/window_probe.cpp): the engine's process state without the engine, for looking at a Metal fault
 add_executable(window_probe probe/window_probe.cpp)
 target_link_libraries(window_probe PRIVATE strata_metal_kernels strata_metal_host strata_metal_kernels)
@@ -277,7 +282,7 @@ if(STRATA_METAL_POLY)
     ${S}/core/conversation_memory.cpp ${S}/core/conversation_file.cpp ${S}/spec/draft_policy.cpp
     ${S}/spec/suffix_drafter.cpp)
   # the CPU experts' rows and the tensor types read on the host are the Strata quant layer's: no ggml
-  target_link_libraries(strata-fourgbvram PRIVATE strata_fourgbvram_metal_kernels strata_quant)
+  target_link_libraries(strata-fourgbvram PRIVATE strata_fourgbvram_metal_kernels strata_quant strata_grammar)
   target_compile_definitions(strata-fourgbvram PRIVATE STRATA_VERSION="0.2.0-metal-fourgbvram")
   set_source_files_properties(${S}/fourgbvram/norm_q8_test.cu PROPERTIES LANGUAGE CXX)
   add_executable(fourgbvram_norm_q8_metal_test ${S}/fourgbvram/norm_q8_test.cu)
