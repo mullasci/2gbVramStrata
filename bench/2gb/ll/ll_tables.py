@@ -7,7 +7,9 @@ READ = [("llama.cpp, the file as it is", None, None), ("llama.cpp, the engine's 
         ("the engine: a prompt of 1,024 tokens, then token by token", D + "q36--e.tsv", "e"), ("the engine: every token by itself", D + "q36--d.tsv", "d"),
         ("the engine: every token in batches", D + "q36--bx.tsv", "bx"), ("exact, with the engine's values at the first 1,023 positions", D + "q36--p.tsv", "p"),
         ("the engine, prompt batches of 256", E2 + "q36--q36-engine-batch256.tsv", None), ("the engine, 16-bit caches, batches of 256", E2 + "q36--q36-engine-fp16.tsv", None),
-        ("llama.cpp's output matrix on the engine's last layer", D + "q36--f.tsv", "f"), ("the exact output matrix on the engine's last layer", D + "q36--g.tsv", "g")]
+        ("llama.cpp's output matrix on the engine's last layer", D + "q36--f.tsv", "f"), ("the exact output matrix on the engine's last layer", D + "q36--g.tsv", "g"),
+        ("exact, with the engine's error in the GDN layers", D + "q36--ig.tsv", "ig"), ("exact, with the engine's error in the attention layers", D + "q36--ia.tsv", "ia"),
+        ("exact, with the engine's error in the experts", D + "q36--ix.tsv", "ix")]
 def col(path, c, n=N): return [float(l.split("\t")[c]) for l in open(path)][:n]
 rng = random.Random(1); pct = lambda v: 100 * (math.exp(v) - 1)
 def over(a, b):
@@ -25,7 +27,7 @@ for name, path, key in READ:
     if key: v = sorted(col(D + "x--%s.tsv" % key, 2)); kl = "%.4f / %.5f" % (sum(v) / N, v[N // 2])
     print("| %s | %.3f | %s | %s | %.3f | %s / %s |" % (name, math.exp(-sum(y) / N), o, kl, ab, f"{w:,}", f"{b:,}"))
 print("\n| One reading, another | The second's perplexity over the first's (95%) |\n|---|---|")
-for a, b in (("l", "e"), ("d", "e"), ("l", "d"), ("e", "bx"), ("d", "bx"), ("p", "e"), ("e", "g")):
+for a, b in (("l", "e"), ("d", "e"), ("l", "d"), ("e", "bx"), ("d", "bx"), ("p", "e"), ("e", "g"), ("ig", "g"), ("ia", "g"), ("ix", "g"), ("ig", "ix"), ("ia", "ix"), ("ia", "ig")):
     if a in S and b in S: print("| %s, %s | %s |" % (a, b, over(S[a], S[b])[0]))
 KIND = ("GDN", "attention", "experts"); kind = lambda p, il: 2 if p else int(il % 4 == 3)
 def errors(name):

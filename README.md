@@ -113,8 +113,8 @@ Every planned milestone is done, and both models work with contexts of up to 131
 
 ## What is open
 
-1. **Why Qwen3.6 scores a little worse here than in llama.cpp.** A comparison layer by layer found no faulty layer. The search
-   goes on.
+1. **Why Qwen3.6 scores a little worse here than in llama.cpp.** A comparison layer by layer found no faulty layer, and
+   small errors can move the score of one text by 3–4% either way. So it may be chance; that is not settled.
 2. **More exact reading in batches.** A shortcut in llama.cpp's kernels, which the engine uses for prompts, makes their rounding
    errors two to three times as large as need be. It is the next thing to try.
 3. **Several answers at once with Qwen4.** The engine does one at a time.

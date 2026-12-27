@@ -370,7 +370,9 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 **To try next,** in this order (as decided on 27 December):
 
 1. **The search for the cause of Qwen3.6's loss** (among the open points below): the engine's errors put into the exact reading,
-   one kind of part at a time.
+   one kind of part at a time. **Done on 27 December, and it names no part:** GDN alone costs 3.1%, attention alone 3.8%, the
+   experts alone *gain* 3.6%, all together cost 3.3%. So errors of this size can move this text's score either way, and the loss
+   may be chance. Next: the same errors with signs drawn at random, several times, to see how far chance goes.
 2. **Prompt batches without the shortcut in llama.cpp's kernels.** They take a block's sum before the inputs are rounded, which
    makes the error of a product 2.3 to 3.2 times as large in a calculation (Appendix AD). On the card it is 2.2 to 3 times that
    of the other formats (`fourgbvram_mmq_paths_test`, above). The engine could sum the rounded inputs instead
@@ -386,7 +388,7 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
   and most likely llama.cpp's own rounding.
 - **What makes Qwen3.6 a little worse in the engine than in llama.cpp with the same weights:** 3.3 to 5.0% in perplexity over
   16,384 tokens of code (step 17). It is not the draw of a reading, the 8-bit attention caches, the output matrix, the prompt
-  batches alone or a large fault in one layer (step 18). The search goes on (above).
+  batches alone or a large fault in one layer (step 18). No kind of part carries it alone (above).
 - **Does Qwen3.6 doubt the same places without its quantization to four bits?** llama.cpp does with the same file (Appendix AB),
   so it is the model or the file. A file with more bits a weight would tell; the ML350 has none.
 - **A bar of its own for Qwen4's guesses** (the standing gate, below).

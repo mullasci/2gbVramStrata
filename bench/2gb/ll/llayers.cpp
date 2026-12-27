@@ -8,6 +8,9 @@
 // --record   what each part adds, in the recording's format.
 // --stats    with --states: this run's parts (x) against the recorded ones (e) and, --also, another program's on the same inputs (l):
 //            PREFIX.tsv, a line a layer and part: sums over all positions; PREFIX.f32, |x|2 |e-x|2 |l-x|2 a position ([part][layer][pos][3]).
+// --errors E X --kinds gax [--scale F]   the run goes its own way from its own inputs, but what each part of the kinds named adds (g GDN,
+//            a attention, x experts) gets another program's error on top: E, what that program's parts added (a recording), less X, the exact
+//            parts on the same inputs (--exact --states E --record X), times F (1).
 // Reads in batches of 512, as e2.sh's reference.   g++ -O3 -march=native -std=c++17 -pthread, with llama.cpp's headers, -lllama -lggml -lggml-base -lggml-cpu
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
@@ -91,7 +94,7 @@ struct States {
 struct Sums { double x2 = 0, e2 = 0, l2 = 0, ex2 = 0, lx2 = 0, el2 = 0, exx = 0, lxx = 0, exlx = 0; std::vector<double> me, ml, mx; };
 struct Run {
     int width = 0, nl = 0, n = 0, pos = 0, m = 0, upto = -1, until = 1 << 30;
-    States e, l; bool force = false, also = false;
+    States e, l; bool force = false, also = false; std::string kinds; float scale = 1;
     std::vector<float> r;                 // the recorded run's residual stream at the batch's rows
     std::vector<Sums> sums; std::vector<float> per; FILE* rec = nullptr; long seen = 0;
 };
@@ -135,6 +138,11 @@ bool on_tensor(ggml_tensor* t, bool ask, void* user) {
                 float* q = &R.per[((size_t) (part * R.nl + il) * R.n + R.pos + i) * 3]; q[0] = (float) x2; q[1] = (float) ex2; q[2] = (float) lx2;
             }
         }
+        if (!R.kinds.empty() && R.kinds.find(part ? 'x' : (il + 1) % 4 == 0 ? 'a' : 'g') != std::string::npos)
+            for (int i = 0; i < R.m; ++i) {
+                const float *e = R.e.row(part, il, R.pos + i), *x = R.l.row(part, il, R.pos + i); float* q = v + i * w;
+                for (size_t k = 0; k < w; ++k) q[k] += R.scale * (e[k] - x[k]);
+            }
         return true;
     }
     if (!R.force) return true;
@@ -150,11 +158,12 @@ bool on_tensor(ggml_tensor* t, bool ask, void* user) {
 
 int main(int argc, char** argv) {
     if (argc < 3) return 2;
-    std::string logits, states, also, stats, record; int from = 0, upto = -1, until = 1 << 30; bool ex = false;
+    std::string logits, states, also, stats, record, errors, right, kinds; float scale = 1; int from = 0, upto = -1, until = 1 << 30; bool ex = false;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i]; const auto val = [&] { if (++i >= argc) die(a + " needs a value"); return std::string(argv[i]); };
         if (a == "--exact") ex = true; else if (a == "--logits") logits = val(); else if (a == "--from") from = std::stoi(val()); else if (a == "--states") states = val();
-        else if (a == "--upto") upto = std::stoi(val()); else if (a == "--until") until = std::stoi(val()); else if (a == "--record") record = val(); else if (a == "--also") also = val(); else if (a == "--stats") stats = val(); else die("unknown " + a);
+        else if (a == "--upto") upto = std::stoi(val()); else if (a == "--until") until = std::stoi(val()); else if (a == "--record") record = val(); else if (a == "--also") also = val(); else if (a == "--stats") stats = val();
+        else if (a == "--errors") { errors = val(); right = val(); } else if (a == "--kinds") kinds = val(); else if (a == "--scale") scale = std::stof(val()); else die("unknown " + a);
     }
     std::ifstream f(argv[2]); const std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); std::vector<llama_token> ids;
     for (const char* p = s.c_str(); *p;) { char* e; const long x = std::strtol(p, &e, 10); if (e == p) { ++p; continue; } ids.push_back((llama_token) x); p = e; }
@@ -166,6 +175,8 @@ int main(int argc, char** argv) {
     Run R; R.width = llama_model_n_embd(m); R.nl = 40; R.n = n; R.upto = upto < 0 ? R.nl - 1 : upto; R.until = until;
     if (!states.empty()) { R.force = true; R.e.open(states.c_str(), R.nl, n, R.width); }
     if (!also.empty()) { R.also = true; R.l.open(also.c_str(), R.nl, n, R.width); }
+    if (errors.empty() != kinds.empty() || (!errors.empty() && R.force)) die("--errors needs --kinds, and no --states");
+    if (!errors.empty()) { R.e.open(errors.c_str(), R.nl, n, R.width); R.l.open(right.c_str(), R.nl, n, R.width); R.kinds = kinds; R.scale = scale; }
     if (!stats.empty()) { if (!R.force) die("--stats needs --states"); R.sums.resize((size_t) 2 * R.nl); R.per.assign((size_t) 2 * R.nl * n * 3, 0.f); }
     if (!record.empty() && !(R.rec = std::fopen(record.c_str(), "wb"))) die("cannot write " + record);
     llama_context_params cp = llama_context_default_params();

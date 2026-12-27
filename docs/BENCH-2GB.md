@@ -688,6 +688,23 @@ yardstick is **the exact reading**: llama.cpp's own steps with the same weights,
   and that was not tried.
 - **The output matrix is not the cause:** the exact one in its place changes nothing.
 
+On 27 December the engine's errors were put into the exact reading, one kind of part at a time. Everything else stayed exact:
+
+| The engine's errors in | Perplexity over the exact one's (95%) |
+|---|---|
+| the GDN layers alone | +3.1% (+1.6 to +5.1) |
+| the attention layers alone | +3.8% (+2.3 to +5.4) |
+| the experts alone | -3.6% (-5.1 to -2.3) |
+| all three | +3.3% (+1.5 to +5.4) |
+
+- **No single kind carries the loss.** The errors of the GDN layers or of the attention layers alone cost as much as all of them
+  together. Those of the experts gain about as much.
+- **An error can move the score of this text by 3 to 4% either way.** The experts' errors cannot make the model better, so their
+  gain must be chance or a feature of this text. The engine's loss may be the same thing. The intervals do not cover this:
+  they allow for another text, not for other errors of the same size.
+- **So it is not settled whether the engine has a fault here.** Errors of the same size with other signs, put in several times,
+  would show how far the score moves by chance. That was not done.
+
 ### 4.29 What is next
 
 Every step of the plan's order of work is done ([docs/PLAN-2GB.md](PLAN-2GB.md)); what is open is listed after it.
@@ -952,7 +969,7 @@ On the ML350, under `~/2gbvram/`:
 | The other readings (section 4.25) | `copy/`: `len-*.jsonl` (seven places at each length, a line each), `whole-*.tsv` (every token of four right copies at four lengths), `deep-q36-fp16.jsonl`, `deep-q36-q8_0-once.jsonl`, `deep-q4-q8_0-once.jsonl` and `deep-q4-q8_0.jsonl` with their folders in `deep/` (the greedy copies at the full length), `deep-q36-again.jsonl` and `deep/q36-again/` (after a second read of the file), `ll-q5k.tsv`, `ll-q5k.err` and `ll.md` (llama.cpp), `log/len-*.err` (the engine's own lines), `len-first.txt`, `len.txt`, `whole.txt`, `whole2.txt` and `three.txt` |
 | The two checkpoints (section 4.26) | `ck/`: `b3-before.jsonl` and `b3.jsonl` (each request, a line) with the servers' logs beside them, `night.txt` (every check and run), `ck-first.txt` (the same-answer check before the head ring's fix), `diag-fixed.txt`, `gate/` |
 | Qwen3.6 in two more readings (section 4.27) | `i5/e2/`, beside the first reading's |
-| Layer by layer (section 4.28) | `ll/`: `ll.txt`, `ll2.txt` and `ll3.txt` (every pass, a line), `out/` (each position's distance from its references, TSV; each part's errors, `stats*.tsv` and `stats*.f32`; `tables.md`), `smoke/`. The recorded values, 47 GB, are on the data disk |
+| Layer by layer (section 4.28) | `ll/`: `ll.txt`, `ll2.txt`, `ll3.txt` and `ll4.txt` (every pass, a line), `out/` (each position's distance from its references, TSV; each part's errors, `stats*.tsv` and `stats*.f32`; `tables.md`), `smoke/`. The recorded values, 47 GB, are on the data disk |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -4956,6 +4973,10 @@ December 2026, 22:00, to 27 December, 01:48 (the ML350's clock).
   positions; they cover the choice of text, not another draw of the rounding.
 - **One pass was run twice.** The first "every token by itself" was compared one position off, by a mistake in `ll.sh`; its
   numbers were not used.
+- **One kind of part at a time** (27 December, 08:28 to 10:43, passes `r`, `ig`, `ia` and `ix`, 27 to 32 minutes each): the exact
+  reading on its own inputs. After every part of the chosen kind, the engine's error is added: what the engine's part gave less
+  what the exact part gives on the engine's inputs. On 700 tokens (`smoke2.sh`), no errors gave the exact reading and all of
+  them gave the exact reading on the engine's inputs (g), as they should.
 
 ### The readings
 
@@ -4971,6 +4992,9 @@ December 2026, 22:00, to 27 December, 01:48 (the ML350's clock).
 | the engine, 16-bit caches, batches of 256 | 4.578 | +4.8% (+3.2 to +6.8) | – | 0.166 | 9,001 / 5,867 |
 | llama.cpp's output matrix on the engine's last layer | 4.510 | +3.3% (+1.5 to +5.4) | 0.0895 / 0.00181 | 0.160 | 8,510 / 6,350 |
 | the exact output matrix on the engine's last layer | 4.509 | +3.3% (+1.5 to +5.4) | 0.0894 / 0.00172 | 0.159 | 8,483 / 6,350 |
+| exact, with the engine's error in the GDN layers | 4.504 | +3.1% (+1.6 to +5.1) | 0.0761 / 0.00135 | 0.142 | 8,838 / 6,046 |
+| exact, with the engine's error in the attention layers | 4.531 | +3.8% (+2.3 to +5.4) | 0.0565 / 0.00121 | 0.128 | 9,411 / 5,381 |
+| exact, with the engine's error in the experts | 4.209 | -3.6% (-5.1 to -2.3) | 0.0599 / 0.00144 | 0.128 | 6,833 / 7,882 |
 
 "Worse / better at": the positions where the next token of the text is less or more likely than in the exact reading.
 
@@ -4991,6 +5015,9 @@ December 2026, 22:00, to 27 December, 01:48 (the ML350's clock).
 - **What the prompt read leaves behind does no harm that can be measured:** the exact reading that goes on from the engine's
   first 1,023 positions is not worse than the exact one.
 - **The output matrix is not the cause:** llama.cpp's or the exact one on the engine's last layer gives the engine's perplexity.
+- **One kind of part at a time:** the errors of GDN and of attention each cost about what all three cost together, and the
+  experts' gain as much. In log-probability a token the three are 0.031, 0.037 and -0.037. Their sum, 0.031, is close to the
+  0.032 of all together. The signs hold in each quarter of the text, so each is a lean over the whole text, not one bad place.
 
 ### Each part's own error
 
@@ -5077,5 +5104,7 @@ matrices with random inputs; "uneven" has one value in 64 ten times as large:
 
 ### What is still open
 
-Which errors cost the right token its probability. The next test would put the engine's errors into the exact reading for one
-kind of part at a time: GDN, attention, experts. It was not made.
+Whether the engine's loss is a fault or chance. The experts' errors make the score better by 3.6%, which no error can do by
+design, so errors of this size can move this text's score by several percent either way. The next test would be the exact
+reading with the engine's errors, each part's with a sign drawn at random, several times. If the engine's 3.3% lies within the
+spread of those, there is nothing to find on this text. If it lies outside, GDN and attention are where to look.
