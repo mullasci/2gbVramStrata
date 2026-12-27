@@ -350,6 +350,10 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
     Appendix Z): read again in two other settings, Qwen3.6 is 3.3 to 5.0% behind on the same text each time, so it does not look
     like chance, and with attention caches in 16 bits it is no better. The loss is in public source files, not measurable in
     this repository's own. The cause is open.
+18. **Where does Qwen3.6's loss come from? Layer by layer against llama.cpp.** Done on 26 December (`docs/BENCH-2GB.md`, section
+    4.28 and Appendix AD): no part of any layer stands out. Token by token each is closer to exact products than llama.cpp's,
+    and still the engine's perplexity is 3 to 5% above the exact one, where llama.cpp's is not. Text read in batches throughout
+    is 8% above. The cause is open.
 
 **Open after these:**
 
@@ -358,10 +362,13 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 - **What is left of the 2-bit Qwen4 file's distance from llama.cpp beyond its rounding,** 0.003 nats: llama.cpp's coarser
   product in the hyper-connections' gate fits it (Appendix N), but was not tested by itself. It is small,
   and most likely llama.cpp's own rounding.
-- **What makes Qwen3.6 a little worse in the engine than in llama.cpp with the same weights:** a perplexity 1.0 to 1.5% higher
-  over 16,384 tokens of code away from passages that come again, 3.3 to 5.0% with them, in all three readings, and nothing of it
-  with Qwen4 (step 17). Neither the draw of a reading nor the 8-bit attention caches explain it. Next would be a comparison with
-  llama.cpp layer by layer.
+- **What makes Qwen3.6 a little worse in the engine than in llama.cpp with the same weights:** 3.3 to 5.0% in perplexity over
+  16,384 tokens of code (step 17). It is not the draw of a reading, the 8-bit attention caches, the output matrix, the prompt
+  batches alone or a large fault in one layer (step 18). Next would be the exact reading with the engine's errors in one kind of
+  part at a time: GDN, attention, experts.
+- **Smaller errors when a prompt is read in batches:** llama.cpp's kernels take a block's sum before the inputs are rounded,
+  which makes the error of a product 2.3 to 3.2 times as large in a calculation (Appendix AD). The engine could sum the rounded
+  inputs instead. Not tried; it would have to be measured for speed, for the perplexity in batches and with the quality gate.
 - **Does Qwen3.6 doubt the same places without its quantization to four bits?** llama.cpp does with the same file (Appendix AB),
   so it is the model or the file. A file with more bits a weight would tell; the ML350 has none.
 - **A bar of its own for Qwen4's guesses** (the standing gate, below).

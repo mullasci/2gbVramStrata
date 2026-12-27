@@ -660,9 +660,34 @@ with the prompt in smaller batches, which rounds another way, and with the atten
 - **The loss is in the text from llama.cpp's repository,** six files: +1.7% (1.0 to 2.3) away from the difficult places. In this
   repository's two files it is too small to measure: +0.15% (−0.24 to 0.60). The six were public long before, so the model may know
   them by heart, where a small error costs the most; two files are few to say so.
-- **Qwen4 has no such loss,** in either group. The cause is not known.
+- **Qwen4 has no such loss,** in either group. Section 4.28 looks for the cause.
 
-### 4.28 What is next
+### 4.28 Layer by layer, no part of the engine stands out
+
+On 26 December every layer of the engine was set against llama.cpp's on the same text ([Appendix AD](#appendix-ad)). The
+yardstick is **the exact reading**: llama.cpp's own steps with the same weights, but with every product of a quantized matrix in
+32-bit floats, without rounding the inputs to 8 bits as both programs do. One run each:
+
+| Reading | Perplexity over the exact one's (95%) | Error of a GDN layer |
+|---|---|---:|
+| llama.cpp | -0.1% (-2.2 to +1.9) | 3.5% |
+| the engine, 1,024 tokens in batches and the rest one by one | +3.3% (+1.5 to +5.3) | 4.0%, then 1.5% |
+| the engine, every token by itself | +5.3% (+3.4 to +7.6) | not recorded |
+| the engine, every token in batches | +8.3% (+6.1 to +10.8) | 4.1% |
+
+- **No layer shows a fault.** Given the same inputs, each of the 80 parts (40 layers, each before its experts and its
+  experts) is closer to the exact one in the engine than in llama.cpp, when tokens go one by one. A wrong step in one of them
+  would stand out.
+- **Yet the engine scores worse, and why is still open.** What is left are small errors that add up through the layers. In
+  the engine they cost the right token some of its probability; llama.cpp's are larger and cost nothing here. llama.cpp has one
+  reading, so luck may have a part in that.
+- **Batches are not the root of it, but they add to it.** Without any batch the loss is there too. Reading the whole text in
+  batches costs 2.9% (1.3 to 4.7) more than reading it token by token, and the error of a GDN or attention layer is two to three
+  times as large. The likely reason is a shortcut in llama.cpp's kernels for batches, which the engine uses; it can be avoided,
+  and that was not tried.
+- **The output matrix is not the cause:** the exact one in its place changes nothing.
+
+### 4.29 What is next
 
 Every step of the plan's order of work is done ([docs/PLAN-2GB.md](PLAN-2GB.md)); what is open is listed after it.
 
@@ -763,6 +788,8 @@ other appendixes, use them as defined here.
 | FA | flash attention |
 | GDN | gated delta net: the linear-attention layers of Qwen3.6 and Qwen4 (30 of their 40) |
 | FFN | feed-forward network |
+| part (of a layer) | one of the two sums a layer adds to the running state: attention or GDN first, then the experts |
+| the exact reading | llama.cpp's graph with the products of quantized matrices in 32-bit floats, the inputs not rounded to 8 bits ([Appendix AD](#appendix-ad)) |
 | RMS, SiLU | root-mean-square normalization; the sigmoid linear unit |
 | PLE, n-gram layer | Qwen4's per-layer embedding: a table each token's n-grams index (11 GiB) |
 | HC, hyper-connections | Qwen4's four residual streams in place of one |
@@ -822,7 +849,8 @@ register notes of [Appendix K](#appendix-k)), and, with a pointer to the archive
   [Appendix V](#appendix-v), llama.cpp on the CPU alone ([Appendix W](#appendix-w)), the profiles, the steps and the other Qwen4
   files in [Appendix X](#appendix-x), D2, E2 and the runs without a ring in [Appendix Z](#appendix-z), the greedy copies, the
   probabilities and the reading of the long conversation in [Appendix AA](#appendix-aa), every reading in
-  [Appendix AB](#appendix-ab), and "before" and the same-answer checks in [Appendix AC](#appendix-ac).
+  [Appendix AB](#appendix-ab), "before" and the same-answer checks in [Appendix AC](#appendix-ac), and every pass of
+  [Appendix AD](#appendix-ad).
 - **One thing at a time.** The suites ran one after another from one driver script, with nothing else on the card or
   the CPU, and a warm-up run before each model's group, so the model's file is in the page cache.
 - **Peak VRAM.** The card's whole use, sampled every 50 ms with `nvidia-smi`, less its use just before the run.
@@ -889,9 +917,10 @@ setting of [Appendix L](#appendix-l).
 | `i4f/build/strata-fourgbvram` | `f721f129` with a first version of the fix of [Appendix Z](#appendix-z): never committed | MMQ |
 | `i5f/build/strata-fourgbvram` | `aed1ac4a` | MMQ |
 | `ck/build/strata-fourgbvram` | the commit of [Appendix AC](#appendix-ac) | MMQ |
+| `ll/build/fourgbvram_logits_dump` | `eea08327` with a recorder (`bench/2gb/ll/stages.patch.py`): never committed in the engine | MMQ |
 | `llama-bench`, `llref` | llama.cpp `3cf0325`, built with CUDA for `sm_61` and flash attention | — |
 
-The three builds never committed were experiments that did not stay; each appendix that uses one says what it changed,
+The builds never committed were experiments that did not stay; each appendix that uses one says what it changed,
 on top of which commit.
 
 ### The data
@@ -922,6 +951,7 @@ On the ML350, under `~/2gbvram/`:
 | The other readings (section 4.25) | `copy/`: `len-*.jsonl` (seven places at each length, a line each), `whole-*.tsv` (every token of four right copies at four lengths), `deep-q36-fp16.jsonl`, `deep-q36-q8_0-once.jsonl`, `deep-q4-q8_0-once.jsonl` and `deep-q4-q8_0.jsonl` with their folders in `deep/` (the greedy copies at the full length), `deep-q36-again.jsonl` and `deep/q36-again/` (after a second read of the file), `ll-q5k.tsv`, `ll-q5k.err` and `ll.md` (llama.cpp), `log/len-*.err` (the engine's own lines), `len-first.txt`, `len.txt`, `whole.txt`, `whole2.txt` and `three.txt` |
 | The two checkpoints (section 4.26) | `ck/`: `b3-before.jsonl` and `b3.jsonl` (each request, a line) with the servers' logs beside them, `night.txt` (every check and run), `ck-first.txt` (the same-answer check before the head ring's fix), `diag-fixed.txt`, `gate/` |
 | Qwen3.6 in two more readings (section 4.27) | `i5/e2/`, beside the first reading's |
+| Layer by layer (section 4.28) | `ll/`: `ll.txt`, `ll2.txt` and `ll3.txt` (every pass, a line), `out/` (each position's distance from its references, TSV; each part's errors, `stats*.tsv` and `stats*.f32`; `tables.md`), `smoke/`. The recorded values, 47 GB, are on the data disk |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -4431,7 +4461,7 @@ By source file, away from the places where any reading lets go:
   micro-batch, so its own draw is not measured.
 - **The loss is spread out,** not made by a few tokens, and does not grow with the depth.
 - **What is left as a cause:** something in how the engine computes Qwen3.6 on this card that it does not do, or that does not
-  matter, with Qwen4. A comparison with llama.cpp layer by layer would find it; it was not made.
+  matter, with Qwen4. The comparison layer by layer is in [Appendix AD](#appendix-ad): no part stands out.
 
 #### Qwen3.6 does not go on with what it has read several times
 
@@ -4881,3 +4911,148 @@ difference at 6,000 tokens but not the one at 2,560, so how the second came abou
 
 **The quality gate** is as before: Qwen3.6 UD-Q4_K_M passes 21 of 22 (all but `tool_loop`) and Qwen4 UD-IQ2_XS 21 of 22 (all but
 `summary_moe`), in 907 and 566 s.
+
+<a id="appendix-ad"></a>
+
+## Appendix AD. Qwen3.6 in the engine and in llama.cpp, layer by layer
+
+**Builds to reproduce:** the engine at `eea08327` with a recorder put into a copy of its source (`stages.patch.py`), an MMQ
+build (`~/2gbvram/ll/build`); llama.cpp `3cf0325` with `llayers.cpp`. Scripts in [bench/2gb/ll/](../bench/2gb/ll/): `build.sh`,
+`smoke.sh` (the self-checks on 700 tokens), `ll.sh` (the passes: 18 to 29 minutes each, one of 4), then `ll_tables.py`. 26
+December 2026, 22:00, to 27 December, 01:48 (the ML350's clock).
+
+### How it was done
+
+- **The text and the weights** are E2's ([Appendix Z](#appendix-z)): 16,384 tokens of source code, Qwen3.6 UD-Q4_K_M with its
+  dense weights in Q5_K on both sides, 15,360 positions scored.
+- **The exact reading:** llama.cpp's graph on the CPU with every product of a quantized matrix in 32-bit floats, and 32-bit
+  attention caches. The weights stay quantized; what is gone is the rounding of the inputs to 8 bits.
+- **A part's own error:** the engine records what each part of each layer takes in and adds. llama.cpp then runs with the
+  engine's values put in after every part, once as it is and once exact. So all three work on the same inputs, and an error does
+  not travel to the next layer. The error is the root of the summed squares of the difference, over that of the exact part.
+- **Self-checks, all passed:** recording does not change a bit of the engine's output, and the engine's reading is the one of 24
+  December line for line. llama.cpp with its own recorded values put in gives its own output.
+- **One run a pass:** the same setting gives the same bits. The intervals are 95%, from a bootstrap over blocks of 256
+  positions; they cover the choice of text, not another draw of the rounding.
+- **One pass was run twice.** The first "every token by itself" was compared one position off, by a mistake in `ll.sh`; its
+  numbers were not used.
+
+### The readings
+
+| Reading | Perplexity | Over the exact one's (95%) | KL from the exact one, mean / median | Next token's log-probability: mean difference | Worse / better at |
+|---|---:|---|---:|---:|---:|
+| llama.cpp, the file as it is | 4.206 | -3.7% (-6.1 to -1.3) | – | 0.237 | 7,540 / 7,410 |
+| llama.cpp, the engine's weights | 4.361 | -0.1% (-2.2 to +1.9) | 0.1156 / 0.00335 | 0.202 | 6,817 / 8,090 |
+| the engine: a prompt of 1,024 tokens, then token by token | 4.510 | +3.3% (+1.5 to +5.3) | 0.0894 / 0.00175 | 0.159 | 8,500 / 6,338 |
+| the engine: every token by itself | 4.598 | +5.3% (+3.4 to +7.6) | 0.0950 / 0.00226 | 0.170 | 9,244 / 5,613 |
+| the engine: every token in batches | 4.731 | +8.3% (+6.1 to +10.8) | 0.1240 / 0.00381 | 0.213 | 9,005 / 5,920 |
+| exact, with the engine's values at the first 1,023 positions | 4.316 | -1.2% (-2.3 to +0.2) | 0.0384 / 0.00074 | 0.092 | 6,922 / 7,688 |
+| the engine, prompt batches of 256 | 4.507 | +3.2% (+1.7 to +4.8) | – | 0.164 | 8,412 / 6,499 |
+| the engine, 16-bit caches, batches of 256 | 4.578 | +4.8% (+3.2 to +6.8) | – | 0.166 | 9,001 / 5,867 |
+| llama.cpp's output matrix on the engine's last layer | 4.510 | +3.3% (+1.5 to +5.4) | 0.0895 / 0.00181 | 0.160 | 8,510 / 6,350 |
+| the exact output matrix on the engine's last layer | 4.509 | +3.3% (+1.5 to +5.4) | 0.0894 / 0.00172 | 0.159 | 8,483 / 6,350 |
+
+"Worse / better at": the positions where the next token of the text is less or more likely than in the exact reading.
+
+| One reading, another | The second's perplexity over the first's (95%) |
+|---|---|
+| llama.cpp; the engine, 1,024 tokens in batches and the rest one by one | +3.4% (+1.3 to +6.1) |
+| the engine, every token by itself; the engine, 1,024 tokens in batches and the rest one by one | -1.9% (-3.5 to -0.2) |
+| llama.cpp; the engine, every token by itself | +5.4% (+3.4 to +8.0) |
+| the engine, 1,024 tokens in batches and the rest one by one; the engine, every token in batches | +4.9% (+3.0 to +6.8) |
+| the engine, every token by itself; the engine, every token in batches | +2.9% (+1.3 to +4.7) |
+| exact, with the engine's values at the first 1,023 positions; the engine, 1,024 tokens in batches and the rest one by one | +4.5% (+2.8 to +6.4) |
+| the engine, 1,024 tokens in batches and the rest one by one; the exact output matrix on the engine's last layer | -0.0% (-0.0 to -0.0) |
+
+- **All five of the engine's own readings are worse than the exact one,** by 3.2 to 8.3%. llama.cpp's is not.
+- **It is not the distance.** Token by token the engine's probabilities are closer to the exact ones than llama.cpp's (KL 0.089
+  and 0.095 against 0.116), and all in batches about as far (0.124). But the engine's differences go against the right token
+  more often: at 9,244 positions against 5,613 without batches.
+- **What the prompt read leaves behind does no harm that can be measured:** the exact reading that goes on from the engine's
+  first 1,023 positions is not worse than the exact one.
+- **The output matrix is not the cause:** llama.cpp's or the exact one on the engine's last layer gives the engine's perplexity.
+
+### Each part's own error
+
+| Part (the mean of its layers' errors) | The engine, prompt batches (0–1,022) | The engine, token by token (1,023–16,383) | The engine, all in batches | llama.cpp |
+|---|---:|---:|---:|---:|
+| GDN, 30 layers | 3.95% | 1.52% | 4.12% | 3.50% |
+| attention, 10 layers | 4.16% | 1.98% | 4.37% | 3.93% |
+| experts, 40 layers | 2.44% | 1.87% | 2.48% | 2.25% |
+
+Token by token, positions 1,023 to 16,383:
+
+| Layer | Kind | Before the experts: the engine / llama.cpp | The experts: the engine / llama.cpp |
+|---:|---|---:|---:|
+| 0 | GDN | 1.10% / 2.73% | 1.71% / 1.85% |
+| 1 | GDN | 1.03% / 2.38% | 2.50% / 2.60% |
+| 2 | GDN | 1.70% / 4.83% | 2.13% / 2.29% |
+| 3 | attention | 1.62% / 3.82% | 2.20% / 2.41% |
+| 4 | GDN | 1.24% / 2.58% | 2.30% / 2.49% |
+| 5 | GDN | 1.59% / 3.78% | 2.62% / 2.69% |
+| 6 | GDN | 1.56% / 3.74% | 2.14% / 2.26% |
+| 7 | attention | 2.07% / 4.68% | 2.12% / 2.31% |
+| 8 | GDN | 1.51% / 3.47% | 2.14% / 2.39% |
+| 9 | GDN | 1.56% / 3.56% | 2.02% / 2.22% |
+| 10 | GDN | 1.48% / 3.49% | 1.76% / 2.11% |
+| 11 | attention | 2.36% / 4.30% | 1.96% / 2.19% |
+| 12 | GDN | 1.51% / 3.52% | 2.06% / 2.22% |
+| 13 | GDN | 1.46% / 3.22% | 1.85% / 2.21% |
+| 14 | GDN | 1.48% / 3.24% | 1.44% / 2.35% |
+| 15 | attention | 1.82% / 3.56% | 1.84% / 2.17% |
+| 16 | GDN | 1.49% / 3.29% | 1.68% / 2.23% |
+| 17 | GDN | 1.43% / 3.21% | 1.83% / 2.22% |
+| 18 | GDN | 1.42% / 3.12% | 1.66% / 2.13% |
+| 19 | attention | 2.09% / 3.92% | 1.80% / 2.21% |
+| 20 | GDN | 1.51% / 3.44% | 2.02% / 2.38% |
+| 21 | GDN | 1.61% / 3.60% | 1.87% / 2.15% |
+| 22 | GDN | 1.58% / 3.61% | 1.54% / 2.39% |
+| 23 | attention | 2.07% / 4.07% | 1.83% / 2.22% |
+| 24 | GDN | 1.63% / 3.76% | 1.94% / 2.14% |
+| 25 | GDN | 1.63% / 3.64% | 1.90% / 2.41% |
+| 26 | GDN | 1.54% / 3.53% | 1.67% / 2.60% |
+| 27 | attention | 2.01% / 4.03% | 1.74% / 2.43% |
+| 28 | GDN | 1.59% / 3.74% | 1.69% / 2.40% |
+| 29 | GDN | 1.45% / 3.41% | 1.82% / 2.14% |
+| 30 | GDN | 1.62% / 3.64% | 1.78% / 2.32% |
+| 31 | attention | 1.91% / 3.83% | 1.77% / 2.03% |
+| 32 | GDN | 1.52% / 3.39% | 2.05% / 2.42% |
+| 33 | GDN | 2.08% / 5.25% | 1.88% / 2.47% |
+| 34 | GDN | 1.44% / 3.30% | 1.68% / 2.03% |
+| 35 | attention | 2.00% / 3.95% | 1.71% / 1.97% |
+| 36 | GDN | 1.73% / 4.00% | 1.90% / 2.30% |
+| 37 | GDN | 1.67% / 3.91% | 1.70% / 2.06% |
+| 38 | GDN | 1.35% / 2.94% | 1.56% / 2.15% |
+| 39 | attention | 1.83% / 3.34% | 0.87% / 1.28% |
+
+- **The engine's error is the smaller one in all 80 parts,** for GDN and attention about half of llama.cpp's.
+- **What this rules out, and what it does not:** a step computed wrongly would show as a large error in its part. A small lean,
+  the same way at each token, would not stand out among errors of 1 to 2.6%. In the mean over all positions no part leans
+  clearly.
+- **In batches the engine's error is two to three times as large** for GDN and attention, as large as llama.cpp's or a little
+  larger.
+
+### Why batches have the larger error
+
+A Q5_K block stores a minimum, which multiplies the sum of the block's inputs. The engine's own kernels for single tokens take
+the sum of the inputs **as rounded** to 8 bits, so the two errors cancel in part. llama.cpp's CUDA kernels for batches (MMQ),
+which the engine uses for prompts, take the sum **before the rounding**. `sums.cpp` computes both on five of the model's
+matrices with random inputs; "uneven" has one value in 64 ten times as large:
+
+| Matrix | Normal inputs: sums as rounded / before rounding | Uneven inputs: sums as rounded / before rounding |
+|---|---:|---:|
+| `blk.0.attn_qkv` | 0.54% / 1.65% | 1.01% / 2.37% |
+| `blk.20.attn_qkv` | 0.53% / 1.65% | 0.94% / 2.38% |
+| `blk.19.attn_q` | 0.53% / 1.67% | 0.96% / 2.33% |
+| `blk.19.attn_output` | 0.54% / 1.51% | 1.00% / 2.73% |
+| `blk.20.ffn_down_shexp` | 0.56% / 1.40% | 0.94% / 2.90% |
+
+- **Sums before the rounding make the error 2.3 to 3.2 times as large,** which fits what the layers show. It is a calculation
+  with made-up inputs, not a measurement in the engine.
+- **The engine could use the sums as rounded for batches too.** That is a change to `src/fourgbvram/mmq.cu`, not made. It should
+  bring reading in batches nearer to token by token; it would not remove the loss, which is there without batches.
+
+### What is still open
+
+Which errors cost the right token its probability. The next test would put the engine's errors into the exact reading for one
+kind of part at a time: GDN, attention, experts. It was not made.
