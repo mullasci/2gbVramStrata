@@ -228,6 +228,18 @@ The tests:
   - three int8-product MMQ variants, since Pascal has no int8 product
   - two IQ lane kernels that are off by default on `sm_61`. With `STRATA_IQ3_LANES=1` and `STRATA_IQ_SLOT_LANES=1`
     both pass.
+- **All 433 tests of the source tree** (27 December, MMQ build, 20 minutes): 372 passed, 51 were skipped, 5 failed and 5 could
+  not run. Those five fail too now that their program can be built.
+  - **Build lines:** five test and diagnostic programs lacked a library when linked, one of them the program of the five that
+    did not run. Mended in `cmake/`; the engine's own code is unchanged.
+  - **`fourgbvram_mmq_paths_test`, five runs:** it allows an error of 2% in a prompt product. llama.cpp's kernels have 2.6 to 3.7%
+    in Q2_K, Q4_K, Q5_K, Q4_0, Q5_1 and IQ1_S and 1.2 to 1.3% in every other format, on the GTX 1050. That is the shortcut below,
+    under "To try next". The program could not be linked with these kernels before, so nobody had seen it.
+  - **Not enough video memory:** `gdn_rec_parity` and `gemm_w16_parity`.
+  - **A file of another model is missing:** `ple_parity`.
+  - **`native_grouped_parity`:** a card kernel for IQ3_S with IQ4_XS experts is up to 0.1% from its older version. The kernel is
+    upstream's, and neither model here uses it on this card.
+  - **`quant_golden_regen`:** a Q2_0 product differs in its last digit. The reason was not looked for; neither model uses Q2_0.
 - **The 18 test programs ctest does not run:**
   - **Passed:** routing, Q8 norms, small GEMMs, attention merge, sink attention, short convolution, hyper-connections
     (Qwen4), control, MXFP4 and Inkling's q8 cache.
@@ -355,6 +367,16 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
     and still the engine's perplexity is 3 to 5% above the exact one, where llama.cpp's is not. Text read in batches throughout
     is 8% above. The cause is open.
 
+**To try next,** in this order (as decided on 27 December):
+
+1. **The search for the cause of Qwen3.6's loss** (among the open points below): the engine's errors put into the exact reading,
+   one kind of part at a time.
+2. **Prompt batches without the shortcut in llama.cpp's kernels.** They take a block's sum before the inputs are rounded, which
+   makes the error of a product 2.3 to 3.2 times as large in a calculation (Appendix AD). On the card it is 2.2 to 3 times that
+   of the other formats (`fourgbvram_mmq_paths_test`, above). The engine could sum the rounded inputs instead
+   (`src/fourgbvram/mmq.cu`). It has to be measured for speed, for the perplexity in batches and with the quality gate; it will
+   not take away the whole loss, which is there without batches.
+
 **Open after these:**
 
 - **The CPU attending to a part of Qwen3.6's older rows:** past 64,000 tokens the bus and the card are busy most of the time and
@@ -364,11 +386,7 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
   and most likely llama.cpp's own rounding.
 - **What makes Qwen3.6 a little worse in the engine than in llama.cpp with the same weights:** 3.3 to 5.0% in perplexity over
   16,384 tokens of code (step 17). It is not the draw of a reading, the 8-bit attention caches, the output matrix, the prompt
-  batches alone or a large fault in one layer (step 18). Next would be the exact reading with the engine's errors in one kind of
-  part at a time: GDN, attention, experts.
-- **Smaller errors when a prompt is read in batches:** llama.cpp's kernels take a block's sum before the inputs are rounded,
-  which makes the error of a product 2.3 to 3.2 times as large in a calculation (Appendix AD). The engine could sum the rounded
-  inputs instead. Not tried; it would have to be measured for speed, for the perplexity in batches and with the quality gate.
+  batches alone or a large fault in one layer (step 18). The search goes on (above).
 - **Does Qwen3.6 doubt the same places without its quantization to four bits?** llama.cpp does with the same file (Appendix AB),
   so it is the model or the file. A file with more bits a weight would tell; the ML350 has none.
 - **A bar of its own for Qwen4's guesses** (the standing gate, below).

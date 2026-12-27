@@ -29,6 +29,7 @@ mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and 
 | Qwen4 UD-Q3_K_XL, `--dense-type q5_k`, with its draft (M6) | 20.3 / 25.7 / 23.5 | 18.6 | not measured | yes |
 | llama.cpp 3cf0325, `-ub 128`, FA on (Qwen3.6 UD-Q2_K_XL), with its MTP draft | 19.2 / 20.4 / 19.8 | 15.4 | 79.2 / 15.4 (without the draft) | yes |
 | llama.cpp 3cf0325 on the CPU alone (Qwen3.6 UD-Q2_K_XL, 1 run) | not measured | 12.9 | not measured (43.1 on 512 tokens) | — |
+| llama.cpp 3cf0325 on the CPU alone (Qwen4 UD-IQ2_XS) | not measured | 10.1 | not measured (35.6 on 512 tokens, 33.4 on 4,096) | — |
 
 - **The engine decodes 2.2–2.3× faster than llama.cpp with the same draft on the same card**, 2.1× faster without a
   draft on either side, and reads a long prompt 2.6–2.9× faster ([Appendix W](#appendix-w)). Until 23 December this page
@@ -2187,6 +2188,21 @@ The committed engine (`bin/strata-fourgbvram.0070426`) with no flags but the one
 (`m3c`) as the control. Grouped by model, each model's tests in 3 interleaved rounds after one warm-up run: a first
 attempt interleaving the three models (suite clock) ran them out of the file cache (about 60 GB of files beside each
 process's 7–10 GiB of unpacked experts, in 64 GB), and the reboot had emptied it.
+**What the build tools are worth** (27 December, `bench/2gb/readme/buildtime.sh`: the README's build of `strata-fourgbvram` at
+`06b37f7e`, 10 jobs, 3 rounds, a compiler cache of its own, only the build timed and not CMake's configuration):
+
+| Build | CMake's defaults (make, GNU ld, no cache), s | Mean | Ninja, ccache and mold, s | Mean |
+|---|---|---:|---|---:|
+| from nothing | 401.5 / 400.1 / 401.5 | 401.0 | 329.0 / 327.3 / 328.2 | 328.2 |
+| again, from an empty build folder | the same as from nothing | – | 3.6 / 0.9 / 0.6 | 1.7 |
+| after one more line in `engine.cpp` | 26.8 / 26.9 / 27.0 | 26.9 | 26.5 / 26.5 / 26.5 | 26.5 |
+
+- **From nothing the tools save 18%.** Which of them saves it was not measured.
+- **ccache gives the most:** a new build folder of the same source, or one that shares most files with another build.
+- **A changed `engine.cpp` takes 27 s either way:** it is one large file, and it has to be compiled again.
+- **A first measurement was thrown away.** llama.cpp's CMake files turn ccache on by themselves, so the build "without tools" had
+  filled the cache for the one with them.
+
 
 | test | runs (tok/s) | mean | in the rerun (suite: test, mean) | CPU experts ms | guesses right |
 |---|---|---:|---|---|---|
@@ -3746,6 +3762,10 @@ unrelated prompt of 1,500 tokens, and the same seven again.
 | p3, greedy | 64 of 64 | 32 of 64 | 64 of 64, none | 64 of 64, none |
 | p3, sampled, seed 1 | 64 of 64 | 27 of 64 | 64 of 64, none | 64 of 64, none |
 | p3, sampled, seed 2 | **27 of 64** | 7 of 27 | 64 of 64, none | 64 of 64, none |
+- **Qwen4 with the card hidden** (27 December, `cpuonly-q4.sh`, suite `cpuonly-q4`: UD-IQ2_XS, `-ngl 0 -t 10 -fa on`, 3 runs,
+  each its own process): llama.cpp decodes at 10.07 / 10.13 / 10.10 tok/s, mean **10.1**. It reads 512 tokens at 35.49 / 35.57 /
+  35.59, mean **35.6**, and 4,096 tokens at 33.41 / 33.38 / 33.43, mean **33.4**. On the card the engine decodes at 19.2
+  without its draft and 21.2–23.7 with it.
 | p3, sampled, seed 3 | 64 of 64 | 16 of 64 | 64 of 64, none | 64 of 64, none |
 | p3, sampled, seed 4 | 64 of 64 | 10 of 64 | 64 of 64, none | 64 of 64, none |
 
@@ -5056,3 +5076,6 @@ matrices with random inputs; "uneven" has one value in 64 ten times as large:
 
 Which errors cost the right token its probability. The next test would put the engine's errors into the exact reading for one
 kind of part at a time: GDN, attention, experts. It was not made.
+- **The card shows the same** (27 December, `fourgbvram_mmq_paths_test` in the MMQ build, made-up inputs, one run): against exact
+  products llama.cpp's kernels have an error of 3.6% in Q4_K and Q5_K and 2.6% in Q2_K, which store a minimum, and of 1.2% in
+  Q3_K and Q6_K, which do not. The test allows 2%, so it fails with these kernels.

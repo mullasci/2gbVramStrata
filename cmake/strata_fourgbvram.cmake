@@ -417,7 +417,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_executable(fourgbvram_mmq_paths_test src/fourgbvram/mmq_paths_test.cu)
     target_include_directories(fourgbvram_mmq_paths_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src/fourgbvram
                                                           ${_strata_gpu_include_directories} ${_strata_ggml_root}/ggml/include)
-    target_link_libraries(fourgbvram_mmq_paths_test PRIVATE strata_fourgbvram_mmq ggml-base ${_strata_gpu_blas_target} ${_strata_gpu_runtime_target})
+    target_link_libraries(fourgbvram_mmq_paths_test PRIVATE strata_fourgbvram_mmq strata_kernels ggml-base ${_strata_gpu_blas_target} ${_strata_gpu_runtime_target})
     add_test(NAME fourgbvram_mmq_paths_test COMMAND fourgbvram_mmq_paths_test)
     add_test(NAME fourgbvram_mmq_paths_test_blas COMMAND fourgbvram_mmq_paths_test)
     add_test(NAME fourgbvram_mmq_paths_test_x2 COMMAND fourgbvram_mmq_paths_test)

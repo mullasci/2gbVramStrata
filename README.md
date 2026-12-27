@@ -1,107 +1,233 @@
-> **2gbVramStrata** is a fork of [4gbVramStrata](https://github.com/RandoTeam/4gbVramStrata) aimed at a 2 GB card
-> (GeForce GTX 1050, Pascal `sm_61`) running Qwen3.6-35B-A3B and Qwen4-35B-A3B, for agentic coding. On a card under 3
-> GiB the engine picks its own settings: with no flags, Qwen3.6-35B-A3B UD-Q2_K_XL and its MTP draft decode at 42–47
-> tokens/s on short prompts, 2.2–2.3× llama.cpp with the same draft on the same card, with answers equal to plain
-> greedy decoding and the same in every run. UD-Q4_K_M with `--dense-type q5_k`, the recommended file, is as fast.
-> Built with llama.cpp's MMQ kernels the engine reads a 2,541-token prompt at 226 tokens/s, 2.9× llama.cpp.
-> Qwen4-35B-A3B UD-IQ2_XS runs at 19 tokens/s without its draft and 21–24 with it, the answers the same. The
-> attention caches live in system RAM, with the last 4,096 positions on the card, so chats of 120,000 tokens fit: there
-> Qwen3.6 UD-Q4_K_M decodes at 10.0 tokens/s and Qwen4 at 19.5, and either reads a prompt of that length in 24
-> minutes. See [docs/BENCH-2GB.md](docs/BENCH-2GB.md) for the measurements (an HPE ML350 Gen9 with its cores at their turbo
-> clocks) and [docs/PLAN-2GB.md](docs/PLAN-2GB.md) for what is next. Everything below is the upstream README.
+# 2gbVramStrata
 
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/media/logo-light.svg">
-    <img alt="4gbVramStrata" src="docs/media/logo-dark.svg" width="520">
-  </picture>
+**Two 35-billion-parameter models on a consumer graphics card of NVIDIA's Pascal generation, as the worker behind a coding agent.
+The current build is for the GeForce GTX 1050 with 2 GB.**
 
-  <p>Run 24B–40B+ Mixture-of-Experts LLMs locally on a 4 GB VRAM laptop (Windows &amp; Linux, CUDA 13) with adaptive PCIe expert caching, lossless KV options, and a live telemetry Web UI.</p>
+This is a fork of [4gbVramStrata](https://github.com/RandoTeam/4gbVramStrata), which runs large mixture-of-experts models on
+laptops with 4 GB cards. The fork takes its engine one step further down: a GeForce GTX 1050 from 2016, with 2 GB, in a server
+with one ten-core Xeon and 64 GB of RAM.
 
-  <p><strong>English</strong> · <a href="docs/i18n/README.ru.md">Русский</a> · <a href="docs/i18n/README.es.md">Español</a> · <a href="docs/i18n/README.de.md">Deutsch</a> · <a href="docs/i18n/README.fr.md">Français</a> · <a href="docs/i18n/README.zh-CN.md">简体中文</a> · <a href="docs/i18n/README.ja.md">日本語</a></p>
+[Results](#results) · [Other hardware](#against-other-hardware) · [How far it is](#how-far-it-is) ·
+[What is open](#what-is-open) · [Try it](#try-it) · [Documentation](#documentation)
 
-  <p><strong>v0.2.0</strong> · CUDA 13 (<code>sm_75</code>–<code>sm_120</code>) · Windows &amp; Linux · <a href="LICENSE">MIT License</a></p>
-  <p><a href="#quick-start">Quick Start</a> · <a href="#models--speed">Models &amp; Speed</a> · <a href="#documentation">Documentation</a> · <a href="#support">Support</a></p>
-</div>
+| Card | State | Where |
+|---|---|---|
+| **GeForce GTX 1050, 2 GB** | **the current build: everything on this page** | [docs/BENCH-2GB.md](docs/BENCH-2GB.md), [docs/PLAN-2GB.md](docs/PLAN-2GB.md) |
+| GeForce GTX 1080, 8 GB | planned: a build and settings of its own, not started | – |
 
-## Live demos
+**No number and no setting on this page is meant for the GTX 1080.** The two cards share a generation, but the engine's choices
+here follow from 2 GB of memory.
 
-<div align="center">
-  <img src="docs/media/demo-chat-16x9.gif" alt="4gbVramStrata live Basalt Chat UI running Gemma 4 26B-A4B on 4 GB VRAM" width="820">
-  <p>Gemma 4 26B-A4B QAT-UD-Q4_K_XL streaming locally on an RTX 3050 Laptop 4 GB.</p>
-  <img src="docs/media/demo-monitor-16x9.gif" alt="4gbVramStrata live Monitor dashboard showing Decode/Prefill graphs and Expert Cache heatmap" width="820">
-  <p>Real-time Decode/Prefill sparklines, VRAM/RAM and a hexagonal expert-cache map.</p>
-</div>
+## What it is for
 
-## Quick Start
+- **The models:** Qwen3.6-35B-A3B and Qwen4-35B-A3B, each with its own draft block (MTP), which guesses the next token so that
+  the model can check two at once.
+- **The use:** agentic coding, with a tool such as Claude Code talking to the server here. That means prompts of up to about
+  120,000 tokens, so long contexts matter more than short chats.
+- **The question:** how useful can old, cheap hardware be, if the engine is made for it? Everything is measured, with the runs,
+  the scripts and the failures in the open.
 
-> **New to local models?** Start with the [Beginner Quick Start Guide](docs/QUICKSTART.md)—no coding required.
+**How it fits:** the card holds the parts of the model that every token needs. The experts stay in RAM, where the processor
+computes them, and so does the attention cache, with the newest 4,096 positions on the card too. On a card under 3 GiB the
+engine picks these settings itself.
 
-| Windows | Linux |
-| --- | --- |
-| Download the latest ZIP → unzip → double-click `START-HERE.bat` → open [127.0.0.1:8080](http://127.0.0.1:8080/) | Run `./setup.sh` → choose a model → run `./run-<model>.sh` → open [127.0.0.1:8080](http://127.0.0.1:8080/) |
+## Results
 
-## Why 4gbVramStrata
+GTX 1050 2 GB, Xeon E5-2640 v4, 64 GB of DDR4-2133, Linux. Tokens a second, the mean of three runs:
 
-- **4 GB VRAM MoE execution:** Adaptive PCIe miss split, doorbell overlap, topology-aware CPU pool, AVX2 multi-token kernels, CPU activation prequant, and `sm_86` occupancy tuning.
-- **Live Basalt Web UI + OpenAI API:** Chat with thinking toggle, per-chat sampling, attachments and MCP tools; Monitor telemetry for `Decode`, `Prefill`, `Experts` and `Logs`; Classic UI toggle; `/v1/chat/completions`.
-- **Quality-first accuracy:** Lossless KV defaults—`FP16` on Gemma 4 and `FP8` on Inkling 2 Mini—checked by the 22-prompt [quality gate](docs/QUALITY-4GB.md).
-- **One shared Windows & Linux tree:** Native C++/CUDA engine (`_WIN32` + Linux), synchronized across [`RandoTeam/4gbVramStrata`](https://github.com/RandoTeam/4gbVramStrata) (Windows) and [`RandoTeam/4gbVramStrata-Linux`](https://github.com/RandoTeam/4gbVramStrata-Linux) (Linux).
+| | Qwen3.6 UD-Q4_K_M | Qwen4 UD-IQ2_XS |
+|---|---:|---:|
+| Writing, short chat | **42–47** | **21–24** |
+| Writing after a prompt of 32,000 tokens | 28.0 | 19.6 |
+| Writing after a prompt of 120,000 tokens | 10.1 | **19.5** |
+| Reading a prompt of 4,096 tokens | 207 | 121 |
+| Reading a prompt of 120,000 tokens | 83 (24 minutes) | 85 (24 minutes) |
+| An agent's first request, 25,000 tokens: time to the first token | 152 s | 257 s |
+| The next new chat on the same system prompt | 0.7–0.9 s | 1.0–1.3 s |
+| RAM in use, about | 21 GB | 29–33 GB |
 
-## Models & speed
+- **Against llama.cpp on the same card:** 2.2–2.3× faster at writing, both with the draft, and 2.6–2.9× at reading a long prompt
+  (Qwen3.6 UD-Q2_K_XL).
+- **Answers:** the same request gives the same answer every run, with the draft or without.
+- **Quality gate:** each model passes 21 of 22 prompts.
+- **With Claude Code** (ten one-line edits and ten small functions, three times each): Qwen3.6 passed 29 and 27 of 30, Qwen4 30
+  and
+  30. That is too few tasks to say which model codes better.
 
-Fourteen supported model families, grouped by the intended hardware path. See [the full model guide](docs/MODELS-4GB.md) for quant sizes, memory estimates and compatibility details.
+**Its limits:** the first read of a very long prompt takes many minutes. Qwen3.6 slows down as a chat grows, Qwen4 hardly does.
+In conversations of about 119,000 tokens Qwen3.6 copied a line wrongly in 4 of 31 copies; llama.cpp shows the same doubts there.
 
-**4–6 GB laptop daily drivers**
+## Against other hardware
 
-Gemma 4 26B-A4B · Clover-35B-A3B · Inkling 2 Mini · Flint 40B-A2.5B · LFM2.5-24B-A2B · Qwen3.6-35B-A3B · Ornith 1.5-35B-A3B · Tiel Coder 35B-A3B · MiniCPM-V 4.7 35B-A3B
+**These rows are not a contest under equal conditions.** Files, prompts, settings and programs differ; take them as orders of
+magnitude. Only the rows marked "this fork" were measured by this project.
 
-**32 GB+ RAM / workstation or separate engine**
+### Qwen3.6-35B-A3B
 
-Qwen4-35B-A3B (`q4_lite` / `qwen4exp`) · Kolibri 1 (78B) · GLM 5.3 Flash (320B) · DeepSeek V4 Flash (284B) · Qwen3.8-Flash-Next (`flash_next`)
+| Hardware | Program and file | Writing, tok/s | Reading, tok/s | Source |
+|---|---|---:|---:|---|
+| **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-Q2_K_XL, no draft | 12.9 | 43 (512 tokens) | this fork, 1 run |
+| GTX 1050 2 GB, same server | llama.cpp, UD-Q2_K_XL, draft for writing only | 19–20 | 79 (2,541 tokens) | this fork |
+| **GTX 1050 2 GB, same server** | **this fork, UD-Q4_K_M** | **42–47** | **208 (2,541 tokens)** | this fork |
+| Radeon 780M (Ryzen 7 7840HS), DDR5-5600 | Lemonade / llama.cpp, UD-Q4_K_XL | 31 after 4,454 tokens | 389 (4,454 tokens) | this fork |
+| RX 7600 8 GB, Ryzen 5 5600X | upstream's engine, UD-Q2_K_XL | 74 | 481 (31,834 tokens) | [community][c] |
+| RX 7600 XT 16 GB, Ryzen 7 5700X | upstream's engine, UD-Q4_K_M | 74 | 702 (4K) | [community][c] |
+| RTX 4070 Ti SUPER 16 GB, Ryzen 7 7800X3D | upstream's engine, UD-Q4_K_M | 164 | 2,043 (4K) | [community][c] |
 
-### Approximate reference results
+With a very long prompt the picture changes:
 
-RTX 3050 Laptop 4 GB · Ryzen 5 5500U · 30 GB RAM. Speed depends heavily on the laptop power envelope: automated runs near 40 W GPU / `powersave` CPU are not comparable with full-power runs. HTTP chat and engine decode are different workloads; Windows has not been re-measured since `v0.1.45-poly.10`.
+| Hardware | Prompt | Writing, tok/s | Reading, tok/s |
+|---|---:|---:|---:|
+| **GTX 1050 2 GB, this fork** | 119,960 | **10.1** | **83** |
+| Radeon 780M, Lemonade | 120,139 | 10.1 | 150 |
+| RTX 4060 Laptop 8 GB, upstream's engine ([community][c]) | 117,977 | 32–51 | 814–1,318 |
 
-| Model | Reference status | Approximate result |
-| --- | --- | --- |
-| Gemma 4 26B-A4B QAT-UD-Q4_K_XL (14.7 GB) | **Currently Installed (Active Reference)** | `31.3 tok/s` HTTP chat, Linux (`v0.1.66` frozen) · `37.13 tok/s` mean engine decode (`all9_geom 34.57`, Dec 7 Wave 2C-bis, 40 W / `powersave`) · `471–735 tok/s` prefill · `21/22` quality gate |
-| Qwen4-35B-A3B UD-Q3_K_XL | **Installed — Separate Engine** | 30.9 GB RAM / 2.4–3.5 GB VRAM estimate. `q4_lite` / `qwen4exp` path: [Qwen4 guide](docs/QWEN4-4GB.md) |
-| Clover-35B-A3B-Preview APEX-I-NANOPLUS (12.6 GB) | **Historical Reference** (`v0.1.66`) | `39.2 tok/s` Linux · `38.1 tok/s` Windows history · `542 tok/s` prompt · `22/22` quality gate |
-| Inkling 2 Mini UD-Q4_K_XL (17 GB) | **Historical Reference** (`v0.1.66`) | `24.1 tok/s` Linux · `214 tok/s` prompt |
-| Flint 40B-A2.5B UD-Q3_K_XL (17.2 GB) | **Historical Reference** (Windows) | `21.9 tok/s` Windows history · `331 tok/s` prompt · `21/22` quality gate |
+### Qwen4-35B-A3B
 
-Full power-tagged measurements and quality results: [BENCH-4GB.md](docs/BENCH-4GB.md) · [QUALITY-4GB.md](docs/QUALITY-4GB.md).
+| Hardware | Program and file | Writing, tok/s | Reading, tok/s | Source |
+|---|---|---:|---:|---|
+| **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-IQ2_XS, no draft | 10.1 | 33 (4,096 tokens) | this fork |
+| **GTX 1050 2 GB, Xeon E5-2640 v4** | **this fork, UD-IQ2_XS** | **21–24** | **121 (4,096 tokens)** | this fork |
+| GTX 1050 2 GB, Xeon E5-2640 v4 | this fork, UD-Q3_K_XL | 20–26 | not measured | this fork |
+| RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, UD-Q3_K_XL | 31 | 195 (4,117 tokens) | [upstream][u] |
+| RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, GSQ-RCO IQ3_XXS | 33 | 314 (4,117 tokens) | [upstream][u] |
+| RTX 3050 Laptop 4 GB, processor in `powersave` | upstream's Qwen4 engine, UD-Q5_K_XL | 14 | 74 (1,916 tokens) | [upstream][u] |
+
+Upstream's two 60 W rows are the mean of one answer of about 6,000 tokens; this fork's are short answers of up to 128.
+
+[c]: docs/COMMUNITY_BENCHMARKS.md [u]: docs/BENCH-4GB.md
+
+## How far it is
+
+Every planned milestone is done, and both models work with contexts of up to 131,072 tokens:
+
+- **Fits by itself:** the engine finds its own settings on 2 GB. Files with larger dense weights, such as Qwen3.6 UD-Q4_K_M,
+  need one flag, `--dense-type q5_k`.
+- **Faster on this card:** matrix kernels written for the GTX 10 series (Pascal), and faster expert products on processors with
+  AVX2.
+- **Qwen4 on 2 GB,** with its draft, its sparse attention and its 11 GB table in RAM.
+- **Long contexts:** the attention cache lives in RAM.
+- **Made for agents:** a new chat, or a changed last message, reads only what is new.
+- **Checked against llama.cpp** on 16,384 tokens of source code. Qwen4 is as close to it as llama.cpp is to itself with other
+  settings, or nearly. Qwen3.6 predicts the text a little worse (perplexity 3–5% higher), and why is not known yet.
+
+## What is open
+
+1. **Why Qwen3.6 scores a little worse here than in llama.cpp.** A comparison layer by layer found no faulty layer. The search
+   goes on.
+2. **More exact reading in batches.** A shortcut in llama.cpp's kernels, which the engine uses for prompts, makes their rounding
+   errors two to three times as large as need be. It is the next thing to try.
+3. **Several answers at once with Qwen4.** The engine does one at a time.
+4. **Qwen3.6 past 64,000 tokens:** the processor could take over a part of the attention, as it now waits for the card.
+
+The full list, with the reasons, is in [docs/PLAN-2GB.md](docs/PLAN-2GB.md).
+
+## Try it
+
+**These steps build for the GTX 1050, 2 GB.** Measured on one machine only: Linux, CUDA 12.4 and g++ 13. There is no ready-made
+download. You need a processor with AVX2, and about 32 GB of RAM for Qwen3.6 or 48 GB for Qwen4 (an estimate from the use
+above).
+
+On Ubuntu the tools are the packages `cmake ninja-build ccache mold g++-13 nvidia-cuda-toolkit python3-venv curl`. CMake must be
+3.29 or newer for mold.
+
+**1. Get the source,** and llama.cpp's at the version the engine was built with:
+
+```bash
+git clone --depth 1 https://github.com/mullasci/2gbVramStrata.git
+mkdir llama.cpp
+curl -L https://github.com/ggml-org/llama.cpp/archive/3cf03257f219afbe7334045ff7c6a06ac68c627d.tar.gz | tar xz -C llama.cpp --strip-components 1
+cd 2gbVramStrata
+```
+
+**2. Build the engine:**
+
+```bash
+cmake -S . -B build-gtx1050 -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_EXPERIMENTAL_SM60=ON \
+  -DCMAKE_CUDA_ARCHITECTURES=61-real -DSTRATA_MMQ_KQUANTS=ON -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_FOURGBVRAM_MMQ=ON \
+  -DSTRATA_GGML_DIR="$(realpath ../llama.cpp)" -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_CUDA_HOST_COMPILER=g++-13 \
+  -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
+  -DCMAKE_LINKER_TYPE=MOLD
+cmake --build build-gtx1050 --target strata-fourgbvram -j 10
+```
+
+**Build tools make rebuilding fast.** The commands above use three: **Ninja** runs the build steps, **ccache** keeps what was
+compiled before, and **mold** links. Together, on this project's server (Xeon E5-2640 v4, 10 jobs, mean of 3 runs):
+
+| Building the engine | CMake's defaults | Ninja, ccache and mold | |
+|---|---:|---:|---|
+| the first time | 401 s | 328 s | 18% less time |
+| **again, from an empty build folder** | the same | **2 s** | **ccache has it all** |
+| after one new line in `engine.cpp`, the engine's main file | 27 s | 27 s | no gain: compiling that file is nearly all of it |
+
+**3. Take the tokenizer out of the model file:**
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+python3 tools/strata_tokenizer.py --gguf /models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf --out /models/qwen36
+```
+
+**4. Write `strata.json`,** with whole paths. `--threads` is the number of the processor's physical cores:
+
+```json
+{
+  "exe": "/path/to/2gbVramStrata/build-gtx1050/strata-fourgbvram",
+  "args": ["--model", "/models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "--dense-type", "q5_k", "--threads", "10",
+           "--max-context", "131072"],
+  "cwd": "/path/to/2gbVramStrata",
+  "tokenizer": "/models/qwen36/tokenizer",
+  "model_name": "qwen3.6"
+}
+```
+
+**5. Start the server.** It speaks the OpenAI and the Anthropic API and has a web page at `http://127.0.0.1:8080/`:
+
+```bash
+python3 -m serve.server --engine strata --config strata.json --port 8080
+```
+
+**6. Check it,** in a second terminal, in the same folder. The quality gate asks 22 questions and checks the answers. It runs a
+piece of Python that the model writes:
+
+```bash
+. .venv/bin/activate
+python3 bench/quality/run.py --model qwen3.6 --port 8080 --out gate.json
+```
+
+Expect 21 of 22. `tool_loop`, a plan of three tool calls, is a known near-tie that this file can miss; the command then ends with
+exit code 1.
+
+The engine's own tests need the card to themselves, so stop the server first:
+
+```bash
+cmake -S . -B build-gtx1050 -DSTRATA_BUILD_TESTS=ON
+cmake --build build-gtx1050 -j 10
+ctest --test-dir build-gtx1050 -R "^fourgbvram" --timeout 300
+```
+
+**Expect 22 of 33 to pass, 6 to be skipped and 5 to fail.** The skipped ones are for other cards or for kernels that are off here.
+The five are one program, `fourgbvram_mmq_paths_test`, run in five ways. It allows an error of 2% in a prompt product, and
+llama.cpp's kernels, which this build uses for prompts, have up to 3.7% with Q4_K, Q5_K and a few other formats (point 2 of
+[What is open](#what-is-open)). Without `-R` ctest runs all 433 tests of the source tree, 20 minutes on this
+project's server; a few of those fail here, as they need more than 2 GB of video memory or another model's file.
+
+For a card with 4 GB or more, or for Windows, take [4gbVramStrata](https://github.com/RandoTeam/4gbVramStrata) and its
+ready-made downloads.
 
 ## Documentation
 
-| Guide | What it covers |
-| --- | --- |
-| [Beginner Quick Start](docs/QUICKSTART.md) | Windows ZIP and Linux setup, step by step |
-| [Models](docs/MODELS-4GB.md) | Supported families, quants and compatibility |
-| [Benchmarks](docs/BENCH-4GB.md) | Measured performance, settings and power envelopes |
-| [Quality gate](docs/QUALITY-4GB.md) | The 22-prompt quality check and results |
-| [Qwen4 on 4 GB](docs/QWEN4-4GB.md) | Separate `q4_lite` engine path |
-| [Platforms](docs/PLATFORMS.md) | What compiles, runs and ships |
-| [Development](docs/DEVELOPMENT.md) | Repository workflow and verification |
-| [Release](docs/RELEASE.md) | Release contract and packaging |
-| [Testing methodology](docs/TESTING-METHODOLOGY.md) | Benchmark, quality and evidence rules |
-| [Documentation index](docs/INDEX.md) | Complete map of project documentation |
+| Page | What it holds |
+|---|---|
+| [docs/BENCH-2GB.md](docs/BENCH-2GB.md) | every measurement on the 2 GB card, what was tried and what failed |
+| [docs/PLAN-2GB.md](docs/PLAN-2GB.md) | the plan, what is done and what is open |
+| [bench/2gb/](bench/2gb/README.md) | the scripts and inputs behind the numbers |
+| [docs/BENCH-4GB.md](docs/BENCH-4GB.md), [docs/COMMUNITY_BENCHMARKS.md](docs/COMMUNITY_BENCHMARKS.md) | upstream's measurements, and its users' |
+| [docs/INDEX.md](docs/INDEX.md) | upstream's documentation: other models, installation, how the engine works |
 
-## Support
+## Credits and license
 
-<div align="center">
-  <p>Built, tuned, and benchmarked on one 4 GB RTX 3050 laptop — if it unlocked local MoE models on your machine, consider buying a coffee:</p>
-  <p>
-    <a href="https://www.tbank.ru/cf/9YuuZydrQlI"><img src="docs/media/donate-tbank.svg" alt="Donate with T-Bank"></a>
-    <a href="DONATION.md#direct-banking-russia-cis-and-central-asia"><img src="docs/media/donate-kaspi.svg" alt="Donate with Kaspi"></a>
-    <a href="DONATION.md#worldwide-support-direct-cryptocurrency"><img src="docs/media/donate-crypto.svg" alt="Donate with crypto"></a>
-  </p>
-  <p><a href="DONATION.md">Donation details and other ways to support</a></p>
-</div>
-
-## Credits & License
-
-Built on [Strata](https://github.com/Niko1221/Strata), [PolyStrata](https://github.com/VecSzn/PolyStrata) and [Basalt](https://github.com/jesdga95/basalt). Licensed under the [MIT License](LICENSE).
+Built on [4gbVramStrata](https://github.com/RandoTeam/4gbVramStrata), which builds on
+[Strata](https://github.com/Niko1221/Strata), [PolyStrata](https://github.com/VecSzn/PolyStrata) and
+[Basalt](https://github.com/jesdga95/basalt), and uses kernels of [llama.cpp](https://github.com/ggml-org/llama.cpp). To support
+the authors of the engine this fork starts from, see [DONATION.md](DONATION.md). [MIT License](LICENSE).
