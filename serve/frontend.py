@@ -1410,6 +1410,9 @@ class OutputParser:
         self.rescued = 0             # calls delivered from the reasoning
         self.refused = 0             # declared calls kept as reasoning text (quoted, or the turn was cut)
         self.fence, self.line, self.ticks = "", "", 0
+        # a fence the reasoning left open is inherited by the answer: it still pairs with a closing fence there,
+        # but it never makes the answer's own text code (#1058 protects fences the answer opens itself)
+        self.fence_inh = ""
         # recover (opt-in, the config's "tool_call_recovery"): a declared tool's call written next to the template's
         # form is the call - `<parameter=NAME>` as the opener, JSON inside <tool_call>, a bare <function=NAME> at the
         # start of a line outside code, or a second call in the same <tool_call> (which otherwise merges into one).
@@ -1420,10 +1423,10 @@ class OutputParser:
 
     def _ok_at(self, p: int) -> bool:
         """self.buf[p] would open a call: at the start of a line, outside a code fence and inline code."""
-        snap = (self.fence, self.line, self.ticks)
+        snap = (self.fence, self.line, self.ticks, self.fence_inh)
         self._track(self.buf[:p])
         ok = self._opener_ok()
-        self.fence, self.line, self.ticks = snap
+        self.fence, self.line, self.ticks, self.fence_inh = snap
         return ok
 
     def _follower(self, after: str) -> str:
@@ -1508,6 +1511,7 @@ class OutputParser:
                 if self.fence:
                     if s.startswith(self.fence * 3):
                         self.fence = ""
+                        self.fence_inh = ""
                 elif s[:3] in ("```", "~~~") and (s[0] * 3) not in s[3:]:
                     self.fence = s[0]
                 elif not s:
@@ -1522,11 +1526,34 @@ class OutputParser:
     def _opener_ok(self) -> bool:
         """The reasoning text so far puts a `<tool_call>` at the start of a line, outside a code fence and outside
         inline code."""
-        return not self.fence and not self.line.strip() and self.ticks % 2 == 0
+        return not self._fence_own() and not self.line.strip() and self.ticks % 2 == 0
+
+    def _inline_open(self, p: int) -> bool | None:
+        """(2gbVramStrata, from Strata 6a134bcc2) recover: the `<tool_call>` at self.buf[p] stands behind text on its
+        line of the reasoning and may still be the model's call: right behind the prose (`in the tests:<tool_call>`), or
+        after a space that follows a sentence's end.  Not in code, and its `<function=` must follow.  `I could run
+        <tool_call>` stays reasoning.  None while what follows the tag has not arrived."""
+        snap = (self.fence, self.line, self.ticks, self.fence_inh)
+        self._track(self.buf[:p])
+        line, in_code = self.line, self._in_code()
+        self.fence, self.line, self.ticks, self.fence_inh = snap
+        if in_code or not line.strip() or line.startswith(("    ", "\t")):
+            return False                             # an indented line is a code block's
+        if line[-1:].isspace() and line.rstrip()[-1:] not in (".", ":", "!", "?"):
+            return False
+        kind = self._follower(self.buf[p + len(CALL_START):].lstrip())
+        return None if kind == "wait" else kind == "call"
+
+    def _fence_own(self) -> bool:
+        """A code fence the answer itself opened: an inherited one (still open across </think>) is not.
+        Without this, a budget close (#123) or an abandoned fence in the reasoning swallows the answer's
+        first real call: its opener would read as a quote (#1058), go out as content text, and the turn
+        would end without the call."""
+        return bool(self.fence) and self.fence != self.fence_inh
 
     def _in_code(self) -> bool:
         """The text so far leaves the next character inside a code fence or inline code."""
-        return bool(self.fence) or (self.ticks + self.line.count("`")) % 2 == 1
+        return self._fence_own() or (self.ticks + self.line.count("`")) % 2 == 1
 
     def _quoted_think_end(self, i: int) -> bool | None:
         """#537: the `</think>` at self.buf[i] is the model quoting the tag while it thinks, not the end of the
@@ -1546,6 +1573,20 @@ class OutputParser:
         if before not in ('"', "'", "`"):
             return False
         after = self.buf[i + len(THINK_END):]
+        # (2gbVramStrata, from Strata 6a134bcc2) a call right behind the tag - `</think><tool_call>` and then
+        # `<function=` - is the end of the thinking: the model went on to its call.  An opener still arriving is held.
+        if self.schemas and after:
+            if after.startswith(CALL_START):
+                kind = self._follower(after[len(CALL_START):].lstrip())
+                if kind in ("wait", "call"):
+                    return None if kind == "wait" else False
+            elif CALL_START.startswith(after):
+                return None
+        # (2gbVramStrata, from Strata a16119dac) three backticks or more right before the tag close a code block the
+        # thinking opened: its end, not a quote of the tag, which has one.
+        head = self.line + self.buf[:i]
+        if before == "`" and len(head) - len(head.rstrip("`")) >= 3:
+            return False
         if not after:
             return None
         return after[0] not in "\r\n"
@@ -1764,9 +1805,12 @@ class OutputParser:
                 i = self.buf.find(self.think_end)
                 tool = self.buf.find(CALL_START) if self.schemas and not self.whole else -1
                 if tool >= 0 and (i < 0 or tool < i):
+                    inline = self._inline_open(tool) if self.recover and not self._ok_at(tool) else False
+                    if inline is None:
+                        return out                   # held, prose and tag, until its `<function=` has arrived
                     if tool:
                         out.append(Event("reasoning", self._track(self.buf[:tool])))
-                    if self._opener_ok():
+                    if inline or self._opener_ok():
                         self.buf = self.buf[tool:]
                         self.state = "rcall"
                     else:                            # mid-sentence, in a fence or in inline code: a quote
@@ -1795,10 +1839,12 @@ class OutputParser:
                 self.buf = self.buf[i + len(self.think_end):]
                 self.state, self.lead = "content", True
                 self.line, self.ticks = "", 0     # the answer's own text starts here (keep open fence across </think>)
+                self.fence_inh = self.fence       # inherited: pairs with a close in the answer, blocks nothing
             elif self.state == "content":
                 if self.opening:                                # the model's own opening of its reasoning
                     if self.buf.startswith(self.think_open):
                         self.buf, self.state, self.opening = self.buf[len(self.think_open):], "reasoning", False
+                        self.fence_inh = ""
                         continue
                     if self.call_format == "gemma" and self.buf.startswith(GEMMA_THOUGHT_PREFIX):
                         rest = self.buf[len(GEMMA_THOUGHT_PREFIX):]
@@ -1814,6 +1860,7 @@ class OutputParser:
                             self.buf, self.opening, self.lead = rest, False, True
                             continue
                         self.buf, self.state, self.opening = rest, "reasoning", False
+                        self.fence_inh = ""
                         continue
                     if self.think_open.startswith(self.buf):
                         return out
@@ -1869,10 +1916,10 @@ class OutputParser:
                     continue
                 # #1058: an opener inside a code fence or inline code is text (a quoted example), never a call.  The
                 # text before it decides, so streamed and whole outputs agree.  Mid-sentence openers still count.
-                snap = (self.fence, self.line, self.ticks)
+                snap = (self.fence, self.line, self.ticks, self.fence_inh)
                 self._track(self.buf[:i])
                 in_code = self._in_code()
-                self.fence, self.line, self.ticks = snap
+                self.fence, self.line, self.ticks, self.fence_inh = snap
                 if in_code:
                     out.append(Event("content", self._track(self.buf[:i + len(CALL_START)])))
                     self.buf = self.buf[i + len(CALL_START):]

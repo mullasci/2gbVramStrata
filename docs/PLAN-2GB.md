@@ -410,7 +410,7 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 
 - **[llama.cpp](https://github.com/ggml-org/llama.cpp):** the prompt's products (MMQ) come from its version of 20 September
   (`3cf0325`). 2,696 commits since.
-- **[PolyStrata](https://github.com/VecSzn/PolyStrata):** `src/fourgbvram` is its `poly` engine under another name. The last
+- **[PolyStrata](https://github.com/VecSzn/PolyStrata):** `src/fourgbvram` is its engine under another name. The last
   common commit is of 18 November; 4gbVramStrata copied parts of later versions by hand. About 6,700 commits since, 445 of
   them after its version poly.8 in the engine files used here.
 - **[Strata](https://github.com/Niko1221/Strata):** the server and the shared kernels. The last common commit is of 16
@@ -433,6 +433,13 @@ bar.
 | U5 | **Qwen4's draft: its input normed as one row** | llama.cpp #33778 | the engine has it as `STRATA_MTP_HNORM=whole`. With one guess at a time it changes nothing (Appendix R, and llama.cpp says the same); with three, right guesses went from 66.8 to 73.2% on code. So windows of 3 may now pay | windows of 3 decode faster than windows of 2 on p1 to p3 and c1 to c3 |
 | U6 | **Qwen4's draft: more words to guess from,** a 2-bit copy of the head's rows, the best few scored again from the real ones | [PolyStrata](https://github.com/VecSzn/PolyStrata) `ef3f90eab` | a guess has to be one of 8,192 tokens, and Qwen4 misses the 80% bar on p1 and p3. A 2-bit row takes 640 bytes, not 1,680: 16,384 more rows are 10 MiB | first, without the card: enough of the wrong guesses are tokens outside the 8,192. Then p1 or p3 decode 3% faster in the same VRAM |
 
+**Done so far**
+
+- **U1, 28 December: (a), (b) and (c) are in, (d) is not.** (d) was only reported with Hy4-Flash, which this fork does not run, and
+  its repair needs a parser rewritten since. With (a) comes a second repair from the same pull request: a request that meets a
+  restarting engine is answered with an error the client may try again (503), not with one that blames the request (400). (c) works
+  where `tool_call_recovery` is on. Qwen3.6 passed all ten edit tasks with Claude Code (D1, one run).
+
 **Notes on the steps**
 
 - **U3 is the largest.** The kernels' internal interface has changed, so `src/fourgbvram/mmq.cu` has to be rewritten for it,
@@ -444,7 +451,7 @@ bar.
   dropped.
 - **U5 costs almost nothing to try:** two settings and no code. If windows of 3 do not pay, the default still moves to one
   row, as in vLLM, SGLang and llama.cpp; Hugging Face's code norms each stream by itself.
-- **(c) and (d) of U1** need `tool_call_recovery` on. Whether it becomes this fork's default is a decision of its own.
+- **(c) of U1** needs `tool_call_recovery` on. Whether it becomes this fork's default is a decision of its own.
 
 **How each engine step is tested** (U3 to U6; about an hour and a half of the card a step, from the runs of 28 December):
 

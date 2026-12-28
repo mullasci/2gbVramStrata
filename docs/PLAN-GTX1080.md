@@ -14,7 +14,7 @@ another while the engine answers; **MMQ** are llama.cpp's kernels for the produc
 
 ## 1. Repairs, before any measurement
 
-All are in the code of [PolyStrata](https://github.com/VecSzn/PolyStrata), whose `poly` engine is this fork's
+All are in the code of [PolyStrata](https://github.com/VecSzn/PolyStrata), whose engine is this fork's
 `src/fourgbvram`.
 
 | Change | What it repairs | State here, 28 December |
