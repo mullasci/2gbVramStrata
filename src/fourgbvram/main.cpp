@@ -137,6 +137,7 @@ struct Sampling {
     int penalty_last_n = 0;
     float penalty_repeat = 1.f, penalty_freq = 0.f, penalty_present = 0.f;
     unsigned long long seed = 0;
+    std::vector<int32_t> ban;   // (2gbVramStrata) GEN's ban=ID,...: tokens no pick may be
 };
 
 // The host-side sampler chain, in the order shared with KoboldCPP/Basalt.
@@ -144,16 +145,18 @@ class Sampler {
 public:
     /// pick() is most_likely() of the logits as they are: no temperature and no penalty.
     static bool greedy(const Sampling& s) {
-        return s.temperature <= 0.f && s.xtc_prob <= 0.f && !penalizes(s);
+        return s.temperature <= 0.f && s.xtc_prob <= 0.f && !penalizes(s) && s.ban.empty();
     }
 
     int pick(const float* logits, int n_vocab, const Sampling& s, const int32_t* hist, size_t hist_n,
              std::mt19937_64& rng, const float* bias = nullptr) {
-        if (penalizes(s) || bias) {
+        if (penalizes(s) || bias || !s.ban.empty()) {
             pen_.assign(logits, logits + n_vocab);
             if (penalizes(s)) penalize(s, hist, hist_n);
             if (bias)
                 for (int i = 0; i < n_vocab; ++i) pen_[(size_t) i] += bias[i];
+            for (const int32_t id : s.ban)
+                if (id >= 0 && id < n_vocab) pen_[(size_t) id] = -std::numeric_limits<float>::infinity();
             logits = pen_.data();
         }
 
@@ -926,6 +929,9 @@ bool parse_gen(const std::string& line, long long& max_new, Sampling& s, int32_t
             gprompt = (size_t) n;
         }
         else if (key == "seed") s.seed = std::strtoull(v, nullptr, 10);
+        else if (key == "ban") {
+            if (!parse_ids(v, s.ban)) { error = "ban: token ids, a comma apart"; return false; }
+        }
         else if (key == "image_pad") pad = (int32_t) std::atoi(v);
         else if (key == "turn_at") places.turn = std::strtoll(v, nullptr, 10);
         else if (key == "message_at") places.message = std::strtoll(v, nullptr, 10);
@@ -1249,7 +1255,7 @@ int serve(Session& ss) {
     std::printf("INFO context=%d expert_slots=%d expert_cache_mib=%lld pool_workers=%d conversation_cache_mib=%lld "
                 "conversation_cache_slots=%d conversation_cache_min_free_mib=%lld vram_free_mib=%lld vram_elastic=1 "
                 "batch_slots=%d co_read=%d sessions=1 pinned_tokens=%lld experts=%d kv_mib=%lld ram_experts_mib=%lld "
-                "grammar=%d more_samplers=%d engine=" STRATA_VERSION "\n",
+                "grammar=%d more_samplers=%d ban=1 engine=" STRATA_VERSION "\n",
                 engine.max_context(), engine.cached_experts(), (long long) (engine.cached_gib() * 1024.0),
                 engine.threads(), (long long) ss.flags.o.park_mib, ss.flags.o.park_slots, ss.flags.min_free_mib,
                 (long long) engine.vram_free_mib(), (int) slots.size(), !slots.empty() && engine.co_reads() ? 1 : 0,

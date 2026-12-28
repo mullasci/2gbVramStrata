@@ -435,10 +435,17 @@ bar.
 
 **Done so far**
 
-- **U1, 28 December: (a), (b) and (c) are in, (d) is not.** (d) was only reported with Hy4-Flash, which this fork does not run, and
-  its repair needs a parser rewritten since. With (a) comes a second repair from the same pull request: a request that meets a
-  restarting engine is answered with an error the client may try again (503), not with one that blames the request (400). (c) works
-  where `tool_call_recovery` is on. Qwen3.6 passed all ten edit tasks with Claude Code (D1, one run).
+- **U1, 28 December: (a), (b) and (c) are in, (d) is not.** (d) was only reported with Hy4-Flash, which this fork does not
+  run, and its repair needs a parser rewritten since. With (a) comes a second repair from the same pull request: a request
+  that meets a restarting engine is answered with an error the client may try again (503), not with one that blames the
+  request (400). (c) works where `tool_call_recovery` is on. Both models passed all ten edit tasks with Claude Code (D1, one
+  run each).
+- **U2, 28 December: in, with a small addition to the engine.** With the tools in the prompt Qwen3.6 opened a call in 8 of 10
+  replies to such a request. So the engine takes tokens that no pick may be (`ban=` in a request's line), and the server names
+  the one that opens a call; with an older engine it drops the tools as before. After a chat of 6,400 tokens a "none" request
+  reads 22 to 30 tokens instead of 6,118 and is answered in 1.0 to 5.8 s instead of 31.5 with Qwen3.6 (one run). None of 20
+  replies held a call, ten with each model. It is made for the call format of the Qwen models; others go without the tools, as
+  before.
 
 **Notes on the steps**
 

@@ -61,8 +61,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.sh) as well as a module
 from serve import frontend as serve_frontend  # noqa: E402
-from serve.frontend import (INK_END, INK_MSG, INK_TEXT_OPEN, THINK_END, ChatTemplate, Event, InklingOutputParser,  # noqa: E402
-                            OutputParser, anthropic_to_messages, ends_in_a_quote, think_end_glued, forced_call, gemma_model_turn,
+from serve.frontend import (CALL_START, INK_END, INK_MSG, INK_TEXT_OPEN, THINK_END, ChatTemplate, Event,  # noqa: E402
+                            InklingOutputParser, OutputParser, anthropic_to_messages, ends_in_a_quote, think_end_glued, forced_call, gemma_model_turn,
                             images_of, inkling_forced_call, literal_tags, mark_think_literals, openai_to_messages,
                             tool_choice_of, unmark_think_literals, use_family)
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
@@ -87,6 +87,7 @@ from serve.documents import DocumentError, ImageSources, document_sources, parse
 from serve.console import CONSOLE_LINES, ConsoleLines, conversation_facts, engine_facts, hardware_view  # noqa: E402
 
 LOGPROBS_KEY = logprobs_api.REQUEST_KEY
+NO_CALLS_KEY = "_no_calls"      # (2gbVramStrata) Service.hide_calls(): the ids of the tokens that open a call
 
 IM_END = "<|im_end|>"
 IMAGE_PAD = "<|image_pad|>"
@@ -1532,6 +1533,9 @@ class StrataEngine:
             pn = prefix.get("tokens")
             if isinstance(pn, int) and not isinstance(pn, bool) and pn > 0:
                 keys += f" pin={pn}"
+        ban = sampling.get(NO_CALLS_KEY)               # (2gbVramStrata) tool_choice "none": no token that opens a call
+        if ban:
+            keys += " ban=" + ",".join(str(int(t)) for t in ban)
         return (keys + StrataEngine.projection_key(sampling) + bias_api.engine_key(sampling.get("logit_bias"))
                 + logprobs_api.engine_key(sampling.get(LOGPROBS_KEY)))
 
@@ -6207,6 +6211,24 @@ class Service:
                   f"{el:.0f} s", flush=True)
         return now
 
+    def hide_calls(self, req: dict, tools):
+        """(2gbVramStrata, after the PolyStrata project's cfad8cfac) tool_choice "none" -> (tools the prompt shows, tools the
+        reply may call: none), and `req` marked so that a call the model writes all the same stays text (_run).  The
+        tools stay in the prompt because they stand at its top: without them the request shares nothing with the
+        chat's cache, and a long chat is read again from its first token.  Only for calls in the template's own XML
+        form (Qwen's), whose opening is one token, and with an engine that can keep a token from being picked (INFO
+        ban=1): Qwen3.6 opened a call in 8 of 10 such replies that asked for one.  Otherwise the prompt goes without
+        the tools, as before."""
+        req.pop(NO_CALLS_KEY, None)
+        if tool_choice_of(req.get("tool_choice"))[0] != "none":
+            return tools, tools
+        can = (getattr(self.engine, "info", None) or {}).get("ban") == 1
+        opens = self.tok.encode(CALL_START, parse_special=True) if tools and can and self.call_format == "function" else []
+        if len(opens) != 1:
+            return None, None
+        req[NO_CALLS_KEY] = opens
+        return tools, None
+
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, live=None) -> Iterator[tuple[str, object]]:
         """The request's events (see _run); with "prevent_sleep" in the config, the PC stays awake while it runs or waits.
 
@@ -6464,9 +6486,10 @@ class Service:
         opened = bool(self.think_open_ids) and ids[-len(self.think_open_ids):] == self.think_open_ids
         if self.text_open_ids:                          # Inkling 2: the prompt opened the reply's text block
             opened = ids[-len(self.text_open_ids):] == self.text_open_ids
+        no_calls = {"no_calls": True} if (sampling or {}).get(NO_CALLS_KEY) else {}
         parser = self.parser_cls(thinking=thinking, tools=tools, stream_tools=True, recover=self.tool_call_recovery,
                                  call_format=self.call_format, opened=opened,
-                                 glued_end=think_end_glued(getattr(self.template, "source", "") or ""))
+                                 glued_end=think_end_glued(getattr(self.template, "source", "") or ""), **no_calls)
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         run_tok, run_len, repeated = None, 0, False     # #606: the current run of one repeated token
         thinking_n = 0                                  # tokens written while thinking (Responses' reasoning_tokens)
@@ -8550,9 +8573,8 @@ def make_handler(svc: Service):
             """POST /apply-template: the prompt this server would render for the request as a chat request."""
             with document_sources(ImageSources()):
                 messages, tools, kw = openai_to_messages(req)
-            if tool_choice_of(req.get("tool_choice"))[0] == "none":
-                tools = None
-            self._json(200, {"prompt": svc.render_prompt(messages, tools, kw)})
+            shown, _ = svc.hide_calls(req, tools)
+            self._json(200, {"prompt": svc.render_prompt(messages, shown, kw)})
 
         def _completions(self, req):
             """POST /v1/completions: raw text in, raw text out - no chat template, no thinking, no tools (the older
@@ -9078,8 +9100,7 @@ def make_handler(svc: Service):
                 else:
                     messages = [{"role": "system", "content": guide}] + messages
             self._no_local_images(messages)
-            if tool_choice_of(req.get("tool_choice"))[0] == "none":   # as the Responses route: no tools are offered
-                tools = None
+            shown, tools = svc.hide_calls(req, tools)          # tool_choice "none": the prompt keeps the tools
             force = svc.force_text(forced_call(req.get("tool_choice"), tools))      # a bad value is a 400 before anything is sent
             grammar_enabled = svc.engine_grammar_on()
             gspec, validator = None, None
@@ -9128,8 +9149,9 @@ def make_handler(svc: Service):
                         messages[0] = dict(messages[0], content=guide + "\n\n" + (messages[0].get("content") or ""))
                     else:
                         messages = [{"role": "system", "content": guide}] + messages
-            if extra:
-                tools = (tools or []) + extra
+            if extra:                                  # the server's own tools: the reply may call those
+                tools = shown = (tools or []) + extra
+                req.pop(NO_CALLS_KEY, None)
             active_hub = hubs[0] if len(hubs) == 1 else CompositeToolHub(*hubs) if hubs else None
             if force and extra:
                 raise ValueError("a forced tool_choice with server tools is not supported")
@@ -9139,8 +9161,8 @@ def make_handler(svc: Service):
             svc.require_more_samplers(req)
             self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req)
             cancel = self.cancel                             # watched since _post() (#430 #431 #1999)
-            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
-            _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
+            ids, thinking, max_new = svc.prepare(messages, shown, kw, max_new, force=force, req=req, cancel=cancel)
+            _debug_req("openai", req, messages, shown, max_new, thinking, len(ids))
             run = run_with_mcp(svc, active_hub, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
                                {t["name"] for t in extra}, live=self.live) if extra else None
             chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force,
@@ -9301,7 +9323,8 @@ def make_handler(svc: Service):
             req[LOGPROBS_KEY] = responses_api.requested_logprobs(req)
             with document_sources(ImageSources()):
                 messages = responses_api.input_messages(req)
-            tools, names, skipped = responses_api.request_tools(req)
+            offered, names, skipped = responses_api.request_tools(req, keep_none=True)
+            offered, tools = svc.hide_calls(req, offered)      # tool_choice "none": the prompt keeps the tools
             kw = responses_api.template_kwargs(req, {"reasoning_effort": svc.effort_default()})
             try:
                 self._no_local_images(messages)              # as on the chat route: no file read for a foreign page
@@ -9346,15 +9369,15 @@ def make_handler(svc: Service):
             svc.load()
             # #924 (opt-in): a Codex compaction request is rendered with its conversation's tools, so its prompt
             # starts as the cached one did; the parser and the response keep the request's own tools
-            shown = responses_api.prompt_tools(req, tools) if svc.codex_compaction_cache else tools
+            shown = responses_api.prompt_tools(req, offered) if svc.codex_compaction_cache else offered
             try:
                 try:
                     ids, thinking, max_new = svc.prepare(messages, shown, kw, req.get("max_output_tokens") or 0, req=req,
                                                           cancel=cancel)
                 except ValueError:
-                    if shown is tools:
+                    if shown is offered:
                         raise
-                    shown = tools                            # too long with the kept tools: the request as sent
+                    shown = offered                          # too long with the kept tools: the request as sent
                     ids, thinking, max_new = svc.prepare(messages, shown, kw, req.get("max_output_tokens") or 0, req=req,
                                                           cancel=cancel)
             except ResponsesError:
@@ -9390,8 +9413,7 @@ def make_handler(svc: Service):
             with document_sources(ImageSources()):
                 messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
             self._no_local_images(messages)
-            if tool_choice_of(req.get("tool_choice"))[0] == "none":   # Anthropic's {"type": "none"}: no tools offered
-                tools = None
+            shown, tools = svc.hide_calls(req, tools)          # {"type": "none"}: the prompt keeps the tools
             force = svc.force_text(forced_call(req.get("tool_choice"), tools))        # "any" / {"type": "tool", "name": N}
             fmt = anthropic_format(req)
             gspec, validator = None, None
@@ -9411,8 +9433,8 @@ def make_handler(svc: Service):
             svc.require_more_samplers(req)
             self._open_live("msg_" + uuid.uuid4().hex[:24], req)
             cancel = self.cancel                             # watched since _post() (#430 #431 #1999)
-            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
-            _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
+            ids, thinking, max_new = svc.prepare(messages, shown, kw, max_new, force=force, req=req, cancel=cancel)
+            _debug_req("anthropic", req, messages, shown, max_new, thinking, len(ids))
             events = anthropic_events(svc, req, ids, thinking, tools, max_new, cancel, force=force, note=self._note,
                                       live=self.live)
             if validator is not None:

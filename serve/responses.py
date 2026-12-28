@@ -321,8 +321,9 @@ def _order_tool_results(messages):
             c.pop("_call_id", None)
 
 
-def request_tools(req: dict):
-    """-> (template tools or None, {template name: (namespace, name, kind)}, names of hosted tools left out)."""
+def request_tools(req: dict, keep_none: bool = False):
+    """-> (template tools or None, {template name: (namespace, name, kind)}, names of hosted tools left out).
+    `keep_none`: tool_choice "none" does not drop them; the caller hides the calls (Service.hide_calls)."""
     tools, names, skipped = [], {}, []
     given = req.get("tools") or []
     if not isinstance(given, list):
@@ -375,8 +376,7 @@ def request_tools(req: dict):
             skipped.append(kind)                     # the model cannot run OpenAI's hosted tools: left out
         else:
             raise ResponsesError("a tool needs a type", param + ".type")
-    choice = req.get("tool_choice")
-    if choice == "none":
+    if not keep_none and req.get("tool_choice") == "none":
         return None, names, skipped
     return tools or None, names, skipped
 

@@ -1363,7 +1363,10 @@ class OutputParser:
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  recover: bool = False, call_format: str = "function", opened: bool = False,
-                 glued_end: bool = False):
+                 glued_end: bool = False, no_calls: bool = False):
+        # (2gbVramStrata) no_calls: the prompt shows the tools, but the request wants no call (tool_choice "none"): one
+        # that the model writes all the same is the answer's text.  `tools` is None then.
+        self.no_calls = no_calls
         # GLM's <arg_key>/<arg_value> calls and Gemma's call:NAME{...} instead of <function=...>: such a call is
         # announced when its name is complete and its arguments follow whole.  (its name, its end, its parser)
         # What tells a <function=...> call from a quoted one, or recovers one written beside the template's form
@@ -1908,6 +1911,10 @@ class OutputParser:
                         out.append(Event("content", self._track(self.buf[:j])))
                         self.buf = self.buf[j:]
                     return out
+                if self.no_calls:                               # tool_choice "none": the opener is text
+                    out.append(Event("content", self._track(self.buf[:i + len(self.call_start)])))
+                    self.buf = self.buf[i + len(self.call_start):]
+                    continue
                 if self.whole:                                  # GLM's and Gemma's opener is a call where it stands
                     if i and self.buf[:i].strip():
                         out.append(Event("content", self._track(self.buf[:i].rstrip("\n"))))
