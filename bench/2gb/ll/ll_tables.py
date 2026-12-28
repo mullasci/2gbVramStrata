@@ -10,6 +10,8 @@ READ = [("llama.cpp, the file as it is", None, None), ("llama.cpp, the engine's 
         ("llama.cpp's output matrix on the engine's last layer", D + "q36--f.tsv", "f"), ("the exact output matrix on the engine's last layer", D + "q36--g.tsv", "g"),
         ("exact, with the engine's error in the GDN layers", D + "q36--ig.tsv", "ig"), ("exact, with the engine's error in the attention layers", D + "q36--ia.tsv", "ia"),
         ("exact, with the engine's error in the experts", D + "q36--ix.tsv", "ix")]
+SEEDS = [s for s in range(1, 100) if os.path.exists(D + "q36--s%d.tsv" % s)]
+READ += [("exact, with all the errors, signs of seed %d" % s, D + "q36--s%d.tsv" % s, "s%d" % s) for s in SEEDS]
 def col(path, c, n=N): return [float(l.split("\t")[c]) for l in open(path)][:n]
 rng = random.Random(1); pct = lambda v: 100 * (math.exp(v) - 1)
 def over(a, b):
@@ -29,6 +31,9 @@ for name, path, key in READ:
 print("\n| One reading, another | The second's perplexity over the first's (95%) |\n|---|---|")
 for a, b in (("l", "e"), ("d", "e"), ("l", "d"), ("e", "bx"), ("d", "bx"), ("p", "e"), ("e", "g"), ("ig", "g"), ("ia", "g"), ("ix", "g"), ("ig", "ix"), ("ia", "ix"), ("ia", "ig")):
     if a in S and b in S: print("| %s, %s | %s |" % (a, b, over(S[a], S[b])[0]))
+if len(SEEDS) > 1:
+    v = [sum(p - q for p, q in zip(x, S["s%d" % s])) / N for s in SEEDS]; m = sum(v) / len(v); sd = math.sqrt(sum((a - m) ** 2 for a in v) / (len(v) - 1))
+    print("\nSigns drawn, %d passes: mean %+.2f%%, standard deviation %.2f%%, %+.1f%% to %+.1f%%; the errors as they are: %+.2f%%" % (len(v), pct(m), 100 * sd, pct(min(v)), pct(max(v)), pct(sum(p - q for p, q in zip(x, S["g"])) / N)))
 KIND = ("GDN", "attention", "experts"); kind = lambda p, il: 2 if p else int(il % 4 == 3)
 def errors(name):
     a = array.array("f"); a.frombytes(open(D + name + ".f32", "rb").read()); assert len(a) == 2 * 40 * 16384 * 3

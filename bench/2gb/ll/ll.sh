@@ -10,6 +10,7 @@
 #   p  the exact products, with the engine's values (e) at the first 1,023 positions alone: what its prompt read does to what comes after
 #   r  g again, recorded: the exact parts on the engine's inputs, so that e less r is the engine's error
 #   ig ia ix  the exact products on their own inputs, with the engine's error put on what the GDN (ig), attention (ia) or experts' parts (ix) add
+#   s1 s2 ...  as ig, for all the parts, each part's error with a sign of its own drawn from this seed
 # Each against q36.f32 (llama.cpp with the file as it is, i5/e2c.sh's reference) and x.  PARTS chooses.  About an hour and a half; log ll.txt.
 set -u
 W=~/2gbvram; H=$W/ll; M=$W/models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf; Q=/dev/shm/ll-q36q5k.gguf; B=/mnt/AI-models/2gbvram/ll; D=$H/out; NV=248320; REF=$W/i5/keep/q36.f32
@@ -30,6 +31,7 @@ for p in ${PARTS:-x e l f g}; do case $p in
     p) ll p --exact --states $B/e.bin --until 1023 ;;
     r) ll r --exact --states $B/e.bin --record $B/r.bin; cmp q36--r.tsv q36--g.tsv && say "r: the same lines as g" ;;
     ig|ia|ix) ll $p --exact --errors $B/e.bin $B/r.bin --kinds ${p#i} ;;
+    s[1-9]*) ll $p --exact --errors $B/e.bin $B/r.bin --kinds gax --signs ${p#s} ;;
     bx) ll bx --exact --states $B/b.bin --stats statsb ;;
     b) flock 9; t0=$SECONDS; mkdir -p b; STRATA_STAGES=$B/b.bin ../build/fourgbvram_logits_dump $M --dense-type q5_k --no-graphs --tokens @all.ids --out b --max-context 16640 > b.out 2> b.err; say "b: exit $?, $((SECONDS - t0)) s"; flock -u 9 ;;
     d) flock 9; t0=$SECONDS; rm -rf eng; mkdir eng; mkfifo eng/prompt_logits.f32 eng/decode_logits.f32

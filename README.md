@@ -109,12 +109,12 @@ Every planned milestone is done, and both models work with contexts of up to 131
 - **Long contexts:** the attention cache lives in RAM.
 - **Made for agents:** a new chat, or a changed last message, reads only what is new.
 - **Checked against llama.cpp** on 16,384 tokens of source code. Qwen4 is as close to it as llama.cpp is to itself with other
-  settings, or nearly. Qwen3.6 predicts the text a little worse (perplexity 3–5% higher), and why is not known yet.
+  settings, or nearly. Qwen3.6 predicts the text a little worse (perplexity 3–5% higher), which is no more than chance gives.
 
 ## What is open
 
-1. **Why Qwen3.6 scores a little worse here than in llama.cpp.** A comparison layer by layer found no faulty layer, and
-   small errors can move the score of one text by 3–4% either way. So it may be chance; that is not settled.
+1. **Whether Qwen3.6 is worse here than in llama.cpp on average.** On the one text tested it scores a little worse, but no layer
+   is at fault, and rounding errors of the same size with random signs moved that score by −4.5% to +9.1%. More texts would tell.
 2. **More exact reading in batches.** A shortcut in llama.cpp's kernels, which the engine uses for prompts, makes their rounding
    errors two to three times as large as need be. It is the next thing to try.
 3. **Several answers at once with Qwen4.** The engine does one at a time.

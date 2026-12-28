@@ -654,16 +654,17 @@ with the prompt in smaller batches, which rounds another way, and with the atten
 | caches in 8 bits, batches of 256 | +3.3% (1.7 to 5.2) | +1.3% (0.8 to 1.8) |
 | caches in 16 bits, batches of 256 | +5.0% (3.0 to 7.3) | +1.5% (0.9 to 2.0) |
 
-- **It does not look like chance.** All three readings are worse than llama.cpp's, by more than they differ from one another. If
-  llama.cpp's reading were one more draw like them, it would be the best of the four in a quarter of the stretches of 256
-  tokens; it is in 35 of 60. llama.cpp still has a single reading with these weights.
+- **It did not look like chance** (section 4.28 says why it may be, all the same). All three readings are worse than
+  llama.cpp's, by more than they differ from one another. If llama.cpp's reading were one more draw like them, it would be the
+  best of the four in a quarter of the stretches of 256 tokens; it is in 35 of 60. llama.cpp still has a single reading with
+  these weights.
 - **The 8-bit attention caches are not the cause:** with 16 bits it is no better.
 - **The loss is in the text from llama.cpp's repository,** six files: +1.7% (1.0 to 2.3) away from the difficult places. In this
   repository's two files it is too small to measure: +0.15% (−0.24 to 0.60). The six were public long before, so the model may know
   them by heart, where a small error costs the most; two files are few to say so.
 - **Qwen4 has no such loss,** in either group. Section 4.28 looks for the cause.
 
-### 4.28 Layer by layer, no part of the engine stands out
+### 4.28 Layer by layer, no part of the engine stands out, and the loss is no larger than chance
 
 On 26 December every layer of the engine was set against llama.cpp's on the same text ([Appendix AD](#appendix-ad)). The
 yardstick is **the exact reading**: llama.cpp's own steps with the same weights, but with every product of a quantized matrix in
@@ -679,7 +680,7 @@ yardstick is **the exact reading**: llama.cpp's own steps with the same weights,
 - **No layer shows a fault.** Given the same inputs, each of the 80 parts (40 layers, each before its experts and its
   experts) is closer to the exact one in the engine than in llama.cpp, when tokens go one by one. A wrong step in one of them
   would stand out.
-- **Yet the engine scores worse, and why is still open.** What is left are small errors that add up through the layers. In
+- **Yet the engine scores worse.** What is left are small errors that add up through the layers. In
   the engine they cost the right token some of its probability; llama.cpp's are larger and cost nothing here. llama.cpp has one
   reading, so luck may have a part in that.
 - **Batches are not the root of it, but they add to it.** Without any batch the loss is there too. Reading the whole text in
@@ -702,8 +703,24 @@ On 27 December the engine's errors were put into the exact reading, one kind of 
 - **An error can move the score of this text by 3 to 4% either way.** The experts' errors cannot make the model better, so their
   gain must be chance or a feature of this text. The engine's loss may be the same thing. The intervals do not cover this:
   they allow for another text, not for other errors of the same size.
-- **So it is not settled whether the engine has a fault here.** Errors of the same size with other signs, put in several times,
-  would show how far the score moves by chance. That was not done.
+
+In the night to 28 December the engine's errors in all 80 parts were put in again, six times. Each time the error of each part
+was added or taken away as a coin decided. So the errors keep their size, and only their directions change:
+
+| The engine's errors in all 80 parts | Perplexity over the exact one's |
+|---|---|
+| as they are | +3.3% |
+| with signs drawn at random, six passes | -4.5%, +9.1%, +4.5%, +3.4%, -4.5%, +6.2% |
+| the six together | mean +2.2%, standard deviation 5.6 points |
+
+- **The engine's 3.3% is no larger than chance.** It lies well within the six, and four of them are worse. On this text nothing
+  is left that needs a cause, so the search for one ends here.
+- **That does not prove that the engine has no fault.** One smaller than this spread would not show. Six passes also give the
+  spread only roughly, and do not tell whether errors of this size cost anything on average.
+- **That several readings of the engine agree is weak evidence.** They share most of their errors, so they lean the same way
+  together. That is why section 4.27 took the loss for more than chance.
+- **One text cannot judge small changes by perplexity.** A change of a few percent in this score says little about the engine.
+  A part's own error and the distance from the exact probabilities are better measures.
 
 ### 4.29 What is next
 
@@ -969,7 +986,7 @@ On the ML350, under `~/2gbvram/`:
 | The other readings (section 4.25) | `copy/`: `len-*.jsonl` (seven places at each length, a line each), `whole-*.tsv` (every token of four right copies at four lengths), `deep-q36-fp16.jsonl`, `deep-q36-q8_0-once.jsonl`, `deep-q4-q8_0-once.jsonl` and `deep-q4-q8_0.jsonl` with their folders in `deep/` (the greedy copies at the full length), `deep-q36-again.jsonl` and `deep/q36-again/` (after a second read of the file), `ll-q5k.tsv`, `ll-q5k.err` and `ll.md` (llama.cpp), `log/len-*.err` (the engine's own lines), `len-first.txt`, `len.txt`, `whole.txt`, `whole2.txt` and `three.txt` |
 | The two checkpoints (section 4.26) | `ck/`: `b3-before.jsonl` and `b3.jsonl` (each request, a line) with the servers' logs beside them, `night.txt` (every check and run), `ck-first.txt` (the same-answer check before the head ring's fix), `diag-fixed.txt`, `gate/` |
 | Qwen3.6 in two more readings (section 4.27) | `i5/e2/`, beside the first reading's |
-| Layer by layer (section 4.28) | `ll/`: `ll.txt`, `ll2.txt`, `ll3.txt` and `ll4.txt` (every pass, a line), `out/` (each position's distance from its references, TSV; each part's errors, `stats*.tsv` and `stats*.f32`; `tables.md`), `smoke/`. The recorded values, 47 GB, are on the data disk |
+| Layer by layer (section 4.28) | `ll/`: `ll.txt`, `ll2.txt`, `ll3.txt`, `ll4.txt` and `ll5.txt` (every pass, a line), `out/` (each position's distance from its references, TSV; each part's errors, `stats*.tsv` and `stats*.f32`; `tables.md`), `smoke/`. The recorded values, 47 GB, are on the data disk |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -4977,6 +4994,10 @@ December 2026, 22:00, to 27 December, 01:48 (the ML350's clock).
   reading on its own inputs. After every part of the chosen kind, the engine's error is added: what the engine's part gave less
   what the exact part gives on the engine's inputs. On 700 tokens (`smoke2.sh`), no errors gave the exact reading and all of
   them gave the exact reading on the engine's inputs (g), as they should.
+- **Signs drawn at random** (28 December, 00:17 to 03:55, passes `s1` to `s6`, 26 to 32 minutes each): the same with all three
+  kinds, but the error of each of the 80 parts is multiplied by +1 or -1, drawn once a pass from the seed in the pass's name. A
+  part keeps its sign over the whole text. The signs are in `out/s1.err` to `s6.err`. On 700 tokens (`smoke3.sh`), all signs
+  at +1 gave the run without signs to the bit, and seed 1 gave another one.
 
 ### The readings
 
@@ -4995,6 +5016,12 @@ December 2026, 22:00, to 27 December, 01:48 (the ML350's clock).
 | exact, with the engine's error in the GDN layers | 4.504 | +3.1% (+1.6 to +5.1) | 0.0761 / 0.00135 | 0.142 | 8,838 / 6,046 |
 | exact, with the engine's error in the attention layers | 4.531 | +3.8% (+2.3 to +5.4) | 0.0565 / 0.00121 | 0.128 | 9,411 / 5,381 |
 | exact, with the engine's error in the experts | 4.209 | -3.6% (-5.1 to -2.3) | 0.0599 / 0.00144 | 0.128 | 6,833 / 7,882 |
+| exact, with all the errors, signs of seed 1 | 4.172 | -4.5% (-6.1 to -3.0) | 0.0800 / 0.00190 | 0.155 | 6,561 / 8,215 |
+| exact, with all the errors, signs of seed 2 | 4.764 | +9.1% (+6.8 to +11.6) | 0.0959 / 0.00294 | 0.187 | 9,722 / 5,225 |
+| exact, with all the errors, signs of seed 3 | 4.563 | +4.5% (+2.9 to +6.1) | 0.0892 / 0.00219 | 0.163 | 8,216 / 6,605 |
+| exact, with all the errors, signs of seed 4 | 4.513 | +3.4% (+1.7 to +5.1) | 0.0916 / 0.00182 | 0.167 | 7,599 / 7,181 |
+| exact, with all the errors, signs of seed 5 | 4.171 | -4.5% (-6.6 to -2.7) | 0.0777 / 0.00196 | 0.147 | 6,179 / 8,619 |
+| exact, with all the errors, signs of seed 6 | 4.637 | +6.2% (+4.5 to +8.0) | 0.0866 / 0.00229 | 0.169 | 8,883 / 6,011 |
 
 "Worse / better at": the positions where the next token of the text is less or more likely than in the exact reading.
 
@@ -5018,6 +5045,9 @@ December 2026, 22:00, to 27 December, 01:48 (the ML350's clock).
 - **One kind of part at a time:** the errors of GDN and of attention each cost about what all three cost together, and the
   experts' gain as much. In log-probability a token the three are 0.031, 0.037 and -0.037. Their sum, 0.031, is close to the
   0.032 of all together. The signs hold in each quarter of the text, so each is a lean over the whole text, not one bad place.
+- **Signs drawn at random:** the six are as far from the exact reading as the engine is (KL 0.078 to 0.096; the engine 0.089),
+  so they are fair comparisons. Each leans one way in all four quarters of the text, like the engine. So a steady lean, and an
+  interval that leaves out zero, are what errors of this size give by themselves. They are no sign of a fault.
 
 ### Each part's own error
 
@@ -5104,7 +5134,6 @@ matrices with random inputs; "uneven" has one value in 64 ten times as large:
 
 ### What is still open
 
-Whether the engine's loss is a fault or chance. The experts' errors make the score better by 3.6%, which no error can do by
-design, so errors of this size can move this text's score by several percent either way. The next test would be the exact
-reading with the engine's errors, each part's with a sign drawn at random, several times. If the engine's 3.3% lies within the
-spread of those, there is nothing to find on this text. If it lies outside, GDN and attention are where to look.
+On this text, nothing that could be told from chance: the engine's 3.3% lies within the spread of the six random draws. Whether
+the engine is worse on average over many texts is not known. It would take readings of several texts of different kinds, by both
+programs and by the exact one. The error of reading in batches is real, though, and can be made smaller (above).

@@ -361,23 +361,25 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 17. **Is Qwen3.6's lower score than llama.cpp's a fault or a draw?** Done on 25 December (`docs/BENCH-2GB.md`, section 4.27 and
     Appendix Z): read again in two other settings, Qwen3.6 is 3.3 to 5.0% behind on the same text each time, so it does not look
     like chance, and with attention caches in 16 bits it is no better. The loss is in public source files, not measurable in
-    this repository's own. The cause is open.
+    this repository's own. Later found to be no larger than chance (item 1 below).
 18. **Where does Qwen3.6's loss come from? Layer by layer against llama.cpp.** Done on 26 December (`docs/BENCH-2GB.md`, section
     4.28 and Appendix AD): no part of any layer stands out. Token by token each is closer to exact products than llama.cpp's,
     and still the engine's perplexity is 3 to 5% above the exact one, where llama.cpp's is not. Text read in batches throughout
-    is 8% above. The cause is open.
+    is 8% above. Later found to be no larger than chance (item 1 below).
 
 **To try next,** in this order (as decided on 27 December):
 
 1. **The search for the cause of Qwen3.6's loss** (among the open points below): the engine's errors put into the exact reading,
    one kind of part at a time. **Done on 27 December, and it names no part:** GDN alone costs 3.1%, attention alone 3.8%, the
    experts alone *gain* 3.6%, all together cost 3.3%. So errors of this size can move this text's score either way, and the loss
-   may be chance. Next: the same errors with signs drawn at random, several times, to see how far chance goes.
+   may be chance. **Done on 28 December too: the same errors with signs drawn at random,** six times. They move the score by
+   -4.5% to +9.1% (standard deviation 5.6 points), so the engine's 3.3% is no larger than chance, and the search ends here. A
+   small fault could still hide in that spread; only more texts would show it.
 2. **Prompt batches without the shortcut in llama.cpp's kernels.** They take a block's sum before the inputs are rounded, which
    makes the error of a product 2.3 to 3.2 times as large in a calculation (Appendix AD). On the card it is 2.2 to 3 times that
    of the other formats (`fourgbvram_mmq_paths_test`, above). The engine could sum the rounded inputs instead
-   (`src/fourgbvram/mmq.cu`). It has to be measured for speed, for the perplexity in batches and with the quality gate; it will
-   not take away the whole loss, which is there without batches.
+   (`src/fourgbvram/mmq.cu`). It has to be measured for speed, for each part's error and the distance from the exact
+   probabilities in batches, and with the quality gate. The perplexity of one text is too coarse to judge it by (item 1).
 
 **Open after these:**
 
@@ -387,8 +389,8 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
   product in the hyper-connections' gate fits it (Appendix N), but was not tested by itself. It is small,
   and most likely llama.cpp's own rounding.
 - **What makes Qwen3.6 a little worse in the engine than in llama.cpp with the same weights:** 3.3 to 5.0% in perplexity over
-  16,384 tokens of code (step 17). It is not the draw of a reading, the 8-bit attention caches, the output matrix, the prompt
-  batches alone or a large fault in one layer (step 18). No kind of part carries it alone (above).
+  16,384 tokens of code (step 17). Nothing on this text sets it apart from chance (item 1 above). Whether it is there on average
+  over many texts is not known.
 - **Does Qwen3.6 doubt the same places without its quantization to four bits?** llama.cpp does with the same file (Appendix AB),
   so it is the model or the file. A file with more bits a weight would tell; the ML350 has none.
 - **A bar of its own for Qwen4's guesses** (the standing gate, below).
