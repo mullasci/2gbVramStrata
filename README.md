@@ -229,6 +229,7 @@ ready-made downloads.
 |---|---|
 | [docs/BENCH-2GB.md](docs/BENCH-2GB.md) | every measurement on the 2 GB card, what was tried and what failed |
 | [docs/PLAN-2GB.md](docs/PLAN-2GB.md) | the plan, what is done and what is open |
+| [docs/PLAN-GTX1080.md](docs/PLAN-GTX1080.md) | for the GTX 1080, not started: what to take in from other projects first |
 | [bench/2gb/](bench/2gb/README.md) | the scripts and inputs behind the numbers |
 | [docs/BENCH-4GB.md](docs/BENCH-4GB.md), [docs/COMMUNITY_BENCHMARKS.md](docs/COMMUNITY_BENCHMARKS.md) | upstream's measurements, and its users' |
 | [docs/INDEX.md](docs/INDEX.md) | upstream's documentation: other models, installation, how the engine works |

@@ -385,6 +385,8 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
    probabilities by a third. Reading is as fast as before, and both models pass the quality gate, 22 of 22. llama.cpp has made
    the same correction since the version pinned here; a user of a GTX 1080 reports a loss with it, which is not explained.
 
+3. **The changes in the projects this fork comes from,** steps U1 to U6 below. Planned on 28 December, not begun.
+
 **Open after these:**
 
 - **The CPU attending to a part of Qwen3.6's older rows:** past 64,000 tokens the bus and the card are busy most of the time and
@@ -401,6 +403,73 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 - **Do the processor's power settings come back after a restart?** The service that sets them (above) has not been through one.
 - **Several answers at once with Qwen4** (`--batch`, the server's `"parallel"`): the engine refuses it ("Qwen4 runs one sequence
   at a time in this engine").
+
+### Changes in the projects this fork comes from (as of 28 December 2026)
+
+**What was looked at.** Three projects feed this fork's engine:
+
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp):** the prompt's products (MMQ) come from its version of 20 September
+  (`3cf0325`). 2,696 commits since.
+- **[PolyStrata](https://github.com/VecSzn/PolyStrata):** `src/fourgbvram` is its `poly` engine under another name. The last
+  common commit is of 18 November; 4gbVramStrata copied parts of later versions by hand. About 6,700 commits since, 445 of
+  them after its version poly.8 in the engine files used here.
+- **[Strata](https://github.com/Niko1221/Strata):** the server and the shared kernels. The last common commit is of 16
+  October; about 8,700 commits since.
+
+4gbVramStrata itself has no new commits since this fork left it (`81fff3b5`). The commits were sorted by the files they change
+and by their titles; about 60 were read. So a useful change under an unclear title may be missing here. "Expected" below is an
+estimate from the authors' numbers on other cards; nothing in these steps has been measured on the GTX 1050 yet, but for the
+server's lost tool calls, which were reproduced on this fork's parser.
+
+**The steps, in this order.** Each is a commit of its own, is measured before the next begins, and is dropped if it misses its
+bar.
+
+| Step | What | From | Why it matters here | Kept if |
+|---|---|---|---|---|
+| U1 | **Tool calls and answers the server loses.** (a) The thinking budget ends inside an open code block: the next tool call goes out as text. (b) A code block's end and `</think>` without a line break between them: Qwen3.6's answer stays in the thinking. (c) A call right behind a sentence in the thinking, and (d) one without `</parameter>`: only with `tool_call_recovery`, which is off by default | 4gbVramStrata's open pull request 41 (a); Strata `a16119dac` (b), `6a134bcc2` (c), `18c528b4f` (d); [PolyStrata](https://github.com/VecSzn/PolyStrata) `ea2e613ba` (d) | a coding agent's turn ends without its call, and no error says so. All four happen with this fork's parser | the authors' tests and all of the server's own pass |
+| U2 | **`tool_choice: none` keeps the prompt cache.** The server takes the tools out of the prompt for such a request, so it differs from its first tokens on | [PolyStrata](https://github.com/VecSzn/PolyStrata) `cfad8cfac` | the whole conversation is read again: up to 24 minutes at 120,000 tokens | such a request after a chat reads only its new tokens, and the reply holds no call |
+| U3 | **Newer MMQ kernels** (llama.cpp of 22 December or later, for these kernels only) | llama.cpp #35431, and #31352 for Q8_0, IQ3_XXS and IQ4_XS | on a Tesla P40, the same chip generation, with batches of 128 to 512: Q4_K +7 to 11%, Q5_K +5 to 6%, IQ2_XS +4%, IQ2_S +3%, Q6_K and Q8_0 none. Expected of a whole prompt: Qwen3.6 +2 to 5%, Qwen4 +1 to 2%, as the products are about half of the time | the products alone are 3% faster in the formats used, then a prompt of 32,000 tokens 2% |
+| U4 | **CPU products for eight tokens at once** (now four) | [PolyStrata](https://github.com/VecSzn/PolyStrata) `74a8c8da9`, `fb400d429`, `d7300dee2`, `5ed584807` | the CPU computes 65% of a prompt's experts, and Qwen3.6's batches of 384 bring about 12 tokens to an expert. The authors give no speed for a processor like this one | same bits; 10% faster in `fourgbvram_expert_dot_bench` at 5 to 8 tokens, then a prompt 2% |
+| U5 | **Qwen4's draft: its input normed as one row** | llama.cpp #33778 | the engine has it as `STRATA_MTP_HNORM=whole`. With one guess at a time it changes nothing (Appendix R, and llama.cpp says the same); with three, right guesses went from 66.8 to 73.2% on code. So windows of 3 may now pay | windows of 3 decode faster than windows of 2 on p1 to p3 and c1 to c3 |
+| U6 | **Qwen4's draft: more words to guess from,** a 2-bit copy of the head's rows, the best few scored again from the real ones | [PolyStrata](https://github.com/VecSzn/PolyStrata) `ef3f90eab` | a guess has to be one of 8,192 tokens, and Qwen4 misses the 80% bar on p1 and p3. A 2-bit row takes 640 bytes, not 1,680: 16,384 more rows are 10 MiB | first, without the card: enough of the wrong guesses are tokens outside the 8,192. Then p1 or p3 decode 3% faster in the same VRAM |
+
+**Notes on the steps**
+
+- **U3 is the largest.** The kernels' internal interface has changed, so `src/fourgbvram/mmq.cu` has to be rewritten for it,
+  and every prompt's rounding changes. The new version sums the rounded inputs itself (#31247), so this fork's own step for
+  that goes. Begin with the products alone, old and new, in the formats and batch sizes used here; #31352 slowed batches of 64
+  by 3% on a card with 28 processors, and this one has 5. It also holds the change that a GTX 1080's owner reports a loss with
+  (section 4.29 of `docs/BENCH-2GB.md`): the quality gate decides.
+- **U4 begins with a count** of how many tokens each expert of the CPU's share has in a real prompt. Fewer than 5 as a rule:
+  dropped.
+- **U5 costs almost nothing to try:** two settings and no code. If windows of 3 do not pay, the default still moves to one
+  row, as in vLLM, SGLang and llama.cpp; Hugging Face's code norms each stream by itself.
+- **(c) and (d) of U1** need `tool_call_recovery` on. Whether it becomes this fork's default is a decision of its own.
+
+**How each engine step is tested** (U3 to U6; about an hour and a half of the card a step, from the runs of 28 December):
+
+1. The unit tests on the card and on the CPU, and "the same bits" where the step promises them (`bench/2gb/rows/bits.py`).
+2. Speed, 3 runs each, old and new in turn: prompts of 2,541, 3,940 and 31,960 tokens, and p1 to p3, with both models.
+3. The standing gate below: an answer from a checkpoint, the draft's right guesses, and the quality gate (22 prompts, both
+   models).
+4. If the rounding changes: the errors of the parts against exact products for Qwen3.6 (`bench/2gb/sums/`), about 40 minutes
+   more.
+
+U1 and U2 need no card but for one run of the ten edit tasks with Claude Code (D1), about 15 minutes a model.
+
+**Not taken, and why**
+
+- **Repairs of races in the expert cache on the card** ([PolyStrata](https://github.com/VecSzn/PolyStrata) `7c171bd96`,
+  `d72af6801`, `d0f729b3f`): on this card every expert is on the CPU, so that code does not run. The race of the prompt's
+  input buffer (`eca642165`) cannot happen either while the CPU has experts to compute in every layer.
+- **Buffer sizes** (llama.cpp #29953, [PolyStrata](https://github.com/VecSzn/PolyStrata) `e2f7abcb3`, `cd6855d11`): already
+  in, or large enough for both models here.
+- **The unrolling fault of CUDA up to 12.6** (llama.cpp #36042): it is in kernels this build does not use on the card.
+- **The PolyStrata project's block cache for Qwen4's long contexts** (`6435ea7a8`): it needs at least 45 MB beside the cache
+  of the newest rows, and does not work together with `--kv-resident`, which this card depends on.
+- **Everything for tensor cores, several cards, many requests at once, and other models:** most of the commits.
+
+**What of this matters for the GTX 1080** is kept in [docs/PLAN-GTX1080.md](PLAN-GTX1080.md).
 
 ### The agentic tests
 
