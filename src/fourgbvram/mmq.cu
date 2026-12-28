@@ -46,6 +46,59 @@ float* fp4_scales(void* xq, int64_t rows, int64_t cols) {
                      128 * sizeof(block_q8_1_mmq));
 }
 
+#if !defined(GGML_USE_HIP)
+// quantize_mmq_q8_1 (llama.cpp's quantize.cu) for the two layouts that carry block sums, with each sum taken from the
+// rounded values: scale times the integers' sum.  llama.cpp sums the floats before the rounding, but its products
+// multiply a block's minimum by this sum and the rest by the rounded values: the rounding's part in the minimum then
+// does not cancel, and a product's error is two to three times as large.  llama.cpp has summed the rounded values too
+// since its #31247 (3 November 2026), after the version pinned here (3cf0325).  The integers, the scales and the places of
+// all of them are llama.cpp's to the bit, and so its tiles read the rows as they are.
+template <mmq_q8_1_ds_layout kLayout>
+__global__ void quantize_rounded_sums_kernel(const float* __restrict__ x, const int32_t* __restrict__ ids,
+                                             block_q8_1_mmq* __restrict__ y, int64_t cols, int64_t ld, int64_t padded,
+                                             int rows) {
+    static_assert(kLayout == MMQ_Q8_1_DS_LAYOUT_DS4 || kLayout == MMQ_Q8_1_DS_LAYOUT_D2S6, "a layout with sums");
+    constexpr int kScale = kLayout == MMQ_Q8_1_DS_LAYOUT_D2S6 ? 64 : 32;   // values a scale
+    constexpr int kSum = kLayout == MMQ_Q8_1_DS_LAYOUT_D2S6 ? 16 : 32;     // values a sum
+    const int64_t i0 = ((int64_t) blockDim.x * blockIdx.y + threadIdx.x) * 4;   // a thread has 4 values
+    if (i0 >= padded) return;
+    const int64_t row = ids ? ids[blockIdx.x] : blockIdx.x;
+    const float4 v = i0 < cols ? ((const float4*) x)[(row * ld + i0) / 4] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float amax = fmaxf(fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fabsf(v.z)), fabsf(v.w));
+#pragma unroll
+    for (int o = kScale / 8; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFF, amax, o, WARP_SIZE));
+    const float d_inv = 127.0f / amax;
+    char4 q;
+    q.x = roundf(v.x * d_inv);
+    q.y = roundf(v.y * d_inv);
+    q.z = roundf(v.z * d_inv);
+    q.w = roundf(v.w * d_inv);
+    const float d = 1.0f / d_inv;
+    int sum = (int) q.x + q.y + q.z + q.w;
+#pragma unroll
+    for (int o = kSum / 8; o > 0; o >>= 1) sum += __shfl_xor_sync(0xFFFFFFFF, sum, o, WARP_SIZE);
+
+    block_q8_1_mmq& b = y[i0 / QK8_1_MMQ * rows + blockIdx.x];
+    const int at = (int) (i0 % QK8_1_MMQ);
+    ((char4*) b.qs)[at / 4] = q;
+    if (kLayout == MMQ_Q8_1_DS_LAYOUT_D2S6) {
+        if (at % 16 == 0 && at < 96) b.d2s6[2 + at / 16] = d * (float) sum;
+        if (at % 64 == 0) b.d2s6[at / 64] = d;
+    } else if (at % 32 == 0) {
+        b.ds4[at / 32] = make_half2(d, d * (float) sum);
+    }
+}
+
+// STRATA_FOURGBVRAM_MMQ_SUMS=float: llama.cpp's own sums, to compare the two in one build
+bool rounded_sums() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_FOURGBVRAM_MMQ_SUMS");
+        return v == nullptr || std::string(v) != "float";
+    }();
+    return on;
+}
+#endif
+
 void ck(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
@@ -132,6 +185,18 @@ void Mmq::quantize(const float* x, const int32_t* ids, void* xq, int type, int64
         const bool aligned = (uintptr_t) x % 32 == 0 && ((size_t) ld * sizeof(float)) % 32 == 0;
         quantize_mmq_fp4_cuda(x, ids, xq, nv ? fp4_scales(xq, rows, cols) : nullptr, t, aligned, cols, ld, rows * ld,
                               rows * ld, pad512(cols), rows, 1, 1, (cudaStream_t) stream);
+#if !defined(GGML_USE_HIP)
+    } else if (half_sums(type) && rounded_sums()) {
+        const dim3 grid((unsigned) rows, (unsigned) (pad512(cols) / 512)), group(128);
+        auto* y = (block_q8_1_mmq*) xq;
+        const cudaStream_t s = (cudaStream_t) stream;
+        if (mmq_get_q8_1_ds_layout(t) == MMQ_Q8_1_DS_LAYOUT_DS4)
+            quantize_rounded_sums_kernel<MMQ_Q8_1_DS_LAYOUT_DS4>
+                <<<grid, group, 0, s>>>(x, ids, y, cols, ld, pad512(cols), (int) rows);
+        else
+            quantize_rounded_sums_kernel<MMQ_Q8_1_DS_LAYOUT_D2S6>
+                <<<grid, group, 0, s>>>(x, ids, y, cols, ld, pad512(cols), (int) rows);
+#endif
     } else {
         quantize_mmq_q8_1_cuda(x, ids, xq, t, cols, ld, rows * ld, rows * ld, pad512(cols), rows, 1, 1,
                                (cudaStream_t) stream);

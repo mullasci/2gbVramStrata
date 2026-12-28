@@ -56,7 +56,7 @@ Measured on a GTX 1050 2 GB with a Xeon E5-2640 v4 and 64 GB of DDR4-2133, under
 - **Against llama.cpp on the same card:** 2.2–2.3× faster at writing, both with the draft, and 2.6–2.9× at reading a long prompt
   (Qwen3.6 UD-Q2_K_XL).
 - **Answers:** the same request gives the same answer every run, with the draft or without.
-- **Quality gate:** each model passes 21 of 22 prompts.
+- **Quality gate:** each model passes 22 of 22 prompts.
 - **With Claude Code** (ten one-line edits and ten small functions, three times each): Qwen3.6 passed 29 and 27 of 30, Qwen4 30
   and 30. That is too few tasks to say which model codes better.
 
@@ -117,6 +117,8 @@ Every planned milestone is done, and both models work with contexts of up to 131
 - **Qwen4 on 2 GB,** with its draft, its sparse attention and its 11 GB table in RAM.
 - **Long contexts:** the attention cache lives in RAM.
 - **Made for agents:** a new chat, or a changed last message, reads only what is new.
+- **Prompts read more exactly than with the kernels of the llama.cpp version it is built with:** in Qwen3.6 the
+  rounding errors are less than half as large on average, at the same speed.
 - **Checked against llama.cpp** on 16,384 tokens of source code. Qwen4 is as close to it as llama.cpp is to itself with other
   settings, or nearly. Qwen3.6 predicts the text a little worse (perplexity 3–5% higher), which is no more than chance gives.
 
@@ -124,10 +126,8 @@ Every planned milestone is done, and both models work with contexts of up to 131
 
 1. **Whether Qwen3.6 is worse here than in llama.cpp on average.** On the one text tested it scores a little worse, but no layer
    is at fault, and rounding errors of the same size with random signs moved that score by −4.5% to +9.1%. More texts would tell.
-2. **More exact reading in batches.** A shortcut in llama.cpp's kernels, which the engine uses for prompts, makes their rounding
-   errors two to three times as large as need be. It is the next thing to try.
-3. **Several answers at once with Qwen4.** The engine does one at a time.
-4. **Qwen3.6 past 64,000 tokens:** the processor could take over a part of the attention, as it now waits for the card.
+2. **Several answers at once with Qwen4.** The engine does one at a time.
+3. **Qwen3.6 past 64,000 tokens:** the processor could take over a part of the attention, as it now waits for the card.
 
 The full list, with the reasons, is in [docs/PLAN-2GB.md](docs/PLAN-2GB.md).
 
@@ -204,8 +204,8 @@ piece of Python that the model writes:
 python3 bench/quality/run.py --model qwen3.6 --port 8080 --out gate.json
 ```
 
-Expect 21 of 22. `tool_loop`, a plan of three tool calls, is a known near-tie that this file can miss; the command then ends with
-exit code 1.
+Expect 22 of 22, or 21: `tool_loop`, a plan of three tool calls, is a near-tie that this file can miss; the command then ends
+with exit code 1.
 
 The engine's own tests need the card to themselves, so stop the server first:
 
@@ -215,11 +215,10 @@ cmake --build build-gtx1050 -j 10
 ctest --test-dir build-gtx1050 -R "^fourgbvram" --timeout 300
 ```
 
-**Expect 22 of 33 to pass, 6 to be skipped and 5 to fail.** The skipped ones are for other cards or for kernels that are off here.
-The five are one program, `fourgbvram_mmq_paths_test`, run in five ways. It allows an error of 2% in a prompt product, and
-llama.cpp's kernels, which this build uses for prompts, have up to 3.7% with Q4_K, Q5_K and a few other formats (point 2 of
-[What is open](#what-is-open)). Without `-R` ctest runs all 433 tests of the source tree, 20 minutes on this
-project's server; a few of those fail here, as they need more than 2 GB of video memory or another model's file.
+**Expect 26 of 33 to pass, 6 to be skipped and 1 to fail.** The skipped ones are for other cards or for kernels that are off
+here. The one that fails, `fourgbvram_mmq_paths_test_blas`, tests a route through product kernels that this build does not have.
+Without `-R` ctest runs all 433 tests of the source tree, 20 minutes on this project's server; a few of those fail here, as they
+need more than 2 GB of video memory or another model's file.
 
 For a card with 4 GB or more, or for Windows, take [4gbVramStrata](https://github.com/RandoTeam/4gbVramStrata) and its
 ready-made downloads.

@@ -234,7 +234,9 @@ The tests:
     did not run. Mended in `cmake/`; the engine's own code is unchanged.
   - **`fourgbvram_mmq_paths_test`, five runs:** it allows an error of 2% in a prompt product. llama.cpp's kernels have 2.6 to 3.7%
     in Q2_K, Q4_K, Q5_K, Q4_0, Q5_1 and IQ1_S and 1.2 to 1.3% in every other format, on the GTX 1050. That is the shortcut below,
-    under "To try next". The program could not be linked with these kernels before, so nobody had seen it.
+    under "To try next". The program could not be linked with these kernels before, so nobody had seen it. **Since 28 December,
+    with the shortcut gone, four of the five pass.** The fifth, `_blas`, tests a route that a build with llama.cpp's kernels
+    does not have; its products are within the limit too.
   - **Not enough video memory:** `gdn_rec_parity` and `gemm_w16_parity`.
   - **A file of another model is missing:** `ple_parity`.
   - **`native_grouped_parity`:** a card kernel for IQ3_S with IQ4_XS experts is up to 0.1% from its older version. The kernel is
@@ -378,8 +380,10 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 2. **Prompt batches without the shortcut in llama.cpp's kernels.** They take a block's sum before the inputs are rounded, which
    makes the error of a product 2.3 to 3.2 times as large in a calculation (Appendix AD). On the card it is 2.2 to 3 times that
    of the other formats (`fourgbvram_mmq_paths_test`, above). The engine could sum the rounded inputs instead
-   (`src/fourgbvram/mmq.cu`). It has to be measured for speed, for each part's error and the distance from the exact
-   probabilities in batches, and with the quality gate. The perplexity of one text is too coarse to judge it by (item 1).
+   (`src/fourgbvram/mmq.cu`). **Done on 28 December** (`docs/BENCH-2GB.md`, section 4.29 and Appendix AE): the errors of GDN
+   and attention fall from 4.1 and 4.4% to 1.5 and 1.9%, as small as those of single tokens, and the distance from the exact
+   probabilities by a third. Reading is as fast as before, and both models pass the quality gate, 22 of 22. llama.cpp has made
+   the same correction since the version pinned here; a user of a GTX 1080 reports a loss with it, which is not explained.
 
 **Open after these:**
 

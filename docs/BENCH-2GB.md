@@ -43,7 +43,8 @@ mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and 
   14,000 tokens of code and prose its KL to llama.cpp's own UD-Q4_K_M is 0.022 against UD-Q2_K_XL's 0.093, and it gives
   the same likeliest token 94.7% of the time against 88.8%.
 - **The quality gate** (22 prompts, 3 attempts each): every Qwen3.6 file passes 21; the one missed, a plan of three
-  tool calls, is a near-tie for UD-Q4_K_M and UD-Q2_K_XL (7 of 12 roundings pass) and a failure for UD-Q3_K_M.
+  tool calls, is a near-tie for UD-Q4_K_M and UD-Q2_K_XL (7 of 12 roundings pass) and a failure for UD-Q3_K_M. Since 28 December
+  UD-Q4_K_M and Qwen4 UD-IQ2_XS pass all 22 (section 4.29).
 - **Qwen4 runs on the card** at 19 tok/s without its draft and 20–26 tok/s with it (M6), the draft's tokens the same as without
   it in every run. Its tokens are llama.cpp's on p2; on p1 and p3 the two part after 5 and 14 tokens. On 16,384 tokens of plain
   source code both have the same likeliest token at 97.1% of the positions, and llama.cpp with another micro-batch size at 97.4%
@@ -685,8 +686,7 @@ yardstick is **the exact reading**: llama.cpp's own steps with the same weights,
   reading, so luck may have a part in that.
 - **Batches are not the root of it, but they add to it.** Without any batch the loss is there too. Reading the whole text in
   batches costs 2.9% (1.3 to 4.7) more than reading it token by token, and the error of a GDN or attention layer is two to three
-  times as large. The likely reason is a shortcut in llama.cpp's kernels for batches, which the engine uses; it can be avoided,
-  and that was not tried.
+  times as large. The reason is a shortcut in llama.cpp's kernels for batches, which the engine used; section 4.29 takes it out.
 - **The output matrix is not the cause:** the exact one in its place changes nothing.
 
 On 27 December the engine's errors were put into the exact reading, one kind of part at a time. Everything else stayed exact:
@@ -722,7 +722,44 @@ was added or taken away as a coin decided. So the errors keep their size, and on
 - **One text cannot judge small changes by perplexity.** A change of a few percent in this score says little about the engine.
   A part's own error and the distance from the exact probabilities are better measures.
 
-### 4.29 What is next
+### 4.29 Prompts read in batches are now as exact as tokens read one by one, at the same speed
+
+The engine reads prompts with llama.cpp's kernels for batches. Before a product they round the inputs to 8 bits. Many weight
+formats also need the sum of each block of inputs, and llama.cpp takes that sum before the rounding. The two then do not match,
+and the error of a product is two to three times as large as need be. On 28 December the engine got a rounding step of its own
+that sums the rounded inputs ([Appendix AE](#appendix-ae)). The products themselves are still llama.cpp's.
+
+Qwen3.6 UD-Q4_K_M on the text of section 4.28, every token in batches, one run each:
+
+| | Old sums | New sums | Token by token |
+|---|---:|---:|---:|
+| Error of a GDN layer | 4.12% | **1.50%** | 1.52% |
+| Error of an attention layer | 4.37% | **1.89%** | 1.98% |
+| Error of the experts | 2.48% | **1.13%** | 1.87% |
+| Distance from the exact probabilities (KL, mean / median) | 0.124 / 0.0038 | **0.081 / 0.0016** | 0.095 / 0.0023 |
+| Same likeliest token as the exact reading | 94.4% | **96.3%** | 95.7% |
+
+"Token by token" is Appendix AD's: the errors from the reading with 1,024 tokens in batches first, the last two rows from the
+one without any batch.
+
+- **All 80 parts of the 40 layers are closer to the exact ones,** with 0.31 to 0.60 times the error they had.
+- **Reading is as fast as before,** at 2,541, 3,940 and 32,000 tokens with both models, 3 runs each: within 1%, leaving out
+  three runs with the old sums that had to read from the disk. Peak video memory is the same to within 2 MiB.
+- **Both models pass the quality gate, 22 of 22.** Before, each passed 21 and missed a different prompt. One prompt more is
+  no proof of a better model: the prompt Qwen3.6 used to miss is a near-tie.
+- **The perplexity also fell,** from 8.3% to 3.1% above the exact one. Section 4.28 says why that number proves little by
+  itself.
+- **Qwen4 gains less.** In its 2-bit file only one matrix in each of the 30 GDN layers and a handful of others have such a
+  format. Its layers were not measured.
+- **llama.cpp has made the same correction itself,** in its pull request #31247 of 3 November 2026. The version this engine is
+  built with (`3cf0325`, 20 September) is older. That was found only after these measurements.
+- **Someone measured a loss with that correction on a GTX 1080,** the same generation of cards as the GTX 1050: Qwen3.5-9B
+  Q4_K_M had a perplexity 1.2% higher and did worse in a test of their own. The measurements here do not explain it
+  ([Appendix AE](#appendix-ae)).
+- **Answers can differ from those of earlier builds,** as after any change of rounding. `STRATA_FOURGBVRAM_MMQ_SUMS=float`
+  brings the old sums back, and with them the old answers to the last digit.
+
+### 4.30 What is next
 
 Every step of the plan's order of work is done ([docs/PLAN-2GB.md](PLAN-2GB.md)); what is open is listed after it.
 
@@ -987,6 +1024,7 @@ On the ML350, under `~/2gbvram/`:
 | The two checkpoints (section 4.26) | `ck/`: `b3-before.jsonl` and `b3.jsonl` (each request, a line) with the servers' logs beside them, `night.txt` (every check and run), `ck-first.txt` (the same-answer check before the head ring's fix), `diag-fixed.txt`, `gate/` |
 | Qwen3.6 in two more readings (section 4.27) | `i5/e2/`, beside the first reading's |
 | Layer by layer (section 4.28) | `ll/`: `ll.txt`, `ll2.txt`, `ll3.txt`, `ll4.txt` and `ll5.txt` (every pass, a line), `out/` (each position's distance from its references, TSV; each part's errors, `stats*.tsv` and `stats*.f32`; `tables.md`), `smoke/`. The recorded values, 47 GB, are on the data disk |
+| The sums of the rounded inputs (section 4.29) | `sums/`: `sums.txt` and `sums-a32000.txt` (every check and run), `qbits.txt`, `paths-new.txt`, `paths-old.txt`, `tiles.txt`, `ctest.txt`, `bits.txt`, `same-*.txt`, `ll/` (each position's distance, TSV; each part's errors), `gate/`. The recorded values, 11 GB, are on the data disk |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -5113,8 +5151,8 @@ Token by token, positions 1,023 to 16,383:
 
 A Q5_K block stores a minimum, which multiplies the sum of the block's inputs. The engine's own kernels for single tokens take
 the sum of the inputs **as rounded** to 8 bits, so the two errors cancel in part. llama.cpp's CUDA kernels for batches (MMQ),
-which the engine uses for prompts, take the sum **before the rounding**. `sums.cpp` computes both on five of the model's
-matrices with random inputs; "uneven" has one value in 64 ten times as large:
+which the engine used for prompts until 28 December, take the sum **before the rounding**. `sums.cpp` computes both on five of
+the model's matrices with random inputs; "uneven" has one value in 64 ten times as large:
 
 | Matrix | Normal inputs: sums as rounded / before rounding | Uneven inputs: sums as rounded / before rounding |
 |---|---:|---:|
@@ -5128,12 +5166,126 @@ matrices with random inputs; "uneven" has one value in 64 ten times as large:
   with made-up inputs, not a measurement in the engine.
 - **The card shows the same** (27 December, `fourgbvram_mmq_paths_test` in the MMQ build, made-up inputs, one run): against exact
   products llama.cpp's kernels have an error of 3.6% in Q4_K and Q5_K and 2.6% in Q2_K, which store a minimum, and of 1.2% in
-  Q3_K and Q6_K, which do not. The test allows 2%, so it fails with these kernels.
-- **The engine could use the sums as rounded for batches too.** That is a change to `src/fourgbvram/mmq.cu`, not made. It should
-  bring reading in batches nearer to token by token; it would not remove the loss, which is there without batches.
+  Q3_K and Q6_K, which do not. The test allows 2%, so it failed with these kernels.
+- **The engine now uses the sums as rounded for batches too:** [Appendix AE](#appendix-ae).
 
 ### What is still open
 
 On this text, nothing that could be told from chance: the engine's 3.3% lies within the spread of the six random draws. Whether
 the engine is worse on average over many texts is not known. It would take readings of several texts of different kinds, by both
-programs and by the exact one. The error of reading in batches is real, though, and can be made smaller (above).
+programs and by the exact one. The error of reading in batches was real, though, and is smaller now ([Appendix
+AE](#appendix-ae)).
+
+<a id="appendix-ae"></a>
+## Appendix AE. Prompt batches with the sums of the rounded inputs
+
+**Builds to reproduce:** the commit that added this appendix, an MMQ build (`~/2gbvram/sums/build`), and a copy of its source
+with Appendix AD's recorder (`lbuild`). Both ways of summing are in the one build: `STRATA_FOURGBVRAM_MMQ_SUMS=float` gives
+llama.cpp's sums. Scripts in [bench/2gb/sums/](../bench/2gb/sums/): `sums.sh`, then `sums_tables.py`. 28 December 2026, 09:36 to
+12:19 (the ML350's clock).
+
+### What changed
+
+- **The formats with a stored minimum** (Q4_0, Q4_1, Q5_1, Q2_K, Q4_K, Q5_K and IQ1_S in llama.cpp's kernels) multiply that
+  minimum by the sum of a block's inputs. `src/fourgbvram/mmq.cu` has its own rounding step for them. It writes the same 8-bit
+  integers and the same scales in the same places, and as the sum, the scale times the sum of the integers.
+- **The other formats** (Q3_K, Q6_K, Q8_0, IQ2_XXS and the like) still take llama.cpp's step, as do builds for AMD cards.
+- **What it touches:** nearly all dense matrices of Qwen3.6 UD-Q4_K_M with `--dense-type q5_k`; in Qwen4 UD-IQ2_XS
+  `attn_qkv_gate` (Q5_K, 30 layers) and a handful of Q4_K matrices. Single tokens never took this path.
+
+### The checks
+
+- **The rounding step by itself** (`qbits.cu`, on the card, 11 formats, rows of 2,048 and 1,152 values, in order and picked by
+  number): integers and scales are llama.cpp's to the bit, and the sums are those of the integers. Four formats without sums
+  are unchanged.
+- **The old sums give the old engine:** with the switch, the tokens and probabilities on five prompts up to 119,960 tokens are
+  those of section 4.26's build to the last digit, both models, with the draft and without.
+- **An answer from a checkpoint is the one read from the first token,** both models, with the new sums.
+- **The products against exact ones** (`fourgbvram_mmq_paths_test`, made-up inputs, one run). The test allows 2%. It failed with
+  the old sums and passes now:
+
+| Format | Old sums | New sums |
+|---|---:|---:|
+| Q4_0 | 3.20% | 1.20% |
+| Q5_1 | 3.53% | 1.18% |
+| Q2_K | 2.65% | 1.75% |
+| Q4_K | 3.65% | 1.25% |
+| Q5_K | 3.58% | 1.24% |
+| IQ1_S | 2.65% | 1.23% |
+| the others | about 1.2% | unchanged |
+
+- **The engine's own tests** (`ctest -R "^fourgbvram"`): 26 of 33 pass, 6 are skipped as before and one fails. Of the five
+  runs of `fourgbvram_mmq_paths_test`, which all failed before, four pass. The fifth (`_blas`) has the same small errors, but it
+  asks for a route through the engine's own product kernels, and an MMQ build has llama.cpp's instead. It cannot pass in such a
+  build, before or after this change.
+
+### Each part's error, and the distance from the exact reading
+
+As in [Appendix AD](#appendix-ad): the same text, weights and exact reading, every token in batches, one run (the same setting
+gives the same bits).
+
+| Every token in batches | Perplexity | Over the exact one's (95%) | KL from the exact one: mean / median / 90% / 99% | Same likeliest token |
+|---|---:|---|---|---:|
+| sums before the rounding (old) | 4.731 | +8.3% (+6.1 to +10.9) | 0.1240 / 0.00381 / 0.0439 / 3.38 | 94.4% |
+| sums as rounded (new) | 4.501 | +3.1% (+1.7 to +4.6) | 0.0805 / 0.00159 / 0.0183 / 1.90 | 96.3% |
+
+New over old: perplexity -4.9% (-6.7 to -3.0); KL lower by 0.0435 (0.0303 to 0.0578), at 11,390 positions lower, at 3,920
+higher.
+
+| Part (the mean of its layers' errors) | Batches, old sums | Batches, new sums | Token by token | llama.cpp |
+|---|---:|---:|---:|---:|
+| GDN, 30 layers | 4.12% | 1.50% | 1.52% | 3.50% |
+| attention, 10 layers | 4.37% | 1.89% | 1.98% | 3.93% |
+| experts, 40 layers | 2.48% | 1.13% | 1.87% | 2.25% |
+
+- **The errors of batches are now those of single tokens or smaller.** That the experts' is even lower than with single tokens
+  was not looked into.
+- **The probabilities are closer to the exact ones at three positions in four.**
+- **The perplexity is one draw.** Errors of this size with random signs moved it by -4.5% to +9.1%. What this
+  change is judged by are the errors and the KL.
+
+### The same correction in llama.cpp
+
+- **llama.cpp's pull request [#31247](https://github.com/ggml-org/llama.cpp/pull/31247)** (`8fc0376`, merged on 3 November 2026)
+  sums the rounded inputs in the same kernel. This engine's llama.cpp is `3cf0325` of 20 September, 1,019 commits older. With a
+  newer one the engine's own rounding step would not be needed.
+- **Its author measured a smaller gain** on an NVIDIA GB10 with another model: a KL 4% lower in batches, over the whole of
+  WikiText-2.
+- **A user of a GTX 1080 measured a loss** (the same page, 13 December): Qwen3.5-9B Q4_K_M, 40 chunks of WikiText-2, perplexity
+  6.725 against 6.647 before, and 6.637 again with the correction taken out. On 657 documents of a test of their own the
+  accuracy fell from 80 to 75%. That is another model and another program, and no distance from exact products was measured.
+- **What follows for this engine:** the products are closer to the exact ones, which is measured here. Whether a model's answers
+  get better is not shown by one text and 22 prompts. Perplexity moves by a few percent either way with errors of this size
+  ([Appendix AD](#appendix-ad)), but a loss of accuracy that came back in repeated runs is more than that explains.
+
+### Reading speed
+
+16 tokens written after each prompt, `--max-context 40960`, old and new in turn, 3 runs each:
+
+| Model | Prompt, tokens | Old sums: tok/s, each run (mean) | New sums | Difference | Peak VRAM, MiB: old / new |
+|---|---:|---|---|---:|---|
+| Qwen3.6 UD-Q4_K_M | 2,541 | 207.8 / 206.7 / 208.9 (**207.8**) | 208.1 / 209.3 / 207.4 (**208.3**) | +0.2% | 1942 / 1942 |
+| Qwen3.6 UD-Q4_K_M | 3,940 | 212.0 / 211.4 / 212.1 (**211.8**) | 212.3 / 212.4 / 211.7 (**212.1**) | +0.1% | 1942 / 1942 |
+| Qwen4 UD-IQ2_XS | 2,541 | 137.2 / 137.9 / 137.4 (**137.5**) | 137.9 / 137.9 / 138.3 (**138.0**) | +0.4% | 1942 / 1942 |
+| Qwen4 UD-IQ2_XS | 3,940 | 120.2 / 123.5 / 123.5 (**122.4**) | 123.1 / 123.3 / 123.3 (**123.2**) | +0.7% | 1942 / 1944 |
+| Qwen3.6 UD-Q4_K_M | 31,960 | 151.4 / 152.4 / 152.3 (**152.0**) | 152.6 / 152.4 / 152.4 (**152.5**) | +0.3% | 1942 / 1942 |
+| Qwen4 UD-IQ2_XS | 31,960 | 93.0 / 96.8 / 96.8 (**95.5**) | 96.7 / 96.8 / 96.7 (**96.7**) | +1.3% | 1944 / 1944 |
+
+- **No difference in reading.** In three of the first runs with the old sums, part of the model's file came from the disk: 249
+  MiB for Qwen4 at 3,940 tokens, 1,648 for Qwen3.6 and 4,223 for Qwen4 at 31,960. Without them the difference is 0.2% or less
+  there.
+- **Writing costs the same a step.** The answers' words differ, and so do the draft's guesses. After 31,960 tokens Qwen3.6 wrote
+  its 16 tokens in 8 steps with the old sums and in 10 with the new, so at 24.8 and 19.7 tok/s. Sixteen tokens are too few to
+  say whether the draft guesses better or worse in general.
+- **The 32,000-token prompts ran later than the rest,** 11:12 to 12:08. On the first try the token ids did not fit in one
+  command-line argument, and the engine did not start. Those 12 starts left no rows in `bench.db`; `sums.txt` has them, with
+  exit code 126.
+
+### The quality gate
+
+22 prompts, 3 attempts each, the new sums:
+
+| Model | Passed every attempt | Before |
+|---|---:|---|
+| Qwen3.6 UD-Q4_K_M, `--dense-type q5_k` | 22 of 22 | 21; missed `tool_loop` |
+| Qwen4 UD-IQ2_XS | 22 of 22 | 21; missed `summary_moe` |
