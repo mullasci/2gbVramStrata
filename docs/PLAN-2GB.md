@@ -471,6 +471,25 @@ bar.
 
 U1 and U2 need no card but for one run of the ten edit tasks with Claude Code (D1), about 15 minutes a model.
 
+**To test again with other hardware.** Two replacements are possible later: a GeForce GTX 1080 (8 GB, 20 processors) for the
+GTX 1050 (2 GB, 5), and a Xeon E5-2695 v4 (18 cores, 45 MB of cache) for the E5-2640 v4 (10 cores, 25 MB). Both processors
+have AVX2 and no AVX-512, so the same kernels run on both. A step dropped here was dropped for this machine only. "Expected"
+is reasoning, not a measurement.
+
+| Step, and why it was dropped here | With a GTX 1080 | With an E5-2695 v4 |
+|---|---|---|
+| **U6, more words for Qwen4's draft to guess from.** Even with the real rows of 16,384 to 32,768 more words on the card, decode was only 3 to 4% faster (28 December, one run each), and the 2-bit copy can only do less | **Test again.** The whole output matrix (398 MiB) fits there, so every word can be guessed without U6: measure that first. The 2-bit copy is then a way to read the matrix faster, which is what its authors built it for | Little expected: the processor's part of the matrix gets faster, but the draft can still guess only the words on the card |
+| **U4, eight tokens at once, for Qwen3.6's formats** (Q4_K, Q5_K, Q6_K). One pass over the weights for eight tokens, not two for four, was only 3 to 9% faster on 10 threads. (For Qwen4's 2-bit formats U4 is still open) | Test again if experts stay on the processor. Larger prompt batches fit on that card, so each expert gets more tokens at a time | **Test again.** 18 cores share the same four memory channels, so memory is more likely to be what holds them up, and U4 reads the weights half as often |
+
+- **Whatever else is dropped later from U3, U4 or U5 joins this table.** U3 is not decided yet: llama.cpp's newer kernels
+  added nothing clear to whole prompts on the GTX 1050, where copying experts over the bus holds the card up. A GTX 1080 that
+  keeps experts in its own memory waits less for the bus, so the kernels' own 5% (Q5_K) to 26% (Q8_0) would count for more.
+- **Settings to measure again with either part,** as they balance the two against each other: the processor's share of a
+  prompt's experts (`--cpu-share`, 0.65 here), the number of threads, the size classes of U3, and Qwen4's window. With 8 GB
+  the limit on the copies of Qwen4's state (U5) is not needed.
+- **One part at a time:** measure the machine as it is, change one part, measure again. Otherwise nobody can say which one
+  helped.
+
 **Not taken, and why**
 
 - **Repairs of races in the expert cache on the card** ([PolyStrata](https://github.com/VecSzn/PolyStrata) `7c171bd96`,

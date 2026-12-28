@@ -36,6 +36,10 @@ All are in the code of [PolyStrata](https://github.com/VecSzn/PolyStrata), whose
 | Strata `a33899018` | a prompt's sparse attention on Pascal without a second merging step (`STRATA_PATTN_SM60=1`) | 2 to 3% less time on prompts of 8,000 to 150,000 tokens, on Tesla P100s. In this tree, but in Strata's engine only |
 | [PolyStrata](https://github.com/VecSzn/PolyStrata) `6435ea7a8` (`--kv-block-cache`) | keeps the older attention rows Qwen4 picks most often on the card | needs 45 MB and more, and does not work with `--kv-resident` |
 
+**Steps of the 2 GB plan to test again on this card:** U6 (more words for Qwen4's draft), U4 for Qwen3.6 (eight tokens at once
+on the processor), and U3 if it is dropped there. The reasons, and the same list for a larger processor (Xeon E5-2695 v4), are
+in [docs/PLAN-2GB.md](PLAN-2GB.md), "To test again with other hardware".
+
 ## 3. Two warnings
 
 - **The more exact sums of a prompt's products** (this fork's change of 28 December, llama.cpp's #31247) made a GTX 1080
