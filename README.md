@@ -33,26 +33,32 @@ engine picks these settings itself.
 
 ## Results
 
-GTX 1050 2 GB, Xeon E5-2640 v4, 64 GB of DDR4-2133, Linux. Tokens a second, the mean of three runs:
+Measured on a GTX 1050 2 GB with a Xeon E5-2640 v4 and 64 GB of DDR4-2133, under Linux. Each number is the mean of three runs.
+**tok/s** is tokens per second; a token is a short word or a piece of one.
 
 | | Qwen3.6 UD-Q4_K_M | Qwen4 UD-IQ2_XS |
 |---|---:|---:|
-| Writing, short chat | **42–47** | **21–24** |
-| Writing after a prompt of 32,000 tokens | 28.0 | 19.6 |
-| Writing after a prompt of 120,000 tokens | 10.1 | **19.5** |
-| Reading a prompt of 4,096 tokens | 207 | 121 |
-| Reading a prompt of 120,000 tokens | 83 (24 minutes) | 85 (24 minutes) |
-| An agent's first request, 25,000 tokens: time to the first token | 152 s | 257 s |
-| The next new chat on the same system prompt | 0.7–0.9 s | 1.0–1.3 s |
-| RAM in use, about | 21 GB | 29–33 GB |
+| **Writing the answer** | | |
+| in a short chat | **42–47 tok/s** | **21–24 tok/s** |
+| after a prompt of 32,000 tokens | 28.0 tok/s | 19.6 tok/s |
+| after a prompt of 120,000 tokens | 10.1 tok/s | **19.5 tok/s** |
+| **Reading the prompt, before the answer starts** | | |
+| a prompt of 4,096 tokens | 20 seconds (207 tok/s) | 34 seconds (121 tok/s) |
+| a prompt of 120,000 tokens | 24 minutes (83 tok/s) | 24 minutes (85 tok/s) |
+| **Waiting for the first token, with a coding agent** | | |
+| its first request, 25,000 tokens | 152 seconds | 257 seconds |
+| the next new chat with the same system prompt | 0.7–0.9 seconds | 1.0–1.3 seconds |
+| **RAM in use, about** | 21 GB | 29–33 GB |
 
+- **How time and speed go together:** the time is the prompt's length divided by the speed. 120,000 tokens at 83 tok/s take about
+  1,440 seconds, which is 24 minutes. The speed is the average over the whole prompt. It is lower for a long prompt, because each
+  new part is compared with all the text before it.
 - **Against llama.cpp on the same card:** 2.2–2.3× faster at writing, both with the draft, and 2.6–2.9× at reading a long prompt
   (Qwen3.6 UD-Q2_K_XL).
 - **Answers:** the same request gives the same answer every run, with the draft or without.
 - **Quality gate:** each model passes 21 of 22 prompts.
 - **With Claude Code** (ten one-line edits and ten small functions, three times each): Qwen3.6 passed 29 and 27 of 30, Qwen4 30
-  and
-  30. That is too few tasks to say which model codes better.
+  and 30. That is too few tasks to say which model codes better.
 
 **Its limits:** the first read of a very long prompt takes many minutes. Qwen3.6 slows down as a chat grows, Qwen4 hardly does.
 In conversations of about 119,000 tokens Qwen3.6 copied a line wrongly in 4 of 31 copies; llama.cpp shows the same doubts there.
@@ -60,42 +66,45 @@ In conversations of about 119,000 tokens Qwen3.6 copied a line wrongly in 4 of 3
 ## Against other hardware
 
 **These rows are not a contest under equal conditions.** Files, prompts, settings and programs differ; take them as orders of
-magnitude. Only the rows marked "this fork" were measured by this project.
+magnitude. Only the rows with "this fork" as their source were measured by this project. "Upstream" is
+4gbVramStrata, the project this one is forked from. "Writing" and "reading" are speeds in tokens per second (tok/s). Reading slows
+down with the length of the prompt, so the length is given beside it.
 
 ### Qwen3.6-35B-A3B
 
-| Hardware | Program and file | Writing, tok/s | Reading, tok/s | Source |
-|---|---|---:|---:|---|
-| **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-Q2_K_XL, no draft | 12.9 | 43 (512 tokens) | this fork, 1 run |
-| GTX 1050 2 GB, same server | llama.cpp, UD-Q2_K_XL, draft for writing only | 19–20 | 79 (2,541 tokens) | this fork |
-| **GTX 1050 2 GB, same server** | **this fork, UD-Q4_K_M** | **42–47** | **208 (2,541 tokens)** | this fork |
-| Radeon 780M (Ryzen 7 7840HS), DDR5-5600 | Lemonade / llama.cpp, UD-Q4_K_XL | 31 after 4,454 tokens | 389 (4,454 tokens) | this fork |
-| RX 7600 8 GB, Ryzen 5 5600X | upstream's engine, UD-Q2_K_XL | 74 | 481 (31,834 tokens) | [community][c] |
-| RX 7600 XT 16 GB, Ryzen 7 5700X | upstream's engine, UD-Q4_K_M | 74 | 702 (4K) | [community][c] |
-| RTX 4070 Ti SUPER 16 GB, Ryzen 7 7800X3D | upstream's engine, UD-Q4_K_M | 164 | 2,043 (4K) | [community][c] |
+| Hardware | Program and file | Writing, tok/s | Reading, tok/s | Length of the prompt read, tokens | Source |
+|---|---|---:|---:|---:|---|
+| **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-Q2_K_XL, no draft | 12.9 | 43 | 512 | this fork, 1 run |
+| GTX 1050 2 GB, same server | llama.cpp, UD-Q2_K_XL, draft for writing only | 19–20 | 79 | 2,541 | this fork |
+| **GTX 1050 2 GB, same server** | **this fork, UD-Q4_K_M** | **42–47** | **208** | 2,541 | this fork |
+| Radeon 780M (Ryzen 7 7840HS), DDR5-5600 | Lemonade / llama.cpp, UD-Q4_K_XL | 31 (after that prompt) | 389 | 4,454 | this fork |
+| RX 7600 8 GB, Ryzen 5 5600X | upstream's engine, UD-Q2_K_XL | 74 | 481 | 31,834 | [community][c] |
+| RX 7600 XT 16 GB, Ryzen 7 5700X | upstream's engine, UD-Q4_K_M | 74 | 702 | about 4,000 | [community][c] |
+| RTX 4070 Ti SUPER 16 GB, Ryzen 7 7800X3D | upstream's engine, UD-Q4_K_M | 164 | 2,043 | about 4,000 | [community][c] |
 
-With a very long prompt the picture changes:
+With a very long prompt the picture changes. Writing is measured after the prompt has been read:
 
-| Hardware | Prompt | Writing, tok/s | Reading, tok/s |
-|---|---:|---:|---:|
-| **GTX 1050 2 GB, this fork** | 119,960 | **10.1** | **83** |
-| Radeon 780M, Lemonade | 120,139 | 10.1 | 150 |
-| RTX 4060 Laptop 8 GB, upstream's engine ([community][c]) | 117,977 | 32–51 | 814–1,318 |
+| Hardware | Length of the prompt, tokens | Writing, tok/s | Reading, tok/s | Time to read the prompt |
+|---|---:|---:|---:|---:|
+| **GTX 1050 2 GB, this fork** | 119,960 | **10.1** | **83** | **24 minutes** |
+| Radeon 780M, Lemonade | 120,139 | 10.1 | 150 | 13 minutes |
+| RTX 4060 Laptop 8 GB, upstream's engine ([community][c]) | 117,977 | 32–51 | 814–1,318 | 1.5–2.4 minutes |
 
 ### Qwen4-35B-A3B
 
-| Hardware | Program and file | Writing, tok/s | Reading, tok/s | Source |
-|---|---|---:|---:|---|
-| **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-IQ2_XS, no draft | 10.1 | 33 (4,096 tokens) | this fork |
-| **GTX 1050 2 GB, Xeon E5-2640 v4** | **this fork, UD-IQ2_XS** | **21–24** | **121 (4,096 tokens)** | this fork |
-| GTX 1050 2 GB, Xeon E5-2640 v4 | this fork, UD-Q3_K_XL | 20–26 | not measured | this fork |
-| RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, UD-Q3_K_XL | 31 | 195 (4,117 tokens) | [upstream][u] |
-| RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, GSQ-RCO IQ3_XXS | 33 | 314 (4,117 tokens) | [upstream][u] |
-| RTX 3050 Laptop 4 GB, processor in `powersave` | upstream's Qwen4 engine, UD-Q5_K_XL | 14 | 74 (1,916 tokens) | [upstream][u] |
+| Hardware | Program and file | Writing, tok/s | Reading, tok/s | Length of the prompt read, tokens | Source |
+|---|---|---:|---:|---:|---|
+| **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-IQ2_XS, no draft | 10.1 | 33 | 4,096 | this fork |
+| **GTX 1050 2 GB, Xeon E5-2640 v4** | **this fork, UD-IQ2_XS** | **21–24** | **121** | 4,096 | this fork |
+| GTX 1050 2 GB, Xeon E5-2640 v4 | this fork, UD-Q3_K_XL | 20–26 | not measured | – | this fork |
+| RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, UD-Q3_K_XL | 31 | 195 | 4,117 | [upstream][u] |
+| RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, GSQ-RCO IQ3_XXS | 33 | 314 | 4,117 | [upstream][u] |
+| RTX 3050 Laptop 4 GB, processor in `powersave` | upstream's Qwen4 engine, UD-Q5_K_XL | 14 | 74 | 1,916 | [upstream][u] |
 
 Upstream's two 60 W rows are the mean of one answer of about 6,000 tokens; this fork's are short answers of up to 128.
 
-[c]: docs/COMMUNITY_BENCHMARKS.md [u]: docs/BENCH-4GB.md
+[c]: docs/COMMUNITY_BENCHMARKS.md
+[u]: docs/BENCH-4GB.md
 
 ## How far it is
 
