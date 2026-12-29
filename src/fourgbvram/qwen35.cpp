@@ -2155,8 +2155,10 @@ void Qwen35::qsa_attend(Block& B, int64_t pos, int n, int64_t first, const int32
             const int* gcount = icount_ + (g0 - s0);
             if (ring > 0) {
                 // --kv-resident (M5): the cells of the last `ring` positions from the ring, the earlier ones from the
-                // host copy (every row of this call is in both: attn_store() wrote them on this stream)
-                const int64_t hot_lo = pos + n - ring;
+                // host copy (every row of this call is in both: attn_store() wrote them on this stream).  kSplitSpare, as in
+                // kv_split(): a window's wrong guesses are in the ring over its oldest rows.  Without it a call of one token
+                // after a window of three read one of those as the row of 4,096 positions before.
+                const int64_t hot_lo = pos + n - ring + kSplitSpare;
                 if (q8) {
                     const size_t ps = width / 32 * sizeof(uint16_t);
                     qsa_gather_ring(B.k_codes, ring, B.h_k_codes, hot_lo, width, (int) width, gcells, cells, gcount, m,
@@ -2414,8 +2416,8 @@ void Qwen35::block_rows(int64_t pos, int n) { attn_store(blocks_[(size_t) n_laye
 
 // Qwen4's draft block (blk.40) is one of its attention layers, with an indexer and hyper-connections of its own,
 // over hc streams of its own: eh_proj takes each token's normed embedding beside each of the model's streams normed
-// (nextn.enorm, nextn.hnorm), one stream at a time, and the block's streams are read for the output by
-// nextn.hc_head_*.  STRATA_MTP_HNORM=whole norms the hc streams as one row instead of one stream at a time.
+// (nextn.enorm, nextn.hnorm), and the block's streams are read for the output by nextn.hc_head_*.  The hc streams are
+// normed as one row, as vLLM, SGLang and llama.cpp (#33778) do; STRATA_MTP_HNORM=group norms one stream at a time.
 void Qwen35::load_drafter() {
     if (!qwen4_) return Engine::load_drafter();
     check_draft_block();
@@ -2449,7 +2451,7 @@ float* Qwen35::qwen4_draft_in(const int32_t* tokens, int64_t row, const float* h
 #else
     static const bool whole = [] {
         const char* v = std::getenv("STRATA_MTP_HNORM");
-        return v && std::string(v) == "whole";
+        return !v || std::string(v) != "group";
     }();
     const int e = n_embd_, rows = n * hc_;
     draft_embed(tokens, row, n);   // cur_

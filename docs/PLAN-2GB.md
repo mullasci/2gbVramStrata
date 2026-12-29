@@ -447,6 +447,16 @@ bar.
   replies held a call, ten with each model. It is made for the call format of the Qwen models; others go without the tools, as
   before.
 
+- **U5, 29 December: in for Qwen4, two guesses at a time.** They fit because the window's two places share one copy of the
+  recurrent state (66 MB). Three runs each: 4.2% faster on average on seven prompts, from 13% (p2, c2) to -2.6% (p1) and -1.2%
+  (c1), and 5% after 32,000 to 120,000 tokens of context. The bar asked for more speed on each of p1 to p3 and c1 to c3, so two
+  of the six miss it. The answers and their probabilities are those of one guess, to the last digit, and the quality gate gives
+  22 of 22. The card's peak is 1,966 of 1,992 MiB. Qwen3.6 gained nothing (one run) and keeps one guess.
+- **U5 found a fault that windows of two cannot show.** Qwen4's sparse attention read a row of the card's ring that a wrong second
+  guess had just overwritten. It now leaves the 16 oldest rows of the ring to the copy in RAM, as the dense attention does
+  (`kSplitSpare`). `bench/2gb/ck/same_from_start.py` found it; `bench/2gb/up/start1.py` is the short form.
+- **U6, 28 December: dropped.** Even 16,384 to 32,768 more real rows of the output matrix made decode only 3 to 4% faster.
+
 **Notes on the steps**
 
 - **U3 is the largest.** The kernels' internal interface has changed, so `src/fourgbvram/mmq.cu` has to be rewritten for it,
@@ -470,6 +480,16 @@ bar.
    more.
 
 U1 and U2 need no card but for one run of the ten edit tasks with Claude Code (D1), about 15 minutes a model.
+
+**After U3 to U5 are decided: the distance from llama.cpp again** (asked for on 29 December; about an hour and 40 minutes of the
+card, `bench/2gb/up/dist.sh`). It was last measured on 24 and 25 December, before the prompt's new sums (section 4.29 of
+`docs/BENCH-2GB.md`), and Qwen4 not since. Test E2's 16,384 tokens of code, with the engine as decided:
+
+- **Qwen3.6 and Qwen4 UD-IQ2_XS as in E2,** 1,024 tokens in batches and the rest one by one, against llama.cpp. The numbers to
+  set beside them are a KL of 0.1255 and 0.0094. Qwen3.6 is also set against the exact reading.
+- **Qwen3.6 with the whole text in batches,** against both, if the processor's share changes: the only one of the open choices
+  that changes the rounding, unless llama.cpp's newer kernels come in too. With a share of 0.65 it is 0.081 from the exact reading.
+- One run each, as a pass gives the same bits every time. llama.cpp's own rounding is known from E2: 0.0065 for Qwen4.
 
 **To test again with other hardware.** Two replacements are possible later: a GeForce GTX 1080 (8 GB, 20 processors) for the
 GTX 1050 (2 GB, 5), and a Xeon E5-2695 v4 (18 cores, 45 MB of cache) for the E5-2640 v4 (10 cores, 25 MB). Both processors

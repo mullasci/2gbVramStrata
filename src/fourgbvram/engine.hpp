@@ -158,6 +158,10 @@ struct Options {
                                   ///< file's types
     int head_rows = 0;            ///< the output matrix's first this many rows on the card, the others' products on
                                   ///< the CPU's threads (--head-rows); 0: every row on the card
+    /// (2gbVramStrata) The most tokens of a window that leave a copy of the recurrent state on the card, 66 MB each for Qwen4;
+    /// -1: each but the last.  With fewer, right tokens after the last copy go through the layers again when a later guess
+    /// was wrong (Engine::keep()), to the same bits.
+    int snap_places = -1;
     int head_ring = -1;           ///< with --head-rows and guesses: the last this many of the card's rows hold the
                                   ///< tokens the context has had, first in first out, for the guesses to pick
                                   ///< (--head-ring); 0: the matrix's first rows only; -1: 2,048

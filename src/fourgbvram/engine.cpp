@@ -872,7 +872,9 @@ bool small_card_settings(Options& o, const Shards& file, const std::string& name
                         !file.find(blk(at, "nextn.embed_tokens.weight")) &&
                         !file.find(blk(at, "nextn.shared_head_head.weight")));
     const bool guesses = block && o.draft && o.window != 1;
-    if (left(kGivenWindow)) o.window = guesses ? 2 : 1;
+    // Qwen4: two guesses at a time, and one copy of its recurrent state (66 MB) for the window's two places.  Qwen3.6 one guess.
+    if (left(kGivenWindow)) o.window = !guesses ? 1 : qwen4 ? 3 : 2;
+    if (qwen4 && o.snap_places < 0) o.snap_places = 1;
     // Qwen4's draft block (M6) and the recurrent state's snapshot for its windows (66 MB) need room the head's rows
     // gave up: 8,192 of them on the card, and the guesses picked from those (docs/BENCH-2GB.md, Appendix R)
     if (qwen4 && guesses && left(kGivenHeadRows)) o.head_rows = 8192;
@@ -4742,6 +4744,8 @@ void Engine::alloc() {
     if (block_guess_) h_block_ = (Likeliest*) hmalloc((size_t) opt_.window * sizeof(Likeliest), "pinned memory");
     // window(): the state after tokens of it, for keep(), and every token's logits
     snap_places_ = snaps_spread() ? std::min(opt_.window - 1, kSnapPlaces) : opt_.window - 1;
+    if (const char* v = std::getenv("STRATA_SNAP_PLACES"); v && *v) opt_.snap_places = std::atoi(v);   // to measure
+    if (snaps_spread() && opt_.snap_places > 0) snap_places_ = std::min(snap_places_, opt_.snap_places);
     if (snap_places_ > 0) {
         // STRATA_SNAP=host: in pinned RAM, which the kernels write over the bus (Qwen4's is 66 MB, a third of what
         // a 2 GB card has left)
