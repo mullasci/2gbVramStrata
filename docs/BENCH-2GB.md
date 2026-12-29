@@ -806,6 +806,17 @@ The rows of 31,960 tokens are from the test builds with the same settings given 
 **Checked at the end, with everything in:** both models pass the quality gate, 22 of 22, and an answer that goes on from a saved
 system prompt is the one read from its first token, to the last digit.
 
+**The distance from llama.cpp was measured again with the final engine,** on section 4.23's 16,384 tokens of code, one run each.
+Nothing moved by more than its uncertainty. KL is the mean distance between two programs' probabilities for the next token:
+
+| Reading | Against | KL before | KL now | Same likeliest token, before / now |
+|---|---|---:|---:|---:|
+| Qwen4 UD-IQ2_XS | llama.cpp | 0.0094 | 0.0094 | 97.1% / 97.2% |
+| Qwen3.6 UD-Q4_K_M | llama.cpp with the same weights | 0.1255 | 0.1237 | 94.8% / 94.5% |
+| Qwen3.6 UD-Q4_K_M, all in batches | the exact reading | 0.0805 | 0.0829 | 96.3% / 96.2% |
+
+"Before" is 24 December, in the last row 28 December. The last row is the one that shows the processor's larger share.
+
 ### 4.31 What is next
 
 Every step of the plan's order of work is done ([docs/PLAN-2GB.md](PLAN-2GB.md)); what is open is listed after it.
@@ -5596,3 +5607,40 @@ The engine with its own settings, no switch given, against `xbuild` (U5 alone). 
 |---|---:|
 | Qwen3.6 UD-Q4_K_M, `--dense-type q5_k` | 22 of 22 |
 | Qwen4 UD-IQ2_XS | 22 of 22 |
+
+### The distance from llama.cpp, again
+
+`dist.sh` and `dist_tables.py`, 29 December, 15:55 to 17:58, one run each (the same setting gives the same bits; one pass was
+made twice and did). The builds are `dbuild`, and `dlbuild`, which is `dbuild` with `ll/stages.patch.py`'s recorder. The text is
+E2's ([Appendix Z](#appendix-z)), positions 1,023 to 16,382. In the first four pairs of rows only the first 1,024 tokens are
+read in batches and the rest one by one. The intervals are 95%, from a bootstrap over blocks of 256 positions.
+
+| Model | Against | Engine of | KL, mean / median | Over 1 nat | Same likeliest token | Perplexity, reference → engine | Engine over reference |
+|---|---|---|---|---:|---:|---|---|
+| Qwen4 UD-IQ2_XS | llama.cpp | 24 December | 0.0094 / 0.00135 | 0 | 97.1% | 2.539 → 2.540 | +0.1% (-0.2 to +0.3) |
+| | | now | 0.0094 / 0.00136 | 0 | 97.2% | 2.539 → 2.539 | +0.0% (-0.2 to +0.3) |
+| Qwen3.6 UD-Q4_K_M | llama.cpp, the same weights (Q5_K) | 24 December | 0.1255 / 0.00361 | 306 | 94.8% | 4.361 → 4.510 | +3.4% (+1.3 to +6.1) |
+| | | now | 0.1237 / 0.00389 | 310 | 94.5% | 4.361 → 4.530 | +3.9% (+2.0 to +6.2) |
+| Qwen3.6 UD-Q4_K_M | llama.cpp, the file as it is | 24 December | 0.1553 / 0.00627 | 371 | 93.5% | 4.206 → 4.510 | +7.2% (+4.6 to +10.3) |
+| | | now | 0.1520 / 0.00658 | 377 | 93.5% | 4.206 → 4.530 | +7.7% (+4.8 to +10.9) |
+| Qwen3.6 UD-Q4_K_M | the exact reading | 24 December | 0.0894 / 0.00175 | 205 | 96.1% | 4.367 → 4.510 | +3.3% (+1.5 to +5.4) |
+| | | now | 0.0884 / 0.00182 | 231 | 95.8% | 4.367 → 4.530 | +3.7% (+1.8 to +6.1) |
+| Qwen3.6, all in batches | llama.cpp, the file as it is | 28 December, share 0.65 | 0.1489 / 0.00634 | 361 | 93.6% | 4.206 → 4.501 | +7.0% (+4.2 to +10.1) |
+| | | now, share 0.70 | 0.1440 / 0.00610 | 350 | 93.8% | 4.206 → 4.468 | +6.2% (+3.7 to +9.0) |
+| Qwen3.6, all in batches | the exact reading | 28 December, share 0.65 | 0.0805 / 0.00159 | 213 | 96.3% | 4.367 → 4.501 | +3.1% (+1.8 to +4.6) |
+| | | now, share 0.70 | 0.0829 / 0.00152 | 207 | 96.2% | 4.367 → 4.468 | +2.3% (+0.7 to +4.3) |
+
+What changed, the engine now against the engine before, on the same positions:
+
+| Reading | KL, change (95%) | Perplexity, change (95%) |
+|---|---|---|
+| Qwen4, against llama.cpp | +0.0000 (-0.0003 to +0.0003) | -0.0% (-0.2 to +0.1) |
+| Qwen3.6, against llama.cpp with the same weights | -0.0018 (-0.0115 to +0.0080) | +0.4% (-1.3 to +2.2) |
+| Qwen3.6, against the exact reading | -0.0010 (-0.0088 to +0.0071) | +0.4% (-1.2 to +2.2) |
+| Qwen3.6, all in batches, share 0.65 to 0.70, against the exact reading | +0.0024 (-0.0064 to +0.0111) | -0.7% (-2.3 to +0.8) |
+
+- **No change is larger than its uncertainty.** That is no proof of none: a small one could hide in these intervals.
+- **The larger share makes the experts' own error a little larger,** 1.16% for 1.13% (the mean of 40 layers). GDN and attention
+  stay at 1.50 and 1.89%.
+- **Do not set the two llama.cpp rows of Qwen3.6 against each other.** One runs the file as it is, the other the engine's own
+  Q5_K weights. The script first made only the former, which has no 0.1255 beside it; part `q36w` was added for that.

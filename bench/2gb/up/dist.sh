@@ -3,7 +3,8 @@
 # with the engine as decided.  One run a pass: a pass gives the same bits every time.   dist.sh BUILD LBUILD     PARTS chooses
 #   BUILD   a folder with fourgbvram_logits_dump, the decided engine
 #   LBUILD  the same from a tree with ll/stages.patch.py on it, for b
-#   q36   Qwen3.6, 1,024 tokens as a prompt and the rest one by one, against llama.cpp's kept logits and the exact reading's   15 min
+#   q36   Qwen3.6, 1,024 tokens as a prompt and the rest one by one, against llama.cpp's kept logits (the file as it is) and the exact reading's   15 min
+#   q36w  the same against llama.cpp with the engine's Q5_K weights, as E2's 0.1255: its logits made again (15 GB, removed at the end)   27 min
 #   q4    Qwen4 UD-IQ2_XS: llama.cpp's logits made again (15 GB on the big disk, removed at the end), then the engine the same way   45 min
 #   b     Qwen3.6, the whole text in batches, as sums.sh's part exact: the pass that sees the CPU's share   36 min
 # To set beside them: 24 December (i5/e2/*.tsv, before the new sums) and 28 December (sums/ll/*.tsv, share 0.65).  Log dist/dist.txt.
@@ -17,8 +18,11 @@ engine() { local n=$1 a=$2 rc c t0; shift 2; rm -rf eng; mkdir eng; mkfifo eng/p
     $E $a --tokens @prompt.ids --decode @decode.ids --out eng --max-context 16640 > $n.out 2> $n.err; rc=$?
     [ $rc = 0 ] || { : > eng/prompt_logits.f32; : > eng/decode_logits.f32; } 2> /dev/null
     wait $c; say "$n: exit $rc, compared: $?, $((SECONDS - t0)) s"; rm -rf eng; flock -u 9; }
-for p in ${PARTS:-q36 q4 b}; do case $p in
+for p in ${PARTS:-q36 q36w q4 b}; do case $p in
 q36) engine q36 "$Q36 --dense-type q5_k" $W/i5/keep/q36.f32 q36--now.tsv $BIG/ll/x.f32 x--now.tsv ;;
+q36w) [ "$(df -BG --output=avail $BIG | tail -n 1 | tr -dc 0-9)" -gt 40 ] || { say "the big disk is too full"; exit 1; }
+     flock 9; t0=$SECONDS; CUDA_VISIBLE_DEVICES="" $W/review/kl4/llrefub /dev/shm/ll-q36q5k.gguf all.lst $BIG/dist-q5k.f32 1023 512 2> q5k-512.err; rc=$?; say "llama.cpp q36q5k: exit $rc, $((SECONDS - t0)) s"; flock -u 9
+     [ $rc = 0 ] && engine q36w "$Q36 --dense-type q5_k" $BIG/dist-q5k.f32 q36q5k--now.tsv $W/i5/keep/q36.f32 q36--again.tsv && { cmp q36--again.tsv q36--now.tsv && say "q36w: the same lines as q36"; }; rm -f $BIG/dist-q5k.f32 ;;
 q4)  [ "$(df -BG --output=avail $BIG | tail -n 1 | tr -dc 0-9)" -gt 40 ] || { say "the big disk is too full"; exit 1; }
      flock 9; t0=$SECONDS; CUDA_VISIBLE_DEVICES="" $W/review/kl4/llrefub $Q4-llama.gguf all.lst $BIG/dist-iq2.f32 1023 512 2> iq2-512.err; rc=$?; say "llama.cpp iq2: exit $rc, $((SECONDS - t0)) s"; flock -u 9
      [ $rc = 0 ] && engine q4 $Q4-00001-of-00002.gguf $BIG/dist-iq2.f32 iq2--now.tsv; rm -f $BIG/dist-iq2.f32 ;;

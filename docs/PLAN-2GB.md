@@ -501,15 +501,13 @@ bar.
 
 U1 and U2 need no card but for one run of the ten edit tasks with Claude Code (D1), about 15 minutes a model.
 
-**Next, as U3 to U5 are decided: the distance from llama.cpp again** (asked for on 29 December; about an hour and 40 minutes of
-the card, `bench/2gb/up/dist.sh`). It was last measured on 24 and 25 December, before the prompt's new sums (section 4.29 of
-`docs/BENCH-2GB.md`), and Qwen4 not since. Test E2's 16,384 tokens of code, with the engine as decided:
+**The distance from llama.cpp, measured again on 29 December with the engine as decided** (`bench/2gb/up/dist.sh`, about two
+hours of the card; `docs/BENCH-2GB.md`, Appendix AF). On test E2's 16,384 tokens of code nothing moved by more than its uncertainty:
 
-- **Qwen3.6 and Qwen4 UD-IQ2_XS as in E2,** 1,024 tokens in batches and the rest one by one, against llama.cpp. The numbers to
-  set beside them are a KL of 0.1255 and 0.0094. Qwen3.6 is also set against the exact reading.
-- **Qwen3.6 with the whole text in batches,** against both, as the processor's share went from 0.65 to 0.70: the only one of the
-  changes that alters the rounding. With a share of 0.65 it is 0.081 from the exact reading.
-- One run each, as a pass gives the same bits every time. llama.cpp's own rounding is known from E2: 0.0065 for Qwen4.
+- **Qwen4 UD-IQ2_XS:** a KL of 0.0094 from llama.cpp, as on 24 December.
+- **Qwen3.6 against llama.cpp with the same weights:** 0.1237, before 0.1255. The perplexity is 3.9% higher than llama.cpp's,
+  before 3.4%.
+- **The processor's share of 0.70 for 0.65,** the whole text in batches: 0.083 from the exact reading, before 0.081.
 
 **To test again with other hardware.** Two replacements are possible later: a GeForce GTX 1080 (8 GB, 20 processors) for the
 GTX 1050 (2 GB, 5), and a Xeon E5-2695 v4 (18 cores, 45 MB of cache) for the E5-2640 v4 (10 cores, 25 MB). Both processors
