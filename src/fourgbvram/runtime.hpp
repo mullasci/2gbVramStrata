@@ -34,8 +34,13 @@ constexpr int kStageRows = 32;
 // prompt different logits in each of six runs on the GTX 1050 and changed the quality gate's answers between two
 // runs of one binary.  Fixed, every run read it to the bit alike.  On the ML350 Gen9 at full clock (Qwen3.6 UD-Q2_K_XL,
 // 3 runs each) 0.65 read 89 tokens at 118.7 tokens/s and 741 at 229.7, where the timed share read them at 118.9
-// and 232.8; 0.6 at 109.6 and 235.2, 0.75 at 130.1 and 192.5.
-constexpr float kSmallCardCpuShare = 0.65f;
+// and 232.8; 0.6 at 109.6 and 235.2, 0.75 at 130.1 and 192.5.  With kSmallCardTiles 0.7 is the faster one (3 runs each,
+// prompts of 2,541, 3,940 and 31,960 tokens): Qwen3.6 UD-Q4_K_M read 3-5% faster than at 0.65, and Qwen4 UD-IQ2_XS 3-4%
+// with the 3-8 row products of iq_rows8_avx2.inc and not at all without them (docs/BENCH-2GB.md, Appendix AF).
+constexpr float kSmallCardCpuShare = 0.70f;
+// The size classes of a small card's staged experts (Options::staged_tiles): up to 16 rows, up to 32, the rest.  The same
+// bits as one launch, no more VRAM; prompts read 2-4% faster with Qwen3.6 and 6-8% with Qwen4 (the same appendix).
+constexpr int kSmallCardTiles[] = {16, 32};
 // Engine::read() takes as many tokens as leave their rows of the residual in this much host memory.  With experts
 // outside the cache a layer's are copied to the card once for all of a read's tokens, so more is faster: GLM 5.3
 // Flash reads 7,788 tokens at 606 to 616 tokens/s in one read and at 517 to 531 in reads of 2,048, and on an

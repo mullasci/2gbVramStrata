@@ -828,6 +828,7 @@ void pascal_products() {
 //   caches in system RAM").  --kv-resident 0 or --kv-whole keeps them all on the card.
 // - a prompt batch's CPU share of the experts outside VRAM fixed at kSmallCardCpuShare, not the times': the answer
 //   is then the same at any clock (runtime.hpp).
+// - that batch's other experts multiplied in the size classes kSmallCardTiles: the same bits, sooner (runtime.hpp).
 // - where the model has a block that guesses ahead, windows of 2; without it, windows of 1 (the guesses from repeats,
 //   --lookup, that a wider window takes copy the recurrent state into VRAM).  The guesses decode 11-14% faster with
 //   every routed expert on the CPU than with 112 cached on the card, a window of 3 is no faster than 2, and the
@@ -856,6 +857,7 @@ bool small_card_settings(Options& o, const Shards& file, const std::string& name
     if (left(kGivenKvResident) && qwen35 && o.kv_grow && o.batch <= 0 && o.max_context > kSmallCardRing)
         o.kv_resident = kSmallCardRing;
     if (left(kGivenCpuShare) && o.cpu_share < 0) o.cpu_share = kSmallCardCpuShare;
+    if (o.staged_tiles.empty()) o.staged_tiles.assign(std::begin(kSmallCardTiles), std::end(kSmallCardTiles));
     // No batch copies its experts ahead of its routing, however long the prompt: from stage_ahead tokens in all every
     // batch of a read did (shared_ahead_), and then the CPU took none of them.  A batch of 128-384 tokens routes to
     // most of a layer's experts with a few rows each, and copied them all over the bus while the CPU's threads
@@ -4176,7 +4178,11 @@ void Engine::load(const Options& o) {
     // are in them: with the median staged expert at 15 rows, a 64-column tile is 43% full.  The numbers are
     // ascending row counts.  The results are one launch's to the bit, except where llama.cpp's MMQ uses stream-k
     // (Mmq::split_exact()), which adds a row's partial sums in an order set by the launch's tile count.
-    if (const char* v = std::getenv("STRATA_FOURGBVRAM_STAGED_TILES"); v && *v) {
+    // On a small card 16,32 is the default (small_card_settings()), and 0 is one launch for all.
+    staged_tiles_ = opt_.staged_tiles;
+    if (const char* v = std::getenv("STRATA_FOURGBVRAM_STAGED_TILES"); v && std::string(v) == "0") {
+        staged_tiles_.clear();
+    } else if (v && *v) {
         std::vector<int> t;
         bool ok = true;
         for (const char* p = v; *p && ok;) {

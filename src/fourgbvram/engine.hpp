@@ -112,6 +112,8 @@ struct Options {
     float cpu_share = -1;         ///< of the experts outside VRAM that such a call routes to, the share the CPU
                                   ///< computes while the others are copied: the ones the fewest tokens chose;
                                   ///< below 0: as the two took the time between them; 0: none
+    std::vector<int> staged_tiles;   ///< the rows that end a size class of a prompt batch's staged experts, ascending;
+                                  ///< empty: one launch for all (STRATA_FOURGBVRAM_STAGED_TILES sets others, 0 none)
     int expert_swaps = -1;        ///< experts on their way into the cache at a time while an answer is written, each
                                   ///< to the slot of one the answer uses less; 0: the cache stays as it was loaded;
                                   ///< -1: Engine::default_swaps() (64; Inkling 2: 128 on CUDA/HIP)

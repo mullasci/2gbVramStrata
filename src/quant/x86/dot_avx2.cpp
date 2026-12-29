@@ -1975,6 +1975,7 @@ void dot_q8_0_q8_0_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w_ba
 }
 
 #include "iq_repack_avx2.inc"
+#include "iq_rows8_avx2.inc"
 
 }  // namespace avx2
 
@@ -2020,18 +2021,18 @@ DotRowsFn avx2_dot_rows(Type w) noexcept {
     case Type::IQ1_M:
         return rows_by_four<rows_iq1_m_q8_K<2>, rows_iq1_m_q8_K<3>, rows_iq1_m_q8_K<4>, dot_iq1_m_q8_K>;
     case Type::IQ3_XXS:
-        return rows_by_four<rows_iq3_xxs_q8_K<2>, rows_iq3_xxs_q8_K<3>, rows_iq3_xxs_q8_K<4>, dot_iq3_xxs_q8_K_opt>;
+        return rows_iq_by_eight<18, rows_iq3_xxs_q8_K<2>, dot_iq3_xxs_q8_K_opt>;
     case Type::IQ2_XXS:
         return rows_by_four<rows_iq2_xxs_q8_K<2>, rows_iq2_xxs_q8_K<3>, rows_iq2_xxs_q8_K<4>, dot_iq2_xxs_q8_K>;
     case Type::IQ2_S:
-        return rows_by_four<rows_iq2_s_q8_K<2>, rows_iq2_s_q8_K<3>, rows_iq2_s_q8_K<4>, dot_iq2_s_q8_K>;
+        return rows_iq_by_eight<22, rows_iq2_s_q8_K<2>, dot_iq2_s_q8_K>;
     case Type::Q3_K:
         return rows_by_four<rows_q3_K_q8_K<2>, rows_q3_K_q8_K<3>, rows_q3_K_q8_K<4>, dot_q3_K_q8_K>;
     case Type::IQ4_NL:
         return rows_by_eight<rows_iq4_nl_q8_0<2>, rows_iq4_nl_q8_0<3>, rows_iq4_nl_q8_0<4>, rows_iq4_nl_q8_0<5>,
                              rows_iq4_nl_q8_0<6>, rows_iq4_nl_q8_0<7>, rows_iq4_nl_q8_0<8>, dot_iq4_nl_q8_0_opt>;
     case Type::IQ2_XS:
-        return rows_by_four<rows_iq2_xs_q8_K<2>, rows_iq2_xs_q8_K<3>, rows_iq2_xs_q8_K<4>, dot_iq2_xs_q8_K_opt>;
+        return rows_iq_by_eight<17, rows_iq2_xs_q8_K<2>, dot_iq2_xs_q8_K_opt>;
     case Type::IQ3_S:
         return rows_by_four<rows_iq3_s_q8_K<2>, rows_iq3_s_q8_K<3>, rows_iq3_s_q8_K<4>, dot_iq3_s_q8_K_words>;
     case Type::IQ4_XS:

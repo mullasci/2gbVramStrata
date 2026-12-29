@@ -71,6 +71,16 @@ int main() {
                     }
                 cpu_experts(workers, e.data(), (int) e.size(), rows, (int) k.gu, (int) k.gu, (int) k.down, kEmbd, kFf, x.data(), 1e30f, false, all.data());
                 int differ = 0, zero = 0;
+                // the same with the unpacked copies (cpu_unpack()), where the type has them: experts used once or twice read those
+                bool copies = false;
+                for (const auto* w : {&gate, &up}) copies |= cpu_unpack(workers, &kinds, w->data(), (int) k.gu, kEmbd, kExperts * kFf);
+                copies |= cpu_unpack(workers, &kinds, down.data(), (int) k.down, kFf, kExperts * kEmbd);
+                if (copies) {
+                    std::vector<float> again(all.size());
+                    cpu_experts(workers, e.data(), (int) e.size(), rows, (int) k.gu, (int) k.gu, (int) k.down, kEmbd, kFf, x.data(), 1e30f, false, again.data());
+                    for (size_t j = 0; j < all.size(); ++j) differ += std::memcmp(&all[j], &again[j], 4) != 0;
+                    cpu_unpack_forget(&kinds);
+                }
                 for (int r = 0; r < rows; ++r) {
                     CpuExpert mine[kUsed];
                     for (int u = 0; u < kUsed; ++u) mine[u] = e[(size_t) r * kUsed + (size_t) u], mine[u].row = 0;

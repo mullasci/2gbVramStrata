@@ -31,6 +31,9 @@ mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and 
 | llama.cpp 3cf0325 on the CPU alone (Qwen3.6 UD-Q2_K_XL, 1 run) | not measured | 12.9 | not measured (43.1 on 512 tokens) | — |
 | llama.cpp 3cf0325 on the CPU alone (Qwen4 UD-IQ2_XS) | not measured | 10.1 | not measured (35.6 on 512 tokens, 33.4 on 4,096) | — |
 
+- **Since 29 December prompts are read faster than the table says** (section 4.30): plong at 224.7 tok/s with Qwen3.6 UD-Q4_K_M
+  and at 153.8 with Qwen4 UD-IQ2_XS. Qwen4 writes p1 / p2 / p3 at 20.6 / 27.0 / 22.4 tok/s. The other rows, the long prompts
+  and the waiting times below were not measured again.
 - **The engine decodes 2.2–2.3× faster than llama.cpp with the same draft on the same card**, 2.1× faster without a
   draft on either side, and reads a long prompt 2.6–2.9× faster ([Appendix W](#appendix-w)). Until 23 December this page
   said 2.7–3.0×: that set the engine with its draft against llama.cpp without one.
@@ -759,7 +762,51 @@ one without any batch.
 - **Answers can differ from those of earlier builds,** as after any change of rounding. `STRATA_FOURGBVRAM_MMQ_SUMS=float`
   brings the old sums back, and with them the old answers to the last digit.
 
-### 4.30 What is next
+### 4.30 Prompts read 6 to 12% faster, and Qwen4 writes 4% faster
+
+On 28 and 29 December the newer changes in llama.cpp, the PolyStrata project and Strata were gone through, and six steps (U1
+to U6) were taken or left out by measurement ([docs/PLAN-2GB.md](PLAN-2GB.md)). Every run and every reason is in [Appendix
+AF](#appendix-af), so that nothing has to be tried twice without need.
+
+Reading a prompt, 3 runs each, the mean:
+
+| Model | Prompt, tokens | Before, tok/s | Now, tok/s | Difference |
+|---|---:|---:|---:|---:|
+| Qwen3.6 UD-Q4_K_M | 2,541 | 209.2 | **224.7** | +7.4% |
+| Qwen3.6 UD-Q4_K_M | 3,940 | 211.9 | **230.7** | +8.9% |
+| Qwen3.6 UD-Q4_K_M | 31,960 | 152.8 | **161.4** | +5.6% |
+| Qwen4 UD-IQ2_XS | 2,541 | 137.6 | **153.8** | +11.8% |
+| Qwen4 UD-IQ2_XS | 3,940 | 122.7 | **137.1** | +11.7% |
+| Qwen4 UD-IQ2_XS | 31,960 | 96.7 | **105.4** | +9.0% |
+
+The rows of 31,960 tokens are from the test builds with the same settings given by hand, not from the final build. Prompts of
+120,000 tokens were not measured again.
+
+**What went in:**
+
+- **Size classes for the card's experts.** One launch gave every expert as much room as the busiest one needs. Now experts
+  with up to 16 tokens, up to 32 and more go in launches of their own. The answers are the same to the last digit.
+- **The processor computes 70% of a prompt's experts, before 65%.** This is the one trade-off: the processor rounds differently
+  from the card, so answers can differ from those of earlier builds. `--cpu-share 0.65` with
+  `STRATA_FOURGBVRAM_STAGED_TILES=0` brings the old way back.
+- **Faster products for Qwen4's 2-bit experts on the processor,** from the PolyStrata project: 10% less time a layer, the same
+  bits.
+- **Two guesses at a time for Qwen4:** 4.4% faster on average over seven prompts, from +13% to -2.6%.
+- **Two repairs in the server:** tool calls that were lost, and requests with `tool_choice: none`, which read the whole chat
+  again.
+
+**What stayed out, and why:**
+
+- **The newer llama.cpp kernels for prompts:** 2 to 15% faster by themselves in most formats, but a whole prompt gained 1% with
+  Qwen3.6 and lost 2% with Qwen4. The card waits for experts from RAM, not for its kernels.
+- **A share of 75% or more:** slower than 70% at two of three prompt lengths.
+- **The same faster products for Qwen3.6's formats:** 3 to 9% on the products alone, and one of them gives other bits.
+- **More words for Qwen4's draft (U6):** 3 to 4% at best.
+
+**Checked at the end, with everything in:** both models pass the quality gate, 22 of 22, and an answer that goes on from a saved
+system prompt is the one read from its first token, to the last digit.
+
+### 4.31 What is next
 
 Every step of the plan's order of work is done ([docs/PLAN-2GB.md](PLAN-2GB.md)); what is open is listed after it.
 
@@ -768,7 +815,11 @@ Every step of the plan's order of work is done ([docs/PLAN-2GB.md](PLAN-2GB.md))
 | Setting | What it did | Details |
 |---|---|---|
 | A VRAM reserve under 256 MiB, for more cached experts | 4–10% slower decode | [Appendix F](#appendix-f) |
-| Windows of 3 guesses | no faster than 2; fewer guesses accepted | [Appendix F](#appendix-f) |
+| Windows of 3 for Qwen3.6 | no faster than 2; fewer guesses accepted. Qwen4 uses them since 29 December | [Appendix F](#appendix-f), [AF](#appendix-af) |
+| llama.cpp's newer kernels for prompts (its version of 28 December) | whole prompts 1% faster with Qwen3.6, 2% slower with Qwen4, and another rounding | [Appendix AF](#appendix-af) |
+| 75% or more of a prompt's experts on the processor | slower than 70% at two of three prompt lengths | [Appendix AF](#appendix-af) |
+| Eight-token products on the processor for Qwen3.6's formats | 3–9% faster by themselves; the Q5_K one gives other bits | [Appendix AF](#appendix-af) |
+| More words for Qwen4's draft (24,576 or 40,960 rows on the card) | 3–4% at best, and only where a short context leaves the room | [Appendix AF](#appendix-af) |
 | `--reproducible` (a frozen expert split) with the draft | 6–11% slower; not needed with every expert on the CPU | [Appendix F](#appendix-f) |
 | 15 and 18 threads | +0.5–2.7% for the engine: the second thread of a core shares its vector units | [Appendix E](#appendix-e) |
 | The card computing some experts, copied over PCIe | 7–28% slower | [Appendix J](#appendix-j) |
@@ -921,8 +972,8 @@ register notes of [Appendix K](#appendix-k)), and, with a pointer to the archive
   [Appendix V](#appendix-v), llama.cpp on the CPU alone ([Appendix W](#appendix-w)), the profiles, the steps and the other Qwen4
   files in [Appendix X](#appendix-x), D2, E2 and the runs without a ring in [Appendix Z](#appendix-z), the greedy copies, the
   probabilities and the reading of the long conversation in [Appendix AA](#appendix-aa), every reading in
-  [Appendix AB](#appendix-ab), "before" and the same-answer checks in [Appendix AC](#appendix-ac), and every pass of
-  [Appendix AD](#appendix-ad).
+  [Appendix AB](#appendix-ab), "before" and the same-answer checks in [Appendix AC](#appendix-ac), every pass of
+  [Appendix AD](#appendix-ad), and in [Appendix AF](#appendix-af) what is marked so.
 - **One thing at a time.** The suites ran one after another from one driver script, with nothing else on the card or
   the CPU, and a warm-up run before each model's group, so the model's file is in the page cache.
 - **Peak VRAM.** The card's whole use, sampled every 50 ms with `nvidia-smi`, less its use just before the run.
@@ -990,6 +1041,7 @@ setting of [Appendix L](#appendix-l).
 | `i5f/build/strata-fourgbvram` | `aed1ac4a` | MMQ |
 | `ck/build/strata-fourgbvram` | the commit of [Appendix AC](#appendix-ac) | MMQ |
 | `ll/build/fourgbvram_logits_dump` | `eea08327` with a recorder (`bench/2gb/ll/stages.patch.py`): never committed in the engine | MMQ |
+| `up/*build/` | listed in [Appendix AF](#appendix-af) | MMQ |
 | `llama-bench`, `llref` | llama.cpp `3cf0325`, built with CUDA for `sm_61` and flash attention | — |
 
 The builds never committed were experiments that did not stay; each appendix that uses one says what it changed,
@@ -1025,6 +1077,7 @@ On the ML350, under `~/2gbvram/`:
 | Qwen3.6 in two more readings (section 4.27) | `i5/e2/`, beside the first reading's |
 | Layer by layer (section 4.28) | `ll/`: `ll.txt`, `ll2.txt`, `ll3.txt`, `ll4.txt` and `ll5.txt` (every pass, a line), `out/` (each position's distance from its references, TSV; each part's errors, `stats*.tsv` and `stats*.f32`; `tables.md`), `smoke/`. The recorded values, 47 GB, are on the data disk |
 | The sums of the rounded inputs (section 4.29) | `sums/`: `sums.txt` and `sums-a32000.txt` (every check and run), `qbits.txt`, `paths-new.txt`, `paths-old.txt`, `tiles.txt`, `ctest.txt`, `bits.txt`, `same-*.txt`, `ll/` (each position's distance, TSV; each part's errors), `gate/`. The recorded values, 11 GB, are on the data disk |
+| The steps U1 to U6 (section 4.30) | `up/`: a log for each script (`decide.txt` is the last check of everything together), `mmq/` (the kernels alone), and the gates of the final build in `dec/gate/`. Suites `up-*` |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -3660,7 +3713,7 @@ Qwen4 on the 4,096-token prompt:
 | before | 61.3 | 1,950 MiB |
 | the BF16 product alone | 68.8 | 1,950 MiB |
 | the BF16 product, batches of 192 | 76.9 | 1,980 MiB |
-| the BF16 product, no copying ahead, CPU share 0.65 (**the default now**) | **99.5** | 1,950 MiB |
+| the BF16 product, no copying ahead, CPU share 0.65 (**the default until 29 December**) | **99.5** | 1,950 MiB |
 | … CPU share 0.5 / 0.6 / 0.7 / 0.8 / 1 | 87.2 / 94.7 / 102.9 / 94.6 / 61.4 | 1,950 MiB |
 | … batches of 192 | 108.5 | 1,980 MiB |
 | … batches of 256 | out of VRAM | |
@@ -5289,3 +5342,257 @@ higher.
 |---|---:|---|
 | Qwen3.6 UD-Q4_K_M, `--dense-type q5_k` | 22 of 22 | 21; missed `tool_loop` |
 | Qwen4 UD-IQ2_XS | 22 of 22 | 21; missed `summary_moe` |
+
+<a id="appendix-af"></a>
+## Appendix AF. The changes taken from llama.cpp, the PolyStrata project and Strata (steps U1 to U6)
+
+**Builds to reproduce:** all are MMQ builds, in `~/2gbvram/up/`. The scripts are in [bench/2gb/up/](../bench/2gb/up/).
+
+| Build | What it is |
+|---|---|
+| `build` | `ec2855d1`: the engine before U3 to U5, "before" below |
+| `nbuild` | the same with the newer llama.cpp kernels: `newmmq/mmq_llama.cu` as `src/fourgbvram/mmq_llama.cu`, `newmmq/cmake.patch.py` on the tree, `-DSTRATA_MMQ_LLAMA_DIR=` a llama.cpp at `df263f8d2` (28 December 2026). Never in the engine |
+| `wbuild` | U5 without the repair of the ring. Never committed |
+| `xbuild` | U5 as committed, `b96ecb55` |
+| `vbuild` | U4 on `wbuild`. Never committed |
+| `dbuild` | the commit that added this appendix: everything that was kept |
+
+28 December 2026, 15:28 to 29 December, 15:51 (the ML350's clock). Runs that read more than 50 MiB of the model from the disk
+were made again; the tables have the repeats. `bench.db` keeps both (suites `up-*`).
+
+### What was decided, and why
+
+| Step | Decision | The reason in one line |
+|---|---|---|
+| U1, tool calls and answers the server lost | in, but for (d) | reproduced on this fork's parser; (d) concerns a model this fork does not run |
+| U2, `tool_choice: none` keeps the prompt cache | in | such a request reads 22 to 30 new tokens, not 6,118 |
+| U3, size classes 16,32 | in | 2 to 8% faster, the same bits, no more video memory |
+| U3, the processor's share of a prompt's experts 0.70, before 0.65 | in, the owner's decision of 29 December | 3 to 5% more; it changes the rounding |
+| U3, a share of 0.75 | **out** | faster than 0.70 only with Qwen3.6 at 3,940 tokens, slower at the other two lengths |
+| U3, the newer llama.cpp kernels | **out**, the owner's decision of 29 December | +1% with Qwen3.6, -2% with Qwen4, another rounding, and a maintained copy of `mmq.cu` |
+| U4, for IQ2_XS, IQ2_S and IQ3_XXS | in | 3 to 5% at a share of 0.70, the same bits; nothing at 0.65 |
+| U4, for Q4_K, Q5_K and Q6_K | **out** | the products alone gain 3 to 9%; the Q5_K one rounds differently |
+| U5, two guesses at a time for Qwen4 | in, the owner's decision of 29 December | +4.4% on average, though two of seven prompts lose 1 to 3% |
+| U5 for Qwen3.6 | **out** | no gain in one run each |
+| U6, more words for Qwen4's draft | **out** | its best case is 3 to 4% |
+
+The steps left out are worth another look on other hardware: `docs/PLAN-2GB.md`, "To test again with other hardware".
+
+### U1 and U2: the server
+
+- **U1:** the authors' tests pass, and both models did all ten edit tasks with Claude Code (test D1, one run each).
+- **U2,** after a chat of about 6,400 tokens, `none.py`. The old server read a "none" request from its first token: 6,118 tokens
+  in 31.5 s with Qwen3.6 (one run). The new one, ten requests a model, five questions asked twice:
+
+| Model | New tokens read, first time asked | Seconds to the whole answer | Replies with a call |
+|---|---|---|---:|
+| Qwen3.6 UD-Q4_K_M | 24 to 30 | 1.0 to 5.8 | 0 of 10 |
+| Qwen4 UD-IQ2_XS | 22 to 28 | 0.7 to 11.0 | 0 of 10 |
+
+- **One reply of Qwen3.6 holds the text of a call without the token that opens it.** The server sends it as plain text, as the
+  request asked for no call. The engine bans the opening token only.
+
+### U3: the kernels alone
+
+`mmq/mmqspeed.cu`: a prompt batch's products by themselves, with the shapes and batch sizes of this fork. Milliseconds a set of
+launches, the median of 7 blocks, 3 runs. "One" is one launch for all experts, "classes" a launch for 8, 16, 32 and more rows.
+
+| Model | Format | Matrix | Rows / matrices | Launch | Pinned kernels: ms, each run (mean) | Newer kernels | Difference |
+|---|---|---|---:|---|---|---|---:|
+| Qwen3.6 | Q5_K | 4096 × 2048 | 384 / 1 | one | 2.416 / 2.425 / 2.423 (**2.421**) | 2.293 / 2.292 / 2.291 (**2.292**) | -5.4% |
+| Qwen3.6 | Q5_K | 2048 × 4096 | 384 / 1 | one | 2.400 / 2.403 / 2.419 (**2.407**) | 2.298 / 2.296 / 2.305 (**2.300**) | -4.5% |
+| Qwen3.6 | Q5_K | 512 × 2048 | 384 / 1 | one | 0.307 / 0.307 / 0.307 (**0.307**) | 0.294 / 0.294 / 0.294 (**0.294**) | -4.4% |
+| Qwen3.6 | Q4_K | 1024 × 2048 | 684 / 24 | one | 2.226 / 2.233 / 2.233 (**2.231**) | 2.076 / 2.086 / 2.087 (**2.083**) | -6.6% |
+| Qwen3.6 | Q4_K | 1024 × 2048 | 684 / 24 | classes | 1.563 / 1.564 / 1.564 (**1.564**) | 1.470 / 1.467 / 1.469 (**1.469**) | -6.1% |
+| Qwen3.6 | Q5_K | 2048 × 512 | 684 / 24 | one | 1.236 / 1.238 / 1.238 (**1.237**) | 1.208 / 1.208 / 1.208 (**1.208**) | -2.4% |
+| Qwen3.6 | Q5_K | 2048 × 512 | 684 / 24 | classes | 0.981 / 0.983 / 0.986 (**0.983**) | 0.834 / 0.834 / 0.834 (**0.834**) | -15.2% |
+| Qwen4 | Q6_K | 4096 × 2048 | 128 / 1 | one | 0.821 / 0.821 / 0.821 (**0.821**) | 0.815 / 0.815 / 0.815 (**0.815**) | -0.7% |
+| Qwen4 | Q5_K | 8192 × 2048 | 128 / 1 | one | 1.606 / 1.622 / 1.619 (**1.616**) | 1.531 / 1.530 / 1.531 (**1.530**) | -5.3% |
+| Qwen4 | Q8_0 | 2048 × 2048 | 128 / 1 | one | 0.387 / 0.387 / 0.388 (**0.387**) | 0.308 / 0.307 / 0.308 (**0.308**) | -20.5% |
+| Qwen4 | IQ2_XS | 1024 × 2048 | 272 / 24 | one | 1.959 / 1.965 / 1.952 (**1.959**) | 1.712 / 1.712 / 1.711 (**1.712**) | -12.6% |
+| Qwen4 | IQ2_XS | 1024 × 2048 | 272 / 24 | classes | 1.140 / 1.144 / 1.142 (**1.142**) | 1.103 / 1.104 / 1.107 (**1.105**) | -3.2% |
+| Qwen4 | IQ2_S | 1024 × 2048 | 272 / 24 | one | 1.963 / 1.970 / 1.957 (**1.963**) | 1.717 / 1.718 / 1.718 (**1.718**) | -12.5% |
+| Qwen4 | IQ2_S | 1024 × 2048 | 272 / 24 | classes | 1.146 / 1.147 / 1.146 (**1.146**) | 1.125 / 1.125 / 1.130 (**1.127**) | -1.7% |
+| Qwen4 | IQ2_S | 2048 × 512 | 272 / 24 | one | 1.009 / 1.012 / 1.006 (**1.009**) | 0.868 / 0.868 / 0.868 (**0.868**) | -14.0% |
+| Qwen4 | IQ2_S | 2048 × 512 | 272 / 24 | classes | 0.638 / 0.637 / 0.640 (**0.639**) | 0.587 / 0.586 / 0.587 (**0.587**) | -8.1% |
+| Qwen4 | IQ3_XXS | 2048 × 512 | 272 / 24 | one | 0.978 / 0.984 / 0.978 (**0.980**) | 0.861 / 0.861 / 0.862 (**0.861**) | -12.1% |
+| Qwen4 | IQ3_XXS | 2048 × 512 | 272 / 24 | classes | 0.643 / 0.644 / 0.644 (**0.644**) | 0.586 / 0.585 / 0.586 (**0.586**) | -9.0% |
+| Qwen3.6 | Q4_K | 1024 × 2048 | 684 / 24 | their own rule | – | 1.855 / 1.854 / 1.855 (**1.855**) | – |
+| Qwen3.6 | Q5_K | 2048 × 512 | 684 / 24 | their own rule | – | 0.998 / 0.998 / 0.998 (**0.998**) | – |
+| Qwen4 | IQ2_XS | 1024 × 2048 | 272 / 24 | their own rule | – | 1.215 / 1.215 / 1.215 (**1.215**) | – |
+| Qwen4 | IQ2_S | 1024 × 2048 | 272 / 24 | their own rule | – | 1.219 / 1.219 / 1.219 (**1.219**) | – |
+| Qwen4 | IQ2_S | 2048 × 512 | 272 / 24 | their own rule | – | 0.621 / 0.620 / 0.621 (**0.621**) | – |
+| Qwen4 | IQ3_XXS | 2048 × 512 | 272 / 24 | their own rule | – | 0.625 / 0.625 / 0.625 (**0.625**) | – |
+
+- **The classes gain more than the newer kernels:** 21 to 43% on the experts' products.
+- **The newer kernels' own rule for the width of a launch** (from the average matrix, not the busiest) lies between the two:
+  1.86 ms for Q4_K, where one launch takes 2.08 and the classes 1.47. So their gain on Pascal is mostly had without them.
+- **Both are correct:** `fourgbvram_mmq_paths_test` gives errors of 1.2 to 1.4% in all formats with the newer kernels too, and
+  the size-class test passes its 48 cases.
+
+### U3: whole prompts
+
+16 tokens written after each prompt, `--max-context 40960`, the ways in turn, tokens/s of the prompt read: each run (mean).
+`u3.sh`.
+
+| Model | Prompt, tokens | Before | Classes 16,32 | Classes, share 0.70 | Classes, share 0.75 | Classes, newer kernels |
+|---|---:|---|---|---|---|---|
+| Qwen3.6 | 2,541 | 207.7 / 209.3 / 209.5 (**208.8**) | 215.6 / 217.2 / 215.2 (**216.0**) | 226.9 / 224.4 / 225.2 (**225.5**) | 221.0 / 222.0 / 220.0 (**221.0**) | 219.3 / 218.7 / 219.2 (**219.1**) |
+| Qwen3.6 | 3,940 | 212.6 / 212.4 / 212.2 (**212.4**) | 219.6 / 220.5 / 219.4 (**219.8**) | 231.3 / 230.5 / 230.8 (**230.9**) | 234.9 / 235.2 / 235.0 (**235.0**) | 222.6 / 223.0 / 222.4 (**222.7**) |
+| Qwen3.6 | 31,960 | 152.8 / 152.6 / 152.9 (**152.8**) | 156.5 / 156.5 / 156.6 (**156.5**) | 161.4 / 161.4 / 161.4 (**161.4**) | 157.6 / 157.5 / 157.4 (**157.5**) | 158.1 / 158.3 / 158.2 (**158.2**) |
+| Qwen4 | 2,541 | 138.0 / 137.5 / 137.7 (**137.7**) | 148.5 / 147.8 / 148.3 (**148.2**) | 145.4 / 146.3 / 145.3 (**145.7**) | – | 144.4 / 145.6 / 145.3 (**145.1**) |
+| Qwen4 | 3,940 | 123.5 / 122.7 / 123.0 (**123.1**) | 132.5 / 132.2 / 131.9 (**132.2**) | 133.3 / 133.1 / 133.1 (**133.2**) | – | 129.7 / 129.9 / 129.7 (**129.8**) |
+| Qwen4 | 31,960 | 96.6 / 96.7 / 96.8 (**96.7**) | 102.3 / 102.2 / 102.4 (**102.3**) | 101.3 / 101.1 / 101.0 (**101.1**) | – | 100.7 / 100.5 / 100.8 (**100.7**) |
+
+- **Against "before":** the classes +2.4 to 3.5% with Qwen3.6, +5.8 to 7.6% with Qwen4. With 0.70 as well, +5.6 to 8.7% with
+  Qwen3.6; Qwen4 gains nothing more, until U4.
+- **Why 0.75 is out:** at 31,960 tokens it gives back most of the gain. Single runs at 3,940 tokens went on to 0.80: 219.3 tok/s
+  with Qwen3.6 and 116.9 with Qwen4, slower than at 0.70 (231.2 and 133.2). Shares of 0.45 to 0.60 were slower than 0.65 too.
+- **More classes gain nothing:** 8,16,32 and 4,8,16,32,48 read within 0.5% of 16,32 (one run each, both models, 3,940 and
+  31,960 tokens).
+- **Peak video memory is the same,** 1,942 to 1,944 MiB in all of them.
+- **Why the newer kernels gain so little in a whole prompt:** the products are 2 to 15% faster by themselves, but the card
+  waits for experts that come over the bus. Why Qwen4 loses 2% was not looked into.
+- **Not measured:** the newer kernels' quality gate. They were out on speed before it was due.
+- **The classes change nothing in the answers:** the same tokens and probabilities to the last digit on five prompts up to
+  119,960 tokens, both models, with the draft and without (`rows/bits.py`).
+
+### U3: does the larger share harm the answers?
+
+- **It changes them.** An expert that the processor computes rounds differently from the card's.
+- **Neither better nor worse, as far as is known.** In [Appendix M](#appendix-m)'s sweep the borderline prompt `tool_loop`
+  passed at 0.7 and 0.75 and failed at 0.65, for reasons of rounding alone.
+- **With 0.70 both models pass the quality gate:** the last part of this appendix.
+
+### U4: the processor's products for several tokens
+
+- **The count that decides** (`uses.patch.py`, a prompt of 3,940 tokens, share 0.65): the processor's experts have few tokens
+  each. With Qwen3.6 23% have one token, 39% two or fewer, 48% four or more. With Qwen4 38% have one, 61% two or fewer, 23%
+  four or more.
+- **The products alone** (`cpu8/cpu8.cpp`, 10 threads, nanoseconds a weight row and token, the mean of 3 runs; "eight tokens"
+  are the kernels of the PolyStrata project):
+
+| Matrix | Kernel | 2 tokens | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Q4_K gate, up | before | 134.7 | 120.8 | 111.2 | 117.8 | 110.9 | 109.0 | 107.5 |
+| | eight tokens | 120.2 | 114.4 | 107.5 | 105.7 | 105.9 | 103.8 | 103.2 |
+| Q5_K down | before | 48.1 | 40.2 | 38.4 | 39.9 | 37.9 | 36.8 | 34.5 |
+| | eight tokens (other bits) | 42.0 | 37.1 | 36.7 | 34.1 | 34.6 | 32.9 | 31.8 |
+| Q6_K down | before | 44.5 | 33.7 | 32.3 | 33.1 | 30.8 | 28.8 | 28.0 |
+| | eight tokens | 40.2 | 32.8 | 30.9 | 29.5 | 28.1 | 27.3 | 28.2 |
+| IQ2_XS gate, up | before | 207.6 | 186.3 | 153.7 | 184.6 | 169.5 | 166.3 | 154.0 |
+| | eight tokens | 205.9 | 154.8 | 126.5 | 118.3 | 105.8 | 113.1 | 109.2 |
+| | unpacked rows | 168.9 | 166.2 | 163.3 | 164.4 | 161.3 | 162.7 | 163.2 |
+| IQ2_S gate, up | before | 210.9 | 170.6 | 163.5 | 204.2 | 174.6 | 165.4 | 161.6 |
+| | eight tokens | 223.0 | 166.9 | 139.9 | 128.6 | 119.4 | 115.0 | 113.5 |
+| IQ3_XXS down | before | 71.4 | 54.5 | 48.3 | 61.1 | 54.1 | 50.1 | 46.1 |
+| | eight tokens | 61.0 | 45.5 | 41.5 | 36.2 | 35.6 | 32.3 | 31.6 |
+| | unpacked rows | 48.0 | 46.7 | 45.8 | 45.2 | 44.7 | 44.0 | 43.9 |
+
+- **What went in:** the unpacked rows also for two tokens, those of the PolyStrata project from three on, for Qwen4's three
+  formats. One call for a layer's experts takes 8,475 µs, before 9,397 (-10%).
+- **What stayed out:** the Q4_K, Q5_K and Q6_K kernels. Most of their gain is at two tokens, and Q5_K's change the bits.
+- **Prompts, Qwen4,** old and new in turn, tokens/s of the prompt read (`u4.sh`):
+
+| Prompt, tokens | Launch, processor's share | Old products: tok/s, each run (mean) | U4's | Difference |
+|---:|---|---|---|---:|
+| 2,541 | one launch, 0.65 | 138.3 / 136.7 / 137.8 (**137.6**) | 137.8 / 137.4 / 137.7 (**137.6**) | +0.0% |
+| 2,541 | classes, 0.65 | 148.4 / 147.3 / 148.2 (**148.0**) | 148.3 / 148.3 / 148.0 (**148.2**) | +0.2% |
+| 2,541 | classes, 0.70 | 146.5 / 146.5 / 146.0 (**146.3**) | 154.5 / 154.3 / 153.3 (**154.0**) | +5.3% |
+| 3,940 | one launch, 0.65 | 123.2 / 122.6 / 123.3 (**123.0**) | 123.0 / 122.9 / 123.0 (**123.0**) | -0.1% |
+| 3,940 | classes, 0.65 | 132.4 / 131.9 / 132.0 (**132.1**) | 132.3 / 131.7 / 132.1 (**132.0**) | -0.1% |
+| 3,940 | classes, 0.70 | 133.9 / 132.9 / 133.2 (**133.3**) | 138.3 / 137.8 / 137.7 (**137.9**) | +3.4% |
+| 31,960 | classes, 0.70 | 100.9 / 101.0 / 100.9 (**100.9**) | 105.4 / 105.4 / 105.3 (**105.4**) | +4.4% |
+
+- **At 0.65 the card is the slower side, so a faster processor gains nothing.** At 0.70 the two are even again. That is why U4
+  went in only with the larger share. In single runs with the new kernels 0.75 gave 135.1 tok/s and 0.80 gave 127.1.
+- **Writing is as fast as before,** tokens/s, 128 tokens at most:
+
+| Prompt | Old products: tok/s, each run (mean) | U4's | Difference |
+|---|---|---|---:|
+| p1 | 20.7 / 20.6 / 20.5 (**20.6**) | 20.8 / 20.8 / 20.8 (**20.8**) | +0.8% |
+| p2 | 27.2 / 26.9 / 27.2 (**27.1**) | 27.0 / 27.2 / 27.2 (**27.1**) | +0.1% |
+| p3 | 22.5 / 22.5 / 22.4 (**22.5**) | 22.5 / 22.4 / 22.5 (**22.5**) | -0.0% |
+| s1 | 22.9 / 22.5 / 22.5 (**22.6**) | 22.9 / 23.0 / 22.9 (**22.9**) | +1.3% |
+| c1 | 21.7 / 21.1 / 21.4 (**21.4**) | 21.4 / 20.6 / 20.8 (**20.9**) | -2.3% |
+| c2 | 26.9 / 26.9 / 27.1 (**27.0**) | 27.0 / 27.1 / 27.1 (**27.1**) | +0.3% |
+| c3 | 20.7 / 21.3 / 20.8 (**20.9**) | 21.1 / 21.1 / 20.6 (**20.9**) | +0.1% |
+
+  After 119,960 tokens, from a saved session: 20.9 / 21.4 / 21.5 before, 20.7 / 21.5 / 21.5 now.
+- **The same bits:** five prompts, with the draft and without; `quant_selftest` and `fourgbvram_cpu_experts_test` pass.
+
+### U5: two guesses at a time for Qwen4
+
+Windows of 2 (one guess, the draft's input normed a stream at a time) against windows of 3 (two guesses, normed as one row),
+both with the card's own settings. Tokens/s written, 128 tokens at most (`u5c.sh`):
+
+| Prompt | One guess: tok/s, each run (mean) | Two guesses | Difference |
+|---|---|---|---:|
+| p1 | 21.1 / 21.2 / 21.2 (**21.2**) | 20.6 / 20.6 / 20.6 (**20.6**) | -2.6% |
+| p2 | 23.9 / 23.7 / 23.8 (**23.8**) | 26.9 / 27.2 / 26.8 (**27.0**) | +13.3% |
+| p3 | 21.9 / 21.9 / 21.9 (**21.9**) | 22.5 / 22.5 / 22.2 (**22.4**) | +2.3% |
+| s1 | 22.3 / 22.3 / 22.3 (**22.3**) | 22.9 / 22.5 / 22.8 (**22.7**) | +1.9% |
+| c1 | 21.3 / 21.3 / 21.3 (**21.3**) | 21.3 / 20.9 / 20.9 (**21.0**) | -1.2% |
+| c2 | 24.1 / 24.0 / 24.1 (**24.0**) | 27.1 / 27.0 / 27.1 (**27.1**) | +12.7% |
+| c3 | 19.9 / 20.2 / 20.2 (**20.1**) | 21.0 / 21.0 / 20.9 (**21.0**) | +4.4% |
+
+- **The plan's bar was more speed on each of p1 to p3 and c1 to c3.** p1 and c1 miss it. It was kept for the average.
+- **After a long context,** from saved sessions, 128 tokens, before the repair of the ring:
+
+| Context, tokens | One guess: tok/s, each run (mean) | Two guesses | Difference |
+|---:|---|---|---:|
+| 31,960 | 19.3 / 19.0 / 18.9 (**19.1**) | 19.0 / 20.3 / 20.8 (**20.0**) | +5.1% |
+| 63,960 | 19.5 / 19.5 / 19.5 (**19.5**) | 20.6 / 20.5 / 21.0 (**20.7**) | +6.1% |
+| 119,960 | 19.2 / 19.5 / 19.6 (**19.4**) | 21.0 / 21.0 / 19.4 (**20.5**) | +5.4% |
+
+- **Two guesses need room.** Each place of a window kept its own copy of the recurrent state, 66 MB; with two copies the engine
+  did not start (12 of 12 tries). Both now share one (`Options::snap_places`).
+- **The input normed as one row** changes nothing with one guess at a time. With two, one run each, it gave +2.2% on p2 and c3
+  and +2.8% on s1, -3.9% on p1.
+- **The fault that was found:** an answer that went on from a saved system prompt differed from the same one read from its
+  start, from the 18th token on, in the probabilities only (-0.82 for -0.71 at one place). It needed two guesses and a window
+  run in halves. A wrong second guess overwrote the oldest row of the ring that holds the newest 4,096 positions, and Qwen4's
+  sparse attention still read that row from the card. The 16 oldest rows are now read from RAM (`kSplitSpare`).
+- **After the repair:** the same tokens and probabilities at 119,960 tokens in 12 of 12 comparisons, from a saved system
+  prompt and after twelve turns; the quality gate 22 of 22; a peak of 1,966 of 1,992 MiB.
+- **Qwen3.6 keeps one guess.** p3 43.8 for 44.0 tok/s, 39.2 for 42.7 after 2,541 tokens (one run each). Three of its eight runs
+  read the model from the disk and say nothing about p1 and p2.
+
+### U6: more words for Qwen4's draft
+
+The most U6 could give, measured with the real rows instead of the 2-bit copy, in a short context where they fit (`u6.sh`, one
+run each, tokens/s written):
+
+| Rows of the output matrix on the card | p1 | p2 | p3 | Mean gain |
+|---:|---:|---:|---:|---:|
+| 8,192 (today) | 21.2 | 23.8 | 21.8 | |
+| 24,576 | 21.8 | 24.8 | 22.4 | +3.4% |
+| 40,960 | 21.5 | 24.4 | 22.8 | +2.8% |
+
+U6 adds a second step that scores the best few again, so it can only gain less. It also needs video memory that is not free in a
+long context.
+
+### What was kept, together
+
+The engine with its own settings, no switch given, against `xbuild` (U5 alone). `decide.sh`.
+
+| Model | Prompt, tokens | U5 alone: tok/s, each run (mean) | As decided | Difference | Peak VRAM, MiB: before / now |
+|---|---:|---|---|---:|---|
+| Qwen3.6 | 2,541 | 209.5 / 209.5 / 208.7 (**209.2**) | 224.0 / 224.7 / 225.3 (**224.7**) | +7.4% | 1942 / 1942 |
+| Qwen3.6 | 3,940 | 211.7 / 211.6 / 212.3 (**211.9**) | 230.9 / 231.2 / 229.9 (**230.7**) | +8.9% | 1942 / 1942 |
+| Qwen4 | 2,541 | 137.9 / 137.8 / 137.1 (**137.6**) | 153.7 / 153.6 / 154.1 (**153.8**) | +11.8% | 1944 / 1946 |
+| Qwen4 | 3,940 | 122.8 / 122.8 / 122.6 (**122.7**) | 137.5 / 136.8 / 137.0 (**137.1**) | +11.7% | 1948 / 1944 |
+
+- **Nothing had to be read from the disk** but 16 MiB in one run of the old build.
+- **The defaults do what the settings by hand did:** against `xbuild` with `STRATA_FOURGBVRAM_STAGED_TILES=16,32` and
+  `--cpu-share 0.7` the same tokens and probabilities to the last digit, on p1, p2, p3, c3 and the prompt of 119,960 tokens,
+  both models, with the draft and without. So U4 changes no bit either.
+- **An answer from a saved start is the one read from its first token,** both models, for another question and after twelve
+  turns (`ck/same_from_start.py`). Peak video memory there: 1,960 MiB with Qwen3.6, 1,966 with Qwen4.
+- **The unit test of the processor's products passes** (`fourgbvram_cpu_experts_test`, 1,013,760 values).
+- **The quality gate,** 22 prompts, 3 attempts each:
+
+| Model | Passed every attempt |
+|---|---:|
+| Qwen3.6 UD-Q4_K_M, `--dense-type q5_k` | 22 of 22 |
+| Qwen4 UD-IQ2_XS | 22 of 22 |

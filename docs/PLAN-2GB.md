@@ -385,7 +385,8 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
    probabilities by a third. Reading is as fast as before, and both models pass the quality gate, 22 of 22. llama.cpp has made
    the same correction since the version pinned here; a user of a GTX 1080 reports a loss with it, which is not explained.
 
-3. **The changes in the projects this fork comes from,** steps U1 to U6 below. Planned on 28 December, not begun.
+3. **The changes in the projects this fork comes from,** steps U1 to U6 below. **Done on 29 December**: every
+   test and decision is in `docs/BENCH-2GB.md`, section 4.30 and Appendix AF.
 
 **Open after these:**
 
@@ -447,17 +448,36 @@ bar.
   replies held a call, ten with each model. It is made for the call format of the Qwen models; others go without the tools, as
   before.
 
+- **U3, 29 December: the size classes and a larger share for the processor are in, the newer llama.cpp kernels are not.** It was
+  the owner's decision, on three-run numbers.
+  - **Size classes 16,32 (in):** the card multiplies experts with few tokens, with more and with many in launches of their own.
+    Prompts are read 2 to 4% faster with Qwen3.6 and 6 to 8% with Qwen4, with the same bits and the same video memory.
+  - **The processor's share of a prompt's experts, 0.70 instead of 0.65 (in):** 3 to 5% more with Qwen3.6, and with Qwen4
+    together with U4. It changes the rounding, so answers can differ from those of earlier builds. 0.75 was faster only for one
+    of three prompt lengths.
+  - **The newer kernels (not in):** by themselves 2 to 15% faster in most formats, but a whole prompt gained 1% with Qwen3.6 and
+    lost 2% with Qwen4. They would change the rounding too, need a rewritten `mmq.cu`, and hold the change that a GTX 1080's
+    owner reports a loss with. **Do not try them again on the GTX 1050 without a new reason.** The code is kept in
+    `bench/2gb/up/newmmq/`.
+- **U4, 29 December: in for Qwen4's 2-bit formats, not for Qwen3.6's.** The processor needs 10% less time for a layer's experts,
+  with the same bits. Prompts gain 3 to 5% at a share of 0.70 and nothing at 0.65, where the processor waits for the card. For
+  Qwen3.6's formats the products alone gain only 3 to 9%, and the Q5_K one gives other bits.
 - **U5, 29 December: in for Qwen4, two guesses at a time.** They fit because the window's two places share one copy of the
-  recurrent state (66 MB). Three runs each: 4.2% faster on average on seven prompts, from 13% (p2, c2) to -2.6% (p1) and -1.2%
-  (c1), and 5% after 32,000 to 120,000 tokens of context. The bar asked for more speed on each of p1 to p3 and c1 to c3, so two
-  of the six miss it. The answers and their probabilities are those of one guess, to the last digit, and the quality gate gives
-  22 of 22. The card's peak is 1,966 of 1,992 MiB. Qwen3.6 gained nothing (one run) and keeps one guess.
+  recurrent state (66 MB). Three runs each: 4.4% faster on average on seven prompts, from 13% (p2, c2) to -2.6% (p1) and -1.2%
+  (c1), and 5 to 6% after 32,000 to 120,000 tokens of context. The bar asked for more speed on each of p1 to p3 and c1 to c3,
+  so two of the six miss it; the owner kept it for the average. The answers and their probabilities are those of one guess, to
+  the last digit, and the quality gate gives 22 of 22. The card's peak is 1,966 of 1,992 MiB. Qwen3.6 gained nothing (one run)
+  and keeps one guess.
 - **U5 found a fault that windows of two cannot show.** Qwen4's sparse attention read a row of the card's ring that a wrong second
   guess had just overwritten. It now leaves the 16 oldest rows of the ring to the copy in RAM, as the dense attention does
   (`kSplitSpare`). `bench/2gb/ck/same_from_start.py` found it; `bench/2gb/up/start1.py` is the short form.
 - **U6, 28 December: dropped.** Even 16,384 to 32,768 more real rows of the output matrix made decode only 3 to 4% faster.
 
-**Notes on the steps**
+- **All of it together, 29 December:** against the engine with U5 alone, prompts of 2,541 and 3,940 tokens are read 7 to 9%
+  faster with Qwen3.6 and 12% with Qwen4 (3 runs each). Both models pass the quality gate, 22 of 22, and answers from a saved start
+  are those read from the first token.
+
+**Notes on the steps** (written before they were tried)
 
 - **U3 is the largest.** The kernels' internal interface has changed, so `src/fourgbvram/mmq.cu` has to be rewritten for it,
   and every prompt's rounding changes. The new version sums the rounded inputs itself (#31247), so this fork's own step for
@@ -481,14 +501,14 @@ bar.
 
 U1 and U2 need no card but for one run of the ten edit tasks with Claude Code (D1), about 15 minutes a model.
 
-**After U3 to U5 are decided: the distance from llama.cpp again** (asked for on 29 December; about an hour and 40 minutes of the
-card, `bench/2gb/up/dist.sh`). It was last measured on 24 and 25 December, before the prompt's new sums (section 4.29 of
+**Next, as U3 to U5 are decided: the distance from llama.cpp again** (asked for on 29 December; about an hour and 40 minutes of
+the card, `bench/2gb/up/dist.sh`). It was last measured on 24 and 25 December, before the prompt's new sums (section 4.29 of
 `docs/BENCH-2GB.md`), and Qwen4 not since. Test E2's 16,384 tokens of code, with the engine as decided:
 
 - **Qwen3.6 and Qwen4 UD-IQ2_XS as in E2,** 1,024 tokens in batches and the rest one by one, against llama.cpp. The numbers to
   set beside them are a KL of 0.1255 and 0.0094. Qwen3.6 is also set against the exact reading.
-- **Qwen3.6 with the whole text in batches,** against both, if the processor's share changes: the only one of the open choices
-  that changes the rounding, unless llama.cpp's newer kernels come in too. With a share of 0.65 it is 0.081 from the exact reading.
+- **Qwen3.6 with the whole text in batches,** against both, as the processor's share went from 0.65 to 0.70: the only one of the
+  changes that alters the rounding. With a share of 0.65 it is 0.081 from the exact reading.
 - One run each, as a pass gives the same bits every time. llama.cpp's own rounding is known from E2: 0.0065 for Qwen4.
 
 **To test again with other hardware.** Two replacements are possible later: a GeForce GTX 1080 (8 GB, 20 processors) for the
@@ -499,13 +519,13 @@ is reasoning, not a measurement.
 | Step, and why it was dropped here | With a GTX 1080 | With an E5-2695 v4 |
 |---|---|---|
 | **U6, more words for Qwen4's draft to guess from.** Even with the real rows of 16,384 to 32,768 more words on the card, decode was only 3 to 4% faster (28 December, one run each), and the 2-bit copy can only do less | **Test again.** The whole output matrix (398 MiB) fits there, so every word can be guessed without U6: measure that first. The 2-bit copy is then a way to read the matrix faster, which is what its authors built it for | Little expected: the processor's part of the matrix gets faster, but the draft can still guess only the words on the card |
-| **U4, eight tokens at once, for Qwen3.6's formats** (Q4_K, Q5_K, Q6_K). One pass over the weights for eight tokens, not two for four, was only 3 to 9% faster on 10 threads. (For Qwen4's 2-bit formats U4 is still open) | Test again if experts stay on the processor. Larger prompt batches fit on that card, so each expert gets more tokens at a time | **Test again.** 18 cores share the same four memory channels, so memory is more likely to be what holds them up, and U4 reads the weights half as often |
+| **U4, eight tokens at once, for Qwen3.6's formats** (Q4_K, Q5_K, Q6_K). One pass over the weights for eight tokens, not two for four, was only 3 to 9% faster on 10 threads. (For Qwen4's 2-bit formats U4 is in) | Test again if experts stay on the processor. Larger prompt batches fit on that card, so each expert gets more tokens at a time | **Test again.** 18 cores share the same four memory channels, so memory is more likely to be what holds them up, and U4 reads the weights half as often |
+| **U3, llama.cpp's newer kernels for a prompt's products.** By themselves 2 to 15% faster in most formats, up to 21% in Q8_0, but a whole prompt read 1% faster with Qwen3.6 and 2% slower with Qwen4 (29 December, 3 runs each): the card waits for experts that come over the bus | **Test again.** Experts in the card's own memory do not wait for the bus, so the kernels' own gain counts for more. Compare the quality too: a GTX 1080's owner reports a loss (section 4.29 of `docs/BENCH-2GB.md`) | Not expected: the kernels run on the card |
+| **U5, two guesses at a time, for Qwen3.6.** No gain on two prompts (one run each) | Test again with more experts on the card, as a wider window then costs less | Test again: the processor's time for a wider window gets shorter |
+| **A processor's share of 0.75 or more.** Slower than 0.70 at 2,541 and 31,960 tokens (Qwen3.6, 3 runs each) | Measure the whole range again: the card gets faster, so expect a smaller share | Measure the whole range again: the processor gets faster, so expect a larger share |
 
-- **Whatever else is dropped later from U3, U4 or U5 joins this table.** U3 is not decided yet: llama.cpp's newer kernels
-  added nothing clear to whole prompts on the GTX 1050, where copying experts over the bus holds the card up. A GTX 1080 that
-  keeps experts in its own memory waits less for the bus, so the kernels' own 5% (Q5_K) to 26% (Q8_0) would count for more.
 - **Settings to measure again with either part,** as they balance the two against each other: the processor's share of a
-  prompt's experts (`--cpu-share`, 0.65 here), the number of threads, the size classes of U3, and Qwen4's window. With 8 GB
+  prompt's experts (`--cpu-share`, 0.70 here), the number of threads, the size classes of U3, and Qwen4's window. With 8 GB
   the limit on the copies of Qwen4's state (U5) is not needed.
 - **One part at a time:** measure the machine as it is, change one part, measure again. Otherwise nobody can say which one
   helped.

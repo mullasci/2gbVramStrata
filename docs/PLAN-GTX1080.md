@@ -37,8 +37,8 @@ All are in the code of [PolyStrata](https://github.com/VecSzn/PolyStrata), whose
 | [PolyStrata](https://github.com/VecSzn/PolyStrata) `6435ea7a8` (`--kv-block-cache`) | keeps the older attention rows Qwen4 picks most often on the card | needs 45 MB and more, and does not work with `--kv-resident` |
 
 **Steps of the 2 GB plan to test again on this card:** U6 (more words for Qwen4's draft), U4 for Qwen3.6 (eight tokens at once
-on the processor), and U3 if it is dropped there. The reasons, and the same list for a larger processor (Xeon E5-2695 v4), are
-in [docs/PLAN-2GB.md](PLAN-2GB.md), "To test again with other hardware".
+on the processor), U3's newer llama.cpp kernels (left out there on 29 December) and U5 for Qwen3.6. The reasons, and the same
+list for a larger processor (Xeon E5-2695 v4), are in [docs/PLAN-2GB.md](PLAN-2GB.md), "To test again with other hardware".
 
 ## 3. Two warnings
 

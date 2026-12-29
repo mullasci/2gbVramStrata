@@ -690,9 +690,10 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
     if (late)
         std::stable_partition(order.begin(), order.end(), [&](int u) { return !late[by[(size_t) run[(size_t) u]]]; });
 
-    // Each run's matrices: an expert that the call uses once reads the unpacked copy of its rows where there is one
-    // (cpu_unpack()), with the same bits.  Several uses read the GGUF's rows, whose products decode a weight row once for
-    // all of them (Rows::dots).
+    // Each run's matrices: an expert that the call uses once or twice reads the unpacked copy of its rows where there is one
+    // (cpu_unpack()), with the same bits: two uses of it one after the other took a fifth to a third less time on a Broadwell core
+    // than both at once on the GGUF's rows.  More uses read the GGUF's rows, whose products decode a weight row once for all of
+    // them (Rows::dots).
     static thread_local std::vector<RunMats> mats;
     mats.resize((size_t) n_run);
     Rows tg_un, tu_un, td_un;
@@ -711,7 +712,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             const CpuExpert& e = experts[by[(size_t) run[(size_t) u]]];
             RunMats& rm = mats[(size_t) u];
             rm = {e.gate, e.up, e.down, &tg, &tu, &td, gu_row, u_row, d_row};
-            if (!any || run[(size_t) u + 1] - run[(size_t) u] != 1) continue;
+            if (!any || run[(size_t) u + 1] - run[(size_t) u] > 2) continue;
             swap(rm.gate, rm.tg, rm.gu_row, tg_un, gu_type);
             swap(rm.up, rm.tu, rm.u_row, tu_un, u_type);
             swap(rm.down, rm.td, rm.d_row, td_un, d_type);
@@ -939,11 +940,14 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
                     for (int k = 0; k < m; ++k)
                         std::memcpy(blk + (size_t) byp[i + k] * (size_t) nr, dtmp.data() + (size_t) k * (size_t) nr,
                                     (size_t) nr * sizeof(float));
-                } else if (m == 1 && tdu.x4) {
-                    float* dst = blk + (size_t) byp[i] * (size_t) nr;
+                } else if (tdu.x4 && !(m > 1 && tdu.dots)) {
                     int r = r0;
-                    for (; r + 4 <= r1; r += 4) tdu.x4(n_ff, dst + (r - r0), down_base + (size_t) r * drow, drow, hqs[0]);
-                    for (; r < r1; ++r) tdu.dot(n_ff, dst + (r - r0), down_base + (size_t) r * drow, hqs[0]);
+                    for (; r + 4 <= r1; r += 4)
+                        for (int k = 0; k < m; ++k)
+                            tdu.x4(n_ff, blk + (size_t) byp[i + k] * (size_t) nr + (r - r0), down_base + (size_t) r * drow, drow, hqs[k]);
+                    for (; r < r1; ++r)
+                        for (int k = 0; k < m; ++k)
+                            tdu.dot(n_ff, blk + (size_t) byp[i + k] * (size_t) nr + (r - r0), down_base + (size_t) r * drow, hqs[k]);
                 } else if (m > 1 && tdu.dots) {
                     float tmp[kUses];
                     for (int r = r0; r < r1; ++r) {

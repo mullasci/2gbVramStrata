@@ -20,8 +20,8 @@ here follow from 2 GB of memory.
 
 ## What it is for
 
-- **The models:** Qwen3.6-35B-A3B and Qwen4-35B-A3B, each with its own draft block (MTP), which guesses the next token so that
-  the model can check two at once.
+- **The models:** Qwen3.6-35B-A3B and Qwen4-35B-A3B, each with its own draft block (MTP), which guesses the next token or two so
+  that the model can check them all at once.
 - **The use:** agentic coding, with a tool such as Claude Code talking to the server here. That means prompts of up to about
   120,000 tokens, so long contexts matter more than short chats.
 - **The question:** how useful can old, cheap hardware be, if the engine is made for it? Everything is measured, with the runs,
@@ -39,11 +39,11 @@ Measured on a GTX 1050 2 GB with a Xeon E5-2640 v4 and 64 GB of DDR4-2133, under
 | | Qwen3.6 UD-Q4_K_M | Qwen4 UD-IQ2_XS |
 |---|---:|---:|
 | **Writing the answer** | | |
-| in a short chat | **42–47 tok/s** | **21–24 tok/s** |
+| in a short chat | **42–47 tok/s** | **21–27 tok/s** |
 | after a prompt of 32,000 tokens | 28.0 tok/s | 19.6 tok/s |
 | after a prompt of 120,000 tokens | 10.1 tok/s | **19.5 tok/s** |
 | **Reading the prompt, before the answer starts** | | |
-| a prompt of 4,096 tokens | 20 seconds (207 tok/s) | 34 seconds (121 tok/s) |
+| a prompt of 3,940 tokens | 17 seconds (231 tok/s) | 29 seconds (137 tok/s) |
 | a prompt of 120,000 tokens | 24 minutes (83 tok/s) | 24 minutes (85 tok/s) |
 | **Waiting for the first token, with a coding agent** | | |
 | its first request, 25,000 tokens | 152 seconds | 257 seconds |
@@ -53,6 +53,8 @@ Measured on a GTX 1050 2 GB with a Xeon E5-2640 v4 and 64 GB of DDR4-2133, under
 - **How time and speed go together:** the time is the prompt's length divided by the speed. 120,000 tokens at 83 tok/s take about
   1,440 seconds, which is 24 minutes. The speed is the average over the whole prompt. It is lower for a long prompt, because each
   new part is compared with all the text before it.
+- **When it was measured:** Qwen4 in a short chat and both prompts of 3,940 tokens on 29 December 2026, with the newest engine.
+  The other speeds and waiting times are older; reading has become 6–12% faster since, at up to 32,000 tokens.
 - **Against llama.cpp on the same card:** 2.2–2.3× faster at writing, both with the draft, and 2.6–2.9× at reading a long prompt
   (Qwen3.6 UD-Q2_K_XL).
 - **Answers:** the same request gives the same answer every run, with the draft or without.
@@ -76,7 +78,7 @@ down with the length of the prompt, so the length is given beside it.
 |---|---|---:|---:|---:|---|
 | **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-Q2_K_XL, no draft | 12.9 | 43 | 512 | this fork, 1 run |
 | GTX 1050 2 GB, same server | llama.cpp, UD-Q2_K_XL, draft for writing only | 19–20 | 79 | 2,541 | this fork |
-| **GTX 1050 2 GB, same server** | **this fork, UD-Q4_K_M** | **42–47** | **208** | 2,541 | this fork |
+| **GTX 1050 2 GB, same server** | **this fork, UD-Q4_K_M** | **42–47** | **225** | 2,541 | this fork |
 | Radeon 780M (Ryzen 7 7840HS), DDR5-5600 | Lemonade / llama.cpp, UD-Q4_K_XL | 31 (after that prompt) | 389 | 4,454 | this fork |
 | RX 7600 8 GB, Ryzen 5 5600X | upstream's engine, UD-Q2_K_XL | 74 | 481 | 31,834 | [community][c] |
 | RX 7600 XT 16 GB, Ryzen 7 5700X | upstream's engine, UD-Q4_K_M | 74 | 702 | about 4,000 | [community][c] |
@@ -95,7 +97,7 @@ With a very long prompt the picture changes. Writing is measured after the promp
 | Hardware | Program and file | Writing, tok/s | Reading, tok/s | Length of the prompt read, tokens | Source |
 |---|---|---:|---:|---:|---|
 | **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-IQ2_XS, no draft | 10.1 | 33 | 4,096 | this fork |
-| **GTX 1050 2 GB, Xeon E5-2640 v4** | **this fork, UD-IQ2_XS** | **21–24** | **121** | 4,096 | this fork |
+| **GTX 1050 2 GB, Xeon E5-2640 v4** | **this fork, UD-IQ2_XS** | **21–27** | **137** | 3,940 | this fork |
 | GTX 1050 2 GB, Xeon E5-2640 v4 | this fork, UD-Q3_K_XL | 20–26 | not measured | – | this fork |
 | RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, UD-Q3_K_XL | 31 | 195 | 4,117 | [upstream][u] |
 | RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, GSQ-RCO IQ3_XXS | 33 | 314 | 4,117 | [upstream][u] |

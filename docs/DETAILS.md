@@ -2529,7 +2529,8 @@ of the columns it computed held a row.
 `STRATA_FOURGBVRAM_STAGED_TILES=8,16,32` puts the experts of a round in size classes (up to 8 rows, up to 16, up to
 32, more) and makes one launch for each class that has rows, so that each uses the tile its experts need. The
 numbers are ascending row counts, at most 7 of them. Unset, empty or invalid (a message is printed) keeps the
-single launch. The setting is read when the engine starts, so restart to change it, and it can be set in the
+engine's default: the single launch, or on a card under 3 GiB `16,32` (docs/BENCH-2GB.md, Appendix AF). `0` is the single launch
+on every card. The setting is read when the engine starts, so restart to change it, and it can be set in the
 server model's `env` map. A round's rows lie class after class, and each class has its own bounds in which the
 other classes' experts have no rows, as the cached experts' classes already do. A row's products are then
 the single launch's to the bit on a card whose MMQ does not use stream-k (AMD RDNA and GCN, NVIDIA Pascal). On
