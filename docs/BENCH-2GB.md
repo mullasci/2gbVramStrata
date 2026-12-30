@@ -17,8 +17,8 @@ and test names they use are defined in [Appendix A](#appendix-a).
 ## 2. The numbers that matter now
 
 The engine on the GTX 1050 with no flags but the ones shown, the cores at their turbo clocks, MMQ builds, 3 runs each, the
-mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and the M6 commit for Qwen4 UD-Q3_K_XL
-([Appendix R](#appendix-r)). llama.cpp's rows are from 17 to 23 December ([Appendix D](#appendix-d),
+mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and the engine of 29 December for Qwen4
+UD-Q3_K_XL ([Appendix AG](#appendix-ag)). llama.cpp's rows are from 17 to 23 December ([Appendix D](#appendix-d),
 [Appendix L](#appendix-l), [Appendix W](#appendix-w)):
 
 | Model file | Decode p1 / p2 / p3, tok/s | Decode without the draft, p2 | plong: prompt read / decode after it | Same answer every run |
@@ -26,19 +26,21 @@ mean: section 4.21's build of 23 December 2026 ([Appendix X](#appendix-x)), and 
 | Qwen3.6 UD-Q2_K_XL | 42.6 / 46.9 / 45.2 | 31.9 | 226.2 / 41.4 | yes |
 | **Qwen3.6 UD-Q4_K_M, `--dense-type q5_k`** (the one to use) | **42.1 / 47.1 / 44.9** | 30.6 | 208.3 / 41.4 | yes |
 | Qwen4 UD-IQ2_XS, with its draft and the head ring (M7) | 21.2 / 23.7 / 22.3 | 19.2 | 138.1 / 22.8 | yes |
-| Qwen4 UD-Q3_K_XL, `--dense-type q5_k`, with its draft (M6) | 20.3 / 25.7 / 23.5 | 18.6 | not measured | yes |
+| Qwen4 UD-Q3_K_XL, `--dense-type q5_k`, with its draft (29 December) | 22.4 / 25.8 / 23.0 | 19.3 | 136.3 / 23.3 | yes |
 | llama.cpp 3cf0325, `-ub 128`, FA on (Qwen3.6 UD-Q2_K_XL), with its MTP draft | 19.2 / 20.4 / 19.8 | 15.4 | 79.2 / 15.4 (without the draft) | yes |
 | llama.cpp 3cf0325 on the CPU alone (Qwen3.6 UD-Q2_K_XL, 1 run) | not measured | 12.9 | not measured (43.1 on 512 tokens) | — |
 | llama.cpp 3cf0325 on the CPU alone (Qwen4 UD-IQ2_XS) | not measured | 10.1 | not measured (35.6 on 512 tokens, 33.4 on 4,096) | — |
 
 - **Since 29 December prompts are read faster than the table says** (section 4.30): plong at 224.7 tok/s with Qwen3.6 UD-Q4_K_M
-  and at 153.8 with Qwen4 UD-IQ2_XS. Qwen4 writes p1 / p2 / p3 at 20.6 / 27.0 / 22.4 tok/s. The other rows, the long prompts
-  and the waiting times below were not measured again.
+  and at 153.8 with Qwen4 UD-IQ2_XS. Qwen4 writes p1 / p2 / p3 at 20.6 / 27.0 / 22.4 tok/s. The other rows, Qwen3.6's longest
+  prompt and the waiting times below were not measured again.
+- **Qwen4 UD-Q3_K_XL reads 9 to 10% slower than UD-IQ2_XS, writes as fast, and is twice as close to UD-Q4_K_M** (section 4.31).
 - **The engine decodes 2.2–2.3× faster than llama.cpp with the same draft on the same card**, 2.1× faster without a
   draft on either side, and reads a long prompt 2.6–2.9× faster ([Appendix W](#appendix-w)). Until 23 December this page
   said 2.7–3.0×: that set the engine with its draft against llama.cpp without one.
-- **A prompt of 119,960 tokens takes 24 minutes to read** with either model (Qwen3.6 UD-Q4_K_M 83.3 tok/s, Qwen4
-  85.1); decode after it is 10.0 and 19.5 tok/s (section 4.21).
+- **A prompt of 119,960 tokens takes 22 to 24 minutes to read:** Qwen3.6 UD-Q4_K_M 83.3 tok/s (section 4.21), and since 29
+  December Qwen4 UD-IQ2_XS 91.9 and UD-Q3_K_XL 84.0 (one run each, section 4.31). Decode after it is 10.0 tok/s with Qwen3.6 and
+  18 to 19 with Qwen4.
 - **A coding agent's first request, 25,287 tokens, waits 152 s for its first token with Qwen3.6 UD-Q4_K_M and 257 s with
   Qwen4.** The next chat on the same system prompt waits 0.7–0.9 and 1.0–1.3 s (section 4.26), with the server's `warm_start`
   also after a restart or another chat (section 4.23).
@@ -817,7 +819,37 @@ Nothing moved by more than its uncertainty. KL is the mean distance between two 
 
 "Before" is 24 December, in the last row 28 December. The last row is the one that shows the processor's larger share.
 
-### 4.31 What is next
+### 4.31 Qwen4 UD-Q3_K_XL: 9% slower to read, twice as close to the larger file
+
+The larger Qwen4 file UD-Q3_K_XL was measured on 30 December beside UD-IQ2_XS, both with the engine of 29 December ([Appendix
+AG](#appendix-ag)). Speeds are the mean of 3 runs, but for the prompt of 119,960 tokens, which each file read once:
+
+| | UD-Q3_K_XL, `--dense-type q5_k` | UD-IQ2_XS |
+|---|---:|---:|
+| Reading 2,541 tokens, tok/s | 136.3 | **151.9** |
+| Reading 3,940 tokens, tok/s | 123.2 | **136.8** |
+| Reading 31,960 tokens, tok/s | 95.7 | **105.1** |
+| Reading 119,960 tokens, tok/s (1 run) | 84.0 (23.8 min) | **91.9** (21.8 min) |
+| Writing p1 / p2 / p3 with the draft, tok/s | 22.4 / 25.8 / 23.0 | 20.6 / 26.9 / 22.4 |
+| Writing p1 / p2 / p3 without the draft, tok/s | 19.2 / 19.3 / 19.3 | 19.1 / 19.2 / 19.2 |
+| Writing after 119,960 tokens, tok/s (two sets of 3 runs) | 18.5 and 18.9 | 19.3 and 18.0 |
+| KL to llama.cpp's UD-Q4_K_M, on 16,384 tokens of code | **0.0405** | 0.0895 |
+| The same likeliest token as UD-Q4_K_M | **94.4%** | 91.7% |
+| Perplexity on that code (UD-Q4_K_M: 2.566) | 2.539 | 2.539 |
+| Quality gate | 22 of 22 | 22 of 22 (29 December) |
+| Peak VRAM, MiB | 1,890 | 1,964 |
+| Size of the files, GB | 30.9 | 24.5 |
+
+- **Reading is 9 to 10% slower at every length:** 2 minutes more on a prompt of 119,960 tokens.
+- **Writing is a tie.** With the draft the speed depends on how many guesses are right, and the two files write different
+  answers.
+- **UD-Q3_K_XL is about twice as close to UD-Q4_K_M,** far beyond chance. That it answers better is not shown: both files
+  predict the code equally well, and both pass every prompt of the gate.
+- **It needs more RAM.** After other large models had been in use, its first run read 7.9 GB from the disk while it wrote, at
+  6.3 tok/s. The next one was back at 18.7.
+- **Which to use:** UD-Q3_K_XL where 9% more reading time is acceptable, UD-IQ2_XS where the wait matters most.
+
+### 4.32 What is next
 
 Every step of the plan's order of work is done ([docs/PLAN-2GB.md](PLAN-2GB.md)); what is open is listed after it.
 
@@ -984,7 +1016,8 @@ register notes of [Appendix K](#appendix-k)), and, with a pointer to the archive
   files in [Appendix X](#appendix-x), D2, E2 and the runs without a ring in [Appendix Z](#appendix-z), the greedy copies, the
   probabilities and the reading of the long conversation in [Appendix AA](#appendix-aa), every reading in
   [Appendix AB](#appendix-ab), "before" and the same-answer checks in [Appendix AC](#appendix-ac), every pass of
-  [Appendix AD](#appendix-ad), and in [Appendix AF](#appendix-af) what is marked so.
+  [Appendix AD](#appendix-ad), in [Appendix AF](#appendix-af) what is marked so, and in
+  [Appendix AG](#appendix-ag) the prompt of 119,960 tokens and the distances.
 - **One thing at a time.** The suites ran one after another from one driver script, with nothing else on the card or
   the CPU, and a warm-up run before each model's group, so the model's file is in the page cache.
 - **Peak VRAM.** The card's whole use, sampled every 50 ms with `nvidia-smi`, less its use just before the run.
@@ -1052,7 +1085,7 @@ setting of [Appendix L](#appendix-l).
 | `i5f/build/strata-fourgbvram` | `aed1ac4a` | MMQ |
 | `ck/build/strata-fourgbvram` | the commit of [Appendix AC](#appendix-ac) | MMQ |
 | `ll/build/fourgbvram_logits_dump` | `eea08327` with a recorder (`bench/2gb/ll/stages.patch.py`): never committed in the engine | MMQ |
-| `up/*build/` | listed in [Appendix AF](#appendix-af) | MMQ |
+| `up/*build/` | listed in [Appendix AF](#appendix-af); `up/dbuild` made [Appendix AG](#appendix-ag) too | MMQ |
 | `llama-bench`, `llref` | llama.cpp `3cf0325`, built with CUDA for `sm_61` and flash attention | — |
 
 The builds never committed were experiments that did not stay; each appendix that uses one says what it changed,
@@ -1089,6 +1122,7 @@ On the ML350, under `~/2gbvram/`:
 | Layer by layer (section 4.28) | `ll/`: `ll.txt`, `ll2.txt`, `ll3.txt`, `ll4.txt` and `ll5.txt` (every pass, a line), `out/` (each position's distance from its references, TSV; each part's errors, `stats*.tsv` and `stats*.f32`; `tables.md`), `smoke/`. The recorded values, 47 GB, are on the data disk |
 | The sums of the rounded inputs (section 4.29) | `sums/`: `sums.txt` and `sums-a32000.txt` (every check and run), `qbits.txt`, `paths-new.txt`, `paths-old.txt`, `tiles.txt`, `ctest.txt`, `bits.txt`, `same-*.txt`, `ll/` (each position's distance, TSV; each part's errors), `gate/`. The recorded values, 11 GB, are on the data disk |
 | The steps U1 to U6 (section 4.30) | `up/`: a log for each script (`decide.txt` is the last check of everything together), `mmq/` (the kernels alone), and the gates of the final build in `dec/gate/`. Suites `up-*` |
+| Qwen4 UD-Q3_K_XL (section 4.31) | `q3/`: `q3.txt`, `long.txt` and `deep.txt` (every run, a line), `q4km--*.tsv` (each position's distance), and its gate in `dec/gate/`. Suites `q3-*`. The two saved sessions, 3.9 GB, are on the data disk |
 | The clock | `proto/ghz2.c` (one thread a physical core; its readings are about 0.75 of the clock, so take the kernel's `/proc/cpuinfo` figure of the busy CPUs) |
 | The binaries | `bin/strata-fourgbvram.m0` (M0), `.reserve-floor` (the reserve suite's build), `.m1-first` (suite m1-auto), `.m1` (M1 as committed), `.m2` (M2 with MMQ), `.m2-own` (M2 with Strata's own products), `.m3` (M3 as merged), `.m4c-a` (the first Pascal build), `.m3c` (M3 with the Pascal products as committed), `.c2f` ([Appendix K](#appendix-k)'s final build), `.m4a` (with `--dense-type`, suites m4-explore and m4-gate), `.0070426` (the committed engine: M4's head split and M5's Qwen4, suites m5-grid and clock2); `iq/bin/strata-fourgbvram.base` and `.unpack` ([Appendix I](#appendix-i)'s branch, built in `iq/build-mmq/`) |
 
@@ -5644,3 +5678,87 @@ What changed, the engine now against the engine before, on the same positions:
   stay at 1.50 and 1.89%.
 - **Do not set the two llama.cpp rows of Qwen3.6 against each other.** One runs the file as it is, the other the engine's own
   Q5_K weights. The script first made only the former, which has no 0.1255 beside it; part `q36w` was added for that.
+
+<a id="appendix-ag"></a>
+## Appendix AG. Qwen4 UD-Q3_K_XL beside UD-IQ2_XS
+
+**Builds to reproduce:** `up/dbuild` of [Appendix AF](#appendix-af), the engine of `55926d93`, an MMQ build. The scripts are
+in [bench/2gb/q3/](../bench/2gb/q3/): `q3.sh` (speed, distance, gate), `long.py` and `deep.py` (119,960 tokens),
+`q3_tables.py` (the tables). 30 December 2026, 07:22 to 14:13 (the ML350's clock), with other tests between the runs, never
+beside them. Suites `q3-speed`, `q3-dist`, `q3-long` and `dec-gate`; logs in `~/2gbvram/q3/`.
+
+UD-Q3_K_XL ran with `--dense-type q5_k`, which it needs to fit, and UD-IQ2_XS with no flag. p1 to p3, plong and c3 wrote up to
+128 tokens, a32000 64. In the tables `xl` is UD-Q3_K_XL, `iq2` UD-IQ2_XS, and `plain` is without the draft.
+
+### Speed
+
+| Test | Prompt, tokens | Writing, tok/s, 3 runs | Mean | Reading, tok/s, 3 runs | Mean | Peak, MiB | Guesses right | Answers |
+|---|---:|---|---:|---|---:|---:|---:|---|
+| xl/p1/draft | 21 | 22.3 / 22.4 / 22.4 | **22.4** | 30.3 / 28.5 / 28.7 | **29.2** | 1888 | 26 of 42 / 26 of 42 / 26 of 42 | alike, as without the draft |
+| xl/p1/plain | 21 | 19.1 / 19.3 / 19.2 | **19.2** | 30.4 / 29.6 / 30.5 | **30.2** | 1870 | – | alike |
+| xl/p2/draft | 22 | 25.9 / 25.7 / 25.6 | **25.8** | 29.6 / 30.7 / 30.1 | **30.1** | 1888 | 71 of 89 / 65 of 84 / 65 of 84 | alike, as without the draft |
+| xl/p2/plain | 22 | 19.2 / 19.3 / 19.3 | **19.3** | 31.0 / 31.0 / 29.7 | **30.6** | 1870 | – | alike |
+| xl/p3/draft | 18 | 22.7 / 23.1 / 23.3 | **23.0** | 27.6 / 27.4 / 28.1 | **27.7** | 1888 | 68 of 110 / 68 of 110 / 68 of 110 | alike, as without the draft |
+| xl/p3/plain | 18 | 19.3 / 19.3 / 19.3 | **19.3** | 27.5 / 27.7 / 28.4 | **27.9** | 1870 | – | alike |
+| xl/plong/draft | 2,541 | 23.3 / 23.4 / 23.4 | **23.3** | 136.5 / 135.8 / 136.5 | **136.3** | 1872 | 71 of 93 / 71 of 93 / 71 of 93 | alike |
+| xl/c3/draft | 3,940 | 26.6 / 28.8 / 26.3 | **27.2** | 123.3 / 122.5 / 123.8 | **123.2** | 1872 | 63 of 65 / 80 of 83 / 63 of 65 | alike |
+| xl/a32000/draft | 31,960 | 28.1 / 28.3 / 28.4 | **28.3** | 95.5 / 95.7 / 95.8 | **95.7** | 1872 | 42 of 42 / 42 of 42 / 42 of 42 | alike |
+| iq2/p1/draft | 21 | 20.4 / 20.9 / 20.7 | **20.6** | 30.5 / 31.0 / 30.5 | **30.7** | 1962 | 23 of 34 / 23 of 34 / 23 of 34 | alike, as without the draft |
+| iq2/p1/plain | 21 | 19.1 / 19.1 / 19.0 | **19.1** | 32.6 / 32.3 / 32.9 | **32.6** | 1942 | – | alike |
+| iq2/p2/draft | 22 | 26.4 / 27.1 / 27.1 | **26.9** | 32.1 / 32.5 / 32.6 | **32.4** | 1962 | 74 of 95 / 74 of 89 / 74 of 92 | alike, as without the draft |
+| iq2/p2/plain | 22 | 19.1 / 19.2 / 19.3 | **19.2** | 32.7 / 33.0 / 33.1 | **32.9** | 1942 | – | alike |
+| iq2/p3/draft | 18 | 22.2 / 22.5 / 22.6 | **22.4** | 30.1 / 30.4 / 30.7 | **30.4** | 1962 | 65 of 104 / 65 of 102 / 65 of 102 | alike, as without the draft |
+| iq2/p3/plain | 18 | 19.2 / 19.3 / 19.1 | **19.2** | 30.9 / 30.2 / 30.0 | **30.4** | 1942 | – | alike |
+| iq2/plong/draft | 2,541 | 25.1 / 26.9 / 26.9 | **26.3** | 151.2 / 152.9 / 151.6 | **151.9** | 1948 | 79 of 91 / 80 of 88 / 80 of 88 | alike |
+| iq2/c3/draft | 3,940 | 23.0 / 23.1 / 23.1 | **23.1** | 136.8 / 135.6 / 137.9 | **136.8** | 1946 | 67 of 86 / 67 of 87 / 67 of 87 | alike |
+| iq2/a32000/draft | 31,960 | 24.7 / 24.8 / 24.8 | **24.7** | 104.8 / 105.3 / 105.3 | **105.1** | 1948 | 40 of 47 / 40 of 47 / 40 of 47 | alike |
+
+- **Nothing disturbed these runs:** none failed, the most that one read from the disk was 58 MiB, and other programs used 0.15
+  of a processor thread at most. A file's three answers were alike, and on p1 to p3 the draft's was the one without it.
+
+### 119,960 tokens
+
+One process read the prompt from its first token (one run) and saved the session; three more brought it back and wrote 128
+tokens (`long.py`). Between these processes other tests used the machine, and pushed the model's file out of the page cache. So
+the three were made again back to back, after a run that was not counted (`deep.py`, runs 11 to 13 in `bench.db`):
+
+| | UD-Q3_K_XL | UD-IQ2_XS |
+|---|---|---|
+| Prompt read, tok/s (seconds) | 84.02 (1,428) | 91.90 (1,305) |
+| Decode where it was read, tok/s | 18.4 | 17.0 |
+| Decode, `long.py`, tok/s | 18.7 / 18.7 / 18.2, mean **18.5** | 19.1 / 19.3 / 19.3, mean **19.3** |
+| Read from the disk by each, MiB | 6,609 / 4,967 / 10,408 | 13,006 / 6,293 / 4,018 |
+| Decode, `deep.py`, tok/s | 18.7 / 18.9 / 19.1, mean **18.9** | 18.3 / 18.7 / 17.1, mean **18.0** |
+| Read from the disk by each, MiB | 738 / 0 / 0 | 271 / 857 / 33 |
+| Other programs' processor threads | 0.17 / 0.08 / 0.18 | 0.77 / 0.29 / 0.49 |
+| Guesses right, `deep.py` | 66 of 102 / 66 of 102 / 65 of 94 | 64 of 83 / 64 of 86 / 51 of 68 |
+| The same 128 tokens every time | yes | yes |
+
+- **UD-IQ2_XS read this prompt at 85.2 tok/s before 29 December,** so section 4.30's changes are worth 8% at this length too.
+- **It wrote at 21.2 tok/s on 29 December** (suite `i4`, test `u4-new`, from the session saved on 23 December). The engine of
+  today reads the prompt with another rounding, writes another answer, and fewer of its guesses are right: now 64
+  of 84, then 71 of 83.
+- **The run that was not counted** shows a cold start: UD-Q3_K_XL read 18,641 MiB from the disk, 7,940 of them while it wrote,
+  and wrote at 6.3 tok/s.
+
+### Distance from UD-Q4_K_M
+
+Test E2's 16,384 tokens of code, positions 1,023 to 16,382. The reference is llama.cpp with UD-Q4_K_M as it is, made again; its
+values are those of 24 December. One run each, as a pass gives the same bits every time. The intervals are 95%, from a bootstrap
+over blocks of 256 positions:
+
+| File | KL to UD-Q4_K_M, mean / median | Over 1 nat | Same likeliest token | Perplexity, UD-Q4_K_M → file | File over UD-Q4_K_M |
+|---|---|---:|---:|---|---|
+| Qwen4 UD-Q3_K_XL, `--dense-type q5_k` | 0.0405 / 0.00403 | 40 | 94.4% | 2.566 → 2.539 | -1.1% (-1.9 to -0.3) |
+| Qwen4 UD-IQ2_XS | 0.0895 / 0.01135 | 164 | 91.7% | 2.566 → 2.539 | -1.0% (-2.3 to +0.2) |
+| Qwen4 UD-IQ2_XS, the engine of 24 December | 0.0887 / 0.01138 | 157 | 91.7% | 2.566 → 2.540 | -1.0% (-2.3 to +0.2) |
+
+UD-Q3_K_XL against UD-IQ2_XS, on the same positions: KL -0.0490 (-0.0562 to -0.0422), the same likeliest token at 2.68 points
+more of the positions (+2.12 to +3.23), perplexity 0.0% (-0.9 to +0.9).
+
+- **What this does not show:** UD-Q4_K_M is itself quantized, and no larger file was measured. UD-Q3_K_XL was not set against
+  llama.cpp with the same file; the engine is as close to llama.cpp with two other Qwen4 files as section 4.23 says.
+
+### Quality gate
+
+UD-Q3_K_XL passed 22 of 22 prompts, all 66 attempts, in 488 s; UD-IQ2_XS on 29 December the same, in 494 s.

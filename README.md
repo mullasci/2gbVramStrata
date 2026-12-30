@@ -41,10 +41,10 @@ Measured on a GTX 1050 2 GB with a Xeon E5-2640 v4 and 64 GB of DDR4-2133, under
 | **Writing the answer** | | |
 | in a short chat | **42–47 tok/s** | **21–27 tok/s** |
 | after a prompt of 32,000 tokens | 28.0 tok/s | 19.6 tok/s |
-| after a prompt of 120,000 tokens | 10.1 tok/s | **19.5 tok/s** |
+| after a prompt of 120,000 tokens | 10.1 tok/s | **18.7 tok/s** |
 | **Reading the prompt, before the answer starts** | | |
 | a prompt of 3,940 tokens | 17 seconds (231 tok/s) | 29 seconds (137 tok/s) |
-| a prompt of 120,000 tokens | 24 minutes (83 tok/s) | 24 minutes (85 tok/s) |
+| a prompt of 120,000 tokens | 24 minutes (83 tok/s) | 22 minutes (92 tok/s) |
 | **Waiting for the first token, with a coding agent** | | |
 | its first request, 25,000 tokens | 152 seconds | 257 seconds |
 | the next new chat with the same system prompt | 0.7–0.9 seconds | 1.0–1.3 seconds |
@@ -53,8 +53,11 @@ Measured on a GTX 1050 2 GB with a Xeon E5-2640 v4 and 64 GB of DDR4-2133, under
 - **How time and speed go together:** the time is the prompt's length divided by the speed. 120,000 tokens at 83 tok/s take about
   1,440 seconds, which is 24 minutes. The speed is the average over the whole prompt. It is lower for a long prompt, because each
   new part is compared with all the text before it.
-- **When it was measured:** Qwen4 in a short chat and both prompts of 3,940 tokens on 29 December 2026, with the newest engine.
+- **When it was measured:** Qwen4 in a short chat, both prompts of 3,940 tokens and Qwen4's of 120,000 (read once) on 29 and 30
+  December 2026, with the newest engine.
   The other speeds and waiting times are older; reading has become 6–12% faster since, at up to 32,000 tokens.
+- **A larger Qwen4 file, UD-Q3_K_XL,** reads 9–10% slower and writes as fast. Its probabilities are about twice as close to
+  those of the still larger UD-Q4_K_M. It needs `--dense-type q5_k` and passes the quality gate too, 22 of 22.
 - **Against llama.cpp on the same card:** 2.2–2.3× faster at writing, both with the draft, and 2.6–2.9× at reading a long prompt
   (Qwen3.6 UD-Q2_K_XL).
 - **Answers:** the same request gives the same answer every run, with the draft or without.
@@ -98,7 +101,7 @@ With a very long prompt the picture changes. Writing is measured after the promp
 |---|---|---:|---:|---:|---|
 | **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-IQ2_XS, no draft | 10.1 | 33 | 4,096 | this fork |
 | **GTX 1050 2 GB, Xeon E5-2640 v4** | **this fork, UD-IQ2_XS** | **21–27** | **137** | 3,940 | this fork |
-| GTX 1050 2 GB, Xeon E5-2640 v4 | this fork, UD-Q3_K_XL | 20–26 | not measured | – | this fork |
+| GTX 1050 2 GB, Xeon E5-2640 v4 | this fork, UD-Q3_K_XL | 22–26 | 123 | 3,940 | this fork |
 | RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, UD-Q3_K_XL | 31 | 195 | 4,117 | [upstream][u] |
 | RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, GSQ-RCO IQ3_XXS | 33 | 314 | 4,117 | [upstream][u] |
 | RTX 3050 Laptop 4 GB, processor in `powersave` | upstream's Qwen4 engine, UD-Q5_K_XL | 14 | 74 | 1,916 | [upstream][u] |

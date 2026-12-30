@@ -388,6 +388,9 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 3. **The changes in the projects this fork comes from,** steps U1 to U6 below. **Done on 29 December**: every
    test and decision is in `docs/BENCH-2GB.md`, section 4.30 and Appendix AF.
 
+4. **Qwen4 UD-Q3_K_XL beside UD-IQ2_XS,** speed and quality. **Done on 30 December** (`docs/BENCH-2GB.md`, section 4.31 and
+   Appendix AG): it reads 9 to 10% slower, writes as fast, and is twice as close to UD-Q4_K_M.
+
 **Open after these:**
 
 - **The CPU attending to a part of Qwen3.6's older rows:** past 64,000 tokens the bus and the card are busy most of the time and
