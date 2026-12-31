@@ -158,6 +158,8 @@ struct Options {
     std::string dense_type;       ///< Qwen3.6: its layers' Q8_0, F16 and BF16 projections and shared experts
                                   ///< quantized again to this type at load (q5_k or q6_k; --dense-type); empty: the
                                   ///< file's types
+    int dense_q6_mib = 0;         ///< with dense_type q5_k: as many of those matrices in Q6_K, the smallest first, as
+                                  ///< take this many MiB of VRAM more (--dense-q6-mib); 0: all in Q5_K
     int head_rows = 0;            ///< the output matrix's first this many rows on the card, the others' products on
                                   ///< the CPU's threads (--head-rows); 0: every row on the card
     /// (2gbVramStrata) The most tokens of a window that leave a copy of the recurrent state on the card, 66 MB each for Qwen4;
@@ -793,6 +795,15 @@ protected:
     bool exact_bf16(const TensorInfo* t) const;
     uint32_t guess_type_ = 2;   ///< kTypeQ4_0
     uint32_t dense_type_ = 0;   ///< kDenseMat's type (13 Q5_K, 14 Q6_K); 0: the file's types
+    /// Options::dense_q6_mib: the kDenseMat matrices in the order both passes of load() have them, and which of them
+    /// pick_dense_q6() gives Q6_K between the two.  It returns the bytes of VRAM that takes more.
+    struct DenseMat {
+        int64_t n_in, n_out;
+        bool draft, q6;   ///< of the draft's block; in Q6_K
+    };
+    std::vector<DenseMat> dense_mats_;
+    size_t dense_mat_ = 0;   ///< the second pass's next one
+    size_t pick_dense_q6();
     Dev upload(const TensorInfo* t, const std::string& name, int64_t n_in, int64_t n_out, Want want,
                float (*fix)(float) = nullptr);
     Dev upload_as(const TensorInfo* t, const std::string& name, int64_t n_in, int64_t n_out, Want want,

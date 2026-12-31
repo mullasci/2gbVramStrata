@@ -19,7 +19,8 @@ def load(p):
     return {"kl": [float(x[2]) for x in r], "ref": [float(x[7]) for x in r], "run": [float(x[8]) for x in r], "hit": [100.0 * (x[3] == x[5]) for x in r]}
 ppl = lambda v: math.exp(-sum(v) / N); pct = lambda a, b: "%+.1f%% (%+.1f to %+.1f)" % tuple(100 * (math.exp(x) - 1) for x in boot([u - v for u, v in zip(a, b)]))
 print("\n| File | KL to UD-Q4_K_M, mean / median | Over 1 nat | Same likeliest token | Perplexity, UD-Q4_K_M → file | File over UD-Q4_K_M |\n|---|---|---:|---:|---|---|")
-T = {"xl": load(W + "q3/q4km--xl.tsv"), "iq2": load(W + "q3/q4km--iq2.tsv"), "iq2, engine of 24 December": load(W + "i5/e2/q4km--iq2-engine.tsv")}
+T = {"xl": load(W + "q3/q4km--xl.tsv"), "iq2": load(W + "q3/q4km--iq2.tsv"), "iq2, engine of 24 December": load(W + "i5/e2/q4km--iq2-engine.tsv"),
+     "q4km, engine of 24 December": load(W + "i5/e2/q4km--q4km-engine.tsv"), "q4km in llama.cpp, dense weights in Q5_K": load(W + "i5/e2/q4km--q5k-512.tsv")}
 for k, d in T.items():
     m, h = st.mean(d["kl"]), st.mean(d["hit"]); print(f"| {NAMES.get(k, k)} | {m:.4f} / {st.median(d['kl']):.5f} | {sum(x > 1 for x in d['kl'])} | {h:.1f}% | {ppl(d['ref']):.3f} → {ppl(d['run']):.3f} | {pct(d['ref'], d['run'])} |")
     if "--db" in sys.argv and k in NAMES:

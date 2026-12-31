@@ -2577,9 +2577,13 @@ Dev Engine::upload_as(const TensorInfo* t, const std::string& name, int64_t n_in
             if (p) drop_pages(p, n);
         }
     } drop{dense_ ? (const uint8_t*) home(*t).data(*t) : nullptr, bytes};
-    const uint32_t again = want == kDenseMat ? dense_type_ : guess_type_;   // kGuessMat's or kDenseMat's type
+    uint32_t again = want == kDenseMat ? dense_type_ : guess_type_;   // kGuessMat's or kDenseMat's type
     if ((want == kGuessMat || want == kDenseMat) && !fix && n_in % type_block_values(again) == 0 &&
         type_converts(t->type)) {
+        if (want == kDenseMat && opt_.dense_q6_mib > 0) {
+            if (!dense_) dense_mats_.push_back({n_in, n_out, name.starts_with(blk(n_layer_, "")), false});
+            else if (dense_mats_.at(dense_mat_++).q6) again = 14;
+        }
         const size_t row = strata::quant::row_bytes((int) again, n_in), out = row * (size_t) n_out;
         const Dev d{dense_ ? dense_ + dense_at_ : nullptr, again, (int) n_in, (int) n_out};
         void (*quantize)(const float*, void*, int64_t) = again == 6    ? strata::quant::quantize_q5_0_ref
@@ -2650,6 +2654,36 @@ Dev Engine::upload_as(const TensorInfo* t, const std::string& name, int64_t n_in
     for (size_t i = 0; i < count; ++i) h[i] = bf16_of(f[i]);
     h2d(d.p, h.data(), out);
     return d;
+}
+
+// --dense-q6-mib N: the matrices that --dense-type q5_k quantizes again and that get Q6_K instead, N MiB more in all at
+// most.  A product in Q5_K is off by 3 to 6% whatever the matrix's size, and in Q6_K by half that, so the small ones come
+// first: Qwen4's shared experts and the keys' and values' projections have two thirds of all the errors in a tenth of the
+// weights.  Of two as large the one that writes to the model's width comes first: nothing after it averages its error.
+// The draft's block stays in Q5_K, its errors cost guesses and no answers.
+size_t Engine::pick_dense_q6() {
+    if (opt_.dense_q6_mib <= 0 || dense_mats_.empty()) return 0;
+    const auto more = [](const DenseMat& m) {
+        const auto bytes = [&](int type) { return pad(strata::quant::row_bytes(type, m.n_in) * (size_t) m.n_out); };
+        return bytes(14) - bytes(13);
+    };
+    std::vector<DenseMat*> order;
+    for (DenseMat& m : dense_mats_)
+        if (!m.draft) order.push_back(&m);
+    std::stable_sort(order.begin(), order.end(), [&](const DenseMat* a, const DenseMat* b) {
+        const int64_t x = a->n_in * a->n_out, y = b->n_in * b->n_out;
+        return x != y ? x < y : a->n_out == n_embd_ && b->n_out != n_embd_;
+    });
+    size_t taken = 0, n = 0;
+    for (DenseMat* m : order) {
+        if (taken + more(*m) > (size_t) opt_.dense_q6_mib << 20) break;
+        taken += more(*m);
+        m->q6 = true;
+        ++n;
+    }
+    std::fprintf(stderr, "strata-fourgbvram: --dense-q6-mib %d: %zu of %zu dense matrices in Q6_K, %.1f MiB more\n",
+                 opt_.dense_q6_mib, n, order.size(), (double) taken / (1 << 20));
+    return taken;
 }
 
 int64_t Engine::vram_free_mib() const {
@@ -4292,6 +4326,7 @@ void Engine::load(const Options& o) {
         layers_.assign((size_t) n_all, Layer{});
         n_moe_ = 0;
         dense_at_ = 0;
+        dense_mat_ = 0;
         bf16_max_ = 0;
         begin_pass();
         for (int il = 0; il < n_all; ++il)
@@ -4341,7 +4376,7 @@ void Engine::load(const Options& o) {
         if (draft_) load_drafter();
         if (pass == 0) {
             draft_dense_bytes_ = dense_at_ - before_draft;
-            dense_bytes_ = dense_at_;
+            dense_bytes_ = dense_at_ + pick_dense_q6();
             dense_ = (uint8_t*) dmalloc(dense_bytes_ + 256, "the dense weights");
             zero_vram(dense_, dense_bytes_ + 256);   // between the tensors: kTail
         }

@@ -40,6 +40,11 @@ All are in the code of [PolyStrata](https://github.com/VecSzn/PolyStrata), whose
 on the processor), U3's newer llama.cpp kernels (left out there on 29 December) and U5 for Qwen3.6. The reasons, and the same
 list for a larger processor (Xeon E5-2695 v4), are in [docs/PLAN-2GB.md](PLAN-2GB.md), "To test again with other hardware".
 
+**The dense weights can stay as the file has them.** On 2 GB `--dense-type q5_k` squeezes them, and since 30 December
+`--dense-q6-mib` gives a few back their bits. 8 GB hold all of them in Q8_0: 1,922 MiB for Qwen4 UD-Q4_K_M, and 515 MiB for
+its output matrix. So begin without both options, and give the experts what room is left. In llama.cpp the squeezing alone
+moves Qwen4 UD-Q4_K_M by 0.024 nats ([docs/BENCH-2GB.md](BENCH-2GB.md), Appendix Z).
+
 ## 3. Two warnings
 
 - **The more exact sums of a prompt's products** (this fork's change of 28 December, llama.cpp's #31247) made a GTX 1080

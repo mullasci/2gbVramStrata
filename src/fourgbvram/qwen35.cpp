@@ -247,6 +247,8 @@ void Qwen35::load_geometry() {
         dense_type_ = d == "q5_k" ? 13 : d == "q6_k" ? 14 : 0;
         if (!dense_type_) throw std::runtime_error("--dense-type takes q5_k or q6_k, not " + d);
     }
+    if (opt_.dense_q6_mib > 0 && dense_type_ != 13)
+        throw std::runtime_error("--dense-q6-mib gives some of --dense-type q5_k's matrices Q6_K: it needs that option");
 
     // this architecture puts no limit on a SwiGLU's inputs
     clamp_exp_.assign((size_t) n_layer_ + 1, INFINITY);

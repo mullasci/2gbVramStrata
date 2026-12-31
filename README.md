@@ -53,17 +53,33 @@ Measured on a GTX 1050 2 GB with a Xeon E5-2640 v4 and 64 GB of DDR4-2133, under
 - **How time and speed go together:** the time is the prompt's length divided by the speed. 120,000 tokens at 83 tok/s take about
   1,440 seconds, which is 24 minutes. The speed is the average over the whole prompt. It is lower for a long prompt, because each
   new part is compared with all the text before it.
-- **When it was measured:** Qwen4 in a short chat, both prompts of 3,940 tokens and Qwen4's of 120,000 (read once) on 29 and 30
-  December 2026, with the newest engine.
-  The other speeds and waiting times are older; reading has become 6–12% faster since, at up to 32,000 tokens.
-- **A larger Qwen4 file, UD-Q3_K_XL,** reads 9–10% slower and writes as fast. Its probabilities are about twice as close to
-  those of the still larger UD-Q4_K_M. It needs `--dense-type q5_k` and passes the quality gate too, 22 of 22.
+- **When it was measured:** Qwen4 in a short chat, both prompts of 3,940 tokens and Qwen4's of 120,000 (read once) on 29 and
+  30 December 2026, with the newest engine. The other speeds and waiting times are older; reading has become 6–12% faster
+  since, at up to 32,000 tokens.
 - **Against llama.cpp on the same card:** 2.2–2.3× faster at writing, both with the draft, and 2.6–2.9× at reading a long prompt
   (Qwen3.6 UD-Q2_K_XL).
 - **Answers:** the same request gives the same answer every run, with the draft or without.
 - **Quality gate:** each model passes 22 of 22 prompts.
 - **With Claude Code** (ten one-line edits and ten small functions, three times each): Qwen3.6 passed 29 and 27 of 30, Qwen4 30
   and 30. That is too few tasks to say which model codes better.
+
+**Two larger files of Qwen4 run here too** (measured on 30 December). They read more slowly and write about as fast:
+
+| Qwen4 file | Flags it needs | Reading a prompt of 3,940 tokens | Writing without the draft | Distance from the reference | Size of its files |
+|---|---|---:|---:|---:|---:|
+| UD-IQ2_XS, the one above | none | 29 seconds (137 tok/s) | 19.1 tok/s | 0.090 nats | 24.5 GB |
+| UD-Q3_K_XL | `--dense-type q5_k` | 32 seconds (123 tok/s) | 19.2 tok/s | 0.041 nats | 30.9 GB |
+| **UD-Q4_K_M** | `--dense-type q5_k --dense-q6-mib 62` | 35 seconds (114 tok/s) | 19.9 tok/s | **0.018 nats** | 35.2 GB |
+
+- **The distance** is how far the probabilities of the next token are from the reference, llama.cpp with UD-Q4_K_M, on 16,384
+  tokens of code (KL divergence, 0 is the same). For scale: llama.cpp is 0.013 nats from itself when it reads the text in
+  other batches.
+- **It does not show better answers.** All three files predict that code about equally well, and all pass the quality gate, 22
+  of 22. The two larger ones pass only 20 with other settings, and small changes of the rounding decide that.
+- **Which one to take:** UD-IQ2_XS where the wait matters most. UD-Q4_K_M, the file with the most bits a weight, where that is
+  worth 14–17% of the reading speed.
+- **`--dense-q6-mib`** gives the smallest matrices a finer format, as far as the card has room. It is made for this file and
+  off unless given. With Qwen3.6 it brought nothing.
 
 **Its limits:** the first read of a very long prompt takes many minutes. Qwen3.6 slows down as a chat grows, Qwen4 hardly does.
 In conversations of about 119,000 tokens Qwen3.6 copied a line wrongly in 4 of 31 copies; llama.cpp shows the same doubts there.
@@ -102,6 +118,7 @@ With a very long prompt the picture changes. Writing is measured after the promp
 | **Processor only:** Xeon E5-2640 v4 | llama.cpp, UD-IQ2_XS, no draft | 10.1 | 33 | 4,096 | this fork |
 | **GTX 1050 2 GB, Xeon E5-2640 v4** | **this fork, UD-IQ2_XS** | **21–27** | **137** | 3,940 | this fork |
 | GTX 1050 2 GB, Xeon E5-2640 v4 | this fork, UD-Q3_K_XL | 22–26 | 123 | 3,940 | this fork |
+| GTX 1050 2 GB, Xeon E5-2640 v4 | this fork, UD-Q4_K_M | 21–26 | 114 | 3,940 | this fork |
 | RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, UD-Q3_K_XL | 31 | 195 | 4,117 | [upstream][u] |
 | RTX 3050 Laptop 4 GB (60 W), Ryzen 5 5500U | upstream's Qwen4 engine, GSQ-RCO IQ3_XXS | 33 | 314 | 4,117 | [upstream][u] |
 | RTX 3050 Laptop 4 GB, processor in `powersave` | upstream's Qwen4 engine, UD-Q5_K_XL | 14 | 74 | 1,916 | [upstream][u] |
@@ -116,7 +133,7 @@ Upstream's two 60 W rows are the mean of one answer of about 6,000 tokens; this 
 Every planned milestone is done, and both models work with contexts of up to 131,072 tokens:
 
 - **Fits by itself:** the engine finds its own settings on 2 GB. Files with larger dense weights, such as Qwen3.6 UD-Q4_K_M,
-  need one flag, `--dense-type q5_k`.
+  need one flag, `--dense-type q5_k`. Qwen4 UD-Q4_K_M takes a second one, `--dense-q6-mib 62`, for the room that is left.
 - **Faster on this card:** matrix kernels written for the GTX 10 series (Pascal), and faster expert products on processors with
   AVX2.
 - **Qwen4 on 2 GB,** with its draft, its sparse attention and its 11 GB table in RAM.
@@ -140,7 +157,7 @@ The full list, with the reasons, is in [docs/PLAN-2GB.md](docs/PLAN-2GB.md).
 
 **These steps build for the GTX 1050, 2 GB.** Measured on one machine only: Linux, CUDA 12.4 and g++ 13. There is no ready-made
 download. You need a processor with AVX2, and about 32 GB of RAM for Qwen3.6 or 48 GB for Qwen4 (an estimate from the use
-above).
+above; Qwen4's larger files need 6 to 11 GB more than UD-IQ2_XS).
 
 On Ubuntu the tools are the packages `cmake ninja-build ccache mold g++-13 nvidia-cuda-toolkit python3-venv curl`. CMake must be
 3.29 or newer for mold.
@@ -194,6 +211,10 @@ python3 tools/strata_tokenizer.py --gguf /models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf 
   "model_name": "qwen3.6"
 }
 ```
+
+**For Qwen4,** name the first of its two files, here and in step 3, and keep both in one folder. UD-IQ2_XS needs no
+`--dense-type`. For UD-Q4_K_M write `"--dense-type", "q5_k", "--dense-q6-mib", "62"`; that second option has been run with
+contexts of up to 40,960 tokens so far.
 
 **5. Start the server.** It speaks the OpenAI and the Anthropic API and has a web page at `http://127.0.0.1:8080/`:
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # gate_build.sh BUILD [MODEL] - the quality gate (22 prompts, --repeat 3) behind the server, with the engine in
-# ~/2gbvram/BUILD/build.  MODEL: q4-iq2xs (Qwen4 UD-IQ2_XS, the default), q4-q3xl (Qwen4
-# UD-Q3_K_XL) or q4km-q5k (Qwen3.6 UD-Q4_K_M).
+# ~/2gbvram/BUILD/build.  MODEL: q4-iq2xs (Qwen4 UD-IQ2_XS, the default), q4-q3xl or q4-q4km
+# (Qwen4 UD-Q3_K_XL or UD-Q4_K_M), or q4km-q5k (Qwen3.6 UD-Q4_K_M); -q6 behind the last three: with --dense-q6-mib.
 # TREE in the environment: the repository whose server and gate to run (default ~/2gbvram/2gbVramStrata).
 # One prompt (code_runs) exec()s the model's Python in run.py's process, as the gate is written to.
 # Results: BUILD/gate/<name>.json (run.py's) and .server.log; one row per attempt in bench.db (suite BUILD-gate).
@@ -80,6 +80,10 @@ EOF
 case ${2:-q4-iq2xs} in
 q4-iq2xs) export TOK=qwen4; gate q4-iq2xs "$W/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf" ;;
 q4-q3xl) export TOK=qwen4; gate q4-q3xl "$W/models/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf" --dense-type q5_k ;;
+q4-q4km) export TOK=qwen4; gate q4-q4km "$W/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" --dense-type q5_k ;;
+q4-q3xl-q6) export TOK=qwen4; gate q4-q3xl-q6 "$W/models/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf" --dense-type q5_k --dense-q6-mib 62 ;;
+q4-q4km-q6) export TOK=qwen4; gate q4-q4km-q6 "$W/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" --dense-type q5_k --dense-q6-mib 62 ;;
+q4km-q5k-q6) export TOK=qwen36; gate q4km-q5k-q6 "$W/models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf" --dense-type q5_k --dense-q6-mib 19 ;;
 q4km-q5k) export TOK=qwen36; gate q4km-q5k "$W/models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf" --dense-type q5_k ;;
 *) echo "no such model: $2"; exit 1 ;;
 esac

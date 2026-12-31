@@ -39,6 +39,7 @@ const char* const kUsage =
     "  --threads N            the CPU experts' threads\n"
     "  --no-graphs            no recorded launches\n"
     "  --dense-type q5_k|q6_k as strata-fourgbvram's: Qwen3.6's 8- and 16-bit projections quantized again\n"
+    "  --dense-q6-mib N       as strata-fourgbvram's: the smallest of them in Q6_K, for N MiB of VRAM more\n"
     "  --head-rows N          as strata-fourgbvram's: the output's first N rows on the card, the rest on the CPU\n"
     "  --no-gpu-experts       every routed expert on the CPU\n"
     "  --vram-reserve-mib N   VRAM left free after the expert cache is filled, as strata-fourgbvram's\n"
@@ -172,6 +173,7 @@ int main(int argc, char** argv) {
                 o.given |= strata::fourgbvram::kGivenGpuExperts;
             }
             else if (a == "--dense-type") o.dense_type = val();
+            else if (a == "--dense-q6-mib") o.dense_q6_mib = number(a, val(), 0);
             else if (a == "--head-rows") {
                 o.head_rows = number(a, val(), 0);
                 o.given |= strata::fourgbvram::kGivenHeadRows;

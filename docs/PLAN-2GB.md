@@ -68,6 +68,7 @@ These are the files `setup.py` pins, at its revisions. Only the headers were rea
 | Qwen4 UD-IQ2_XS | 1492: Q6_K 541, Q5_K 495, Q8_0 304, F32 87, BF16 65 | 398 MiB Q6_K | 9.5 GiB | 32 / 432 MiB | 11.0 GiB |
 | Qwen4 UD-Q2_K_XL | 1607: Q8_0 878, Q5_K 578, F32 87, BF16 65 | 398 MiB Q6_K | 12.4 GiB | 32 / 432 MiB | 11.0 GiB |
 | Qwen4 UD-Q3_K_XL | 1922: Q8_0 1770, F32 87, BF16 65 | 398 MiB Q6_K | 15.0 GiB | 32 / 432 MiB | 11.0 GiB |
+| Qwen4 UD-Q4_K_M | 1922: Q8_0 1770, F32 87, BF16 65 | 515 MiB Q8_0 | 18.8 GiB | 38 / 528 MiB | 11.1 GiB |
 
 What stands out:
 
@@ -75,7 +76,7 @@ What stands out:
   - Qwen3.6 UD-Q3_K_M reads about 1.5 GiB of dense weights and head per token, against 0.42 GiB of routed experts.
   - That is why the card should hold dense weights, not an expert cache.
 - **Unsloth keeps the dense part of the Q3/Q4 sizes at Q8_0.** That is 1424 MiB of Q8_0 for Qwen3.6 Q3_K_M and Q4_K_M,
-  and 1770 MiB for Qwen4 Q3_K_XL. It is what pushes the head (and, for Qwen4 Q3_K_XL, 9 layers) off the card.
+  and 1770 MiB for Qwen4 Q3_K_XL and Q4_K_M. It is what pushes the head (and, for these two, 9 layers) off the card.
 - **The routers are F32: 80 MiB.** The engine already uploads a router as BF16 when its values are exactly BF16
   (`kExactBF16`). The planner does not assume that saving.
 - **MTP costs very little VRAM in this layout.** The draft block's dense part is 30–40 MiB. Its experts
@@ -93,7 +94,9 @@ defaults are the ML350's measured numbers (next section).
 
 - **Card budget:** 1992 MiB as CUDA sees it − 96 MiB for contexts − 64 MiB reserve = 1832 MiB.
 - **On the card:** 4096 cache rows, 48 MiB of decode scratch and a 96 MiB prefill ring.
-- **"dense Q6_K"** plans as if the Q8_0/F16/BF16 dense matrices were requantized to Q6_K at load.
+- **"dense Q6_K"** plans as if the matrices that the engine's `--dense-type` quantizes again were in Q6_K: the projections of
+  attention and GDN and the shared experts, where the file has them in 8 or 16 bits. The table was made again on 31 December
+  2026: until then the planner had counted Qwen4's hyper-connections among them, which the engine leaves as the file has them.
 - **The decode figure is plain decoding (no MTP draft), from a model calibrated in M3** (`docs/BENCH-2GB.md`,
   Appendixes J and K, measured with the cores at their turbo clocks):
   - The card's reads at 105.4 GB/s × 0.85, and 5 µs a card↔host handoff. Since M3 the card's own Pascal products
@@ -114,40 +117,46 @@ defaults are the ML350's measured numbers (next section).
 |---|---|---|---:|---:|---|---:|---:|---:|---:|---:|
 | qwen36-ud-q2_k_xl | keep | f16 | 1065 | 40/40 | yes | 100% | 136 | 26.8 | 17.3 | 1.54x |
 | qwen36-ud-q2_k_xl | keep | q8_0 | 1065 | 40/40 | yes | 100% | 165 | 29.4 | 18.6 | 1.58x |
-| qwen36-ud-q2_k_xl | Q6_K | f16 | 1064 | 40/40 | yes | 100% | 139 | 26.8 | 17.3 | 1.54x |
-| qwen36-ud-q2_k_xl | Q6_K | q8_0 | 1064 | 40/40 | yes | 100% | 168 | 29.5 | 18.6 | 1.58x |
+| qwen36-ud-q2_k_xl | Q6_K | f16 | 1064 | 40/40 | yes | 100% | 137 | 26.8 | 17.3 | 1.54x |
+| qwen36-ud-q2_k_xl | Q6_K | q8_0 | 1064 | 40/40 | yes | 100% | 166 | 29.5 | 18.6 | 1.58x |
 | qwen36-ud-q3_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 18.1 | 12.7 | 1.42x |
 | qwen36-ud-q3_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 19.3 | 13.4 | 1.44x |
 | qwen36-ud-q3_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 22.1 | 14.3 | 1.55x |
-| qwen36-ud-q3_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 23.6 | 15.1 | 1.57x |
+| qwen36-ud-q3_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 88% | 0 | 23.7 | 15.1 | 1.57x |
 | qwen36-ud-q4_k_m | keep | f16 | 1523 | 40/40 | no | 5% | 0 | 14.9 | 11.0 | 1.35x |
 | qwen36-ud-q4_k_m | keep | q8_0 | 1523 | 40/40 | yes | 5% | 0 | 15.7 | 11.5 | 1.36x |
 | qwen36-ud-q4_k_m | Q6_K | f16 | 1199 | 40/40 | yes | 79% | 0 | 17.5 | 12.2 | 1.44x |
-| qwen36-ud-q4_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 89% | 0 | 18.4 | 12.8 | 1.44x |
+| qwen36-ud-q4_k_m | Q6_K | q8_0 | 1199 | 40/40 | yes | 88% | 0 | 18.4 | 12.8 | 1.44x |
 | qwen4-ud-iq2_xs | keep | f16 | 1492 | 40/40 | yes | 2% | 0 | 22.4 | 15.1 | 1.49x |
 | qwen4-ud-iq2_xs | keep | q8_0 | 1492 | 40/40 | yes | 11% | 0 | 23.1 | 15.2 | 1.53x |
-| qwen4-ud-iq2_xs | Q6_K | f16 | 1385 | 40/40 | yes | 29% | 0 | 24.7 | 15.7 | 1.57x |
-| qwen4-ud-iq2_xs | Q6_K | q8_0 | 1385 | 40/40 | yes | 38% | 0 | 25.6 | 15.8 | 1.61x |
+| qwen4-ud-iq2_xs | Q6_K | f16 | 1463 | 40/40 | yes | 9% | 0 | 23.0 | 15.2 | 1.51x |
+| qwen4-ud-iq2_xs | Q6_K | q8_0 | 1463 | 40/40 | yes | 18% | 0 | 23.7 | 15.3 | 1.55x |
 | qwen4-ud-q2_k_xl | keep | f16 | 1607 | 38/40 | no | 1% | 0 | 20.0 | 13.8 | 1.44x |
 | qwen4-ud-q2_k_xl | keep | q8_0 | 1607 | 39/40 | no | 1% | 0 | 20.4 | 13.9 | 1.46x |
-| qwen4-ud-q2_k_xl | Q6_K | f16 | 1369 | 40/40 | yes | 33% | 0 | 23.4 | 15.1 | 1.54x |
-| qwen4-ud-q2_k_xl | Q6_K | q8_0 | 1369 | 40/40 | yes | 42% | 0 | 24.2 | 15.3 | 1.59x |
+| qwen4-ud-q2_k_xl | Q6_K | f16 | 1486 | 40/40 | yes | 3% | 0 | 21.2 | 14.5 | 1.46x |
+| qwen4-ud-q2_k_xl | Q6_K | q8_0 | 1486 | 40/40 | yes | 13% | 0 | 21.8 | 14.6 | 1.50x |
 | qwen4-ud-q3_k_xl | keep | f16 | 1922 | 31/40 | no | 7% | 0 | 15.1 | 11.3 | 1.34x |
 | qwen4-ud-q3_k_xl | keep | q8_0 | 1922 | 32/40 | no | 6% | 0 | 15.3 | 11.3 | 1.35x |
-| qwen4-ud-q3_k_xl | Q6_K | f16 | 1480 | 40/40 | yes | 5% | 0 | 18.1 | 13.0 | 1.40x |
-| qwen4-ud-q3_k_xl | Q6_K | q8_0 | 1480 | 40/40 | yes | 14% | 0 | 18.6 | 13.0 | 1.43x |
+| qwen4-ud-q3_k_xl | Q6_K | f16 | 1598 | 38/40 | no | 2% | 0 | 17.3 | 12.5 | 1.38x |
+| qwen4-ud-q3_k_xl | Q6_K | q8_0 | 1598 | 39/40 | no | 2% | 0 | 17.5 | 12.5 | 1.40x |
+| qwen4-ud-q4_k_m | keep | f16 | 1922 | 31/40 | no | 6% | 0 | 13.2 | 10.2 | 1.30x |
+| qwen4-ud-q4_k_m | keep | q8_0 | 1922 | 32/40 | no | 4% | 0 | 13.4 | 10.2 | 1.31x |
+| qwen4-ud-q4_k_m | Q6_K | f16 | 1598 | 38/40 | no | 2% | 0 | 14.9 | 11.2 | 1.33x |
+| qwen4-ud-q4_k_m | Q6_K | q8_0 | 1598 | 39/40 | no | 1% | 0 | 15.1 | 11.2 | 1.34x |
 
 What the plans say:
 
-1. **Every size fits its dense part on the card once the Q8_0 dense matrices go to Q6_K.**
+1. **Every size fits its dense part on the card once the Q8_0 dense matrices go to Q6_K,** but for Qwen4's UD-Q3_K_XL and
+   UD-Q4_K_M, which are one or two layers too large. In Q5_K these two fit as well.
    - Qwen3.6 UD-Q2_K_XL needs no requantization at all. It fits whole, with its MTP block, the full head and
-     about 136–168 expert slots.
+     about 136–166 expert slots.
 2. **Requantizing the dense part to Q6_K is the largest lever on the Q3/Q4 sizes.**
-   - For Qwen3.6 Q3_K_M/Q4_K_M it moves the head from 5% to 79–89% on the card.
+   - For Qwen3.6 Q3_K_M/Q4_K_M it moves the head from 5% to 79–88% on the card.
    - It also shortens the card's own reads.
    - **Measured in M4, Q5_K is the one to use** (`--dense-type q5_k`). Q6_K is a third closer to llama.cpp's UD-Q4_K_M
      (KL 0.014 against 0.022), but decodes 13–22% slower: the CPU then computes nearly half of the head's rows
-     (`docs/BENCH-2GB.md`, Appendix M).
+     (`docs/BENCH-2GB.md`, Appendix M). Since 30 December the smallest matrices can have Q6_K and the others Q5_K, as far as the
+     card has room (`--dense-q6-mib`, item 5 of "To try next").
 3. **The planner's decode figure is about 1.3–1.6× the CPU alone.**
    - With the head on the card, the card's reads are the larger share of a token's time, so the GTX 1050's
      bandwidth is what bounds it.
@@ -391,6 +400,16 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 4. **Qwen4 UD-Q3_K_XL beside UD-IQ2_XS,** speed and quality. **Done on 30 December** (`docs/BENCH-2GB.md`, section 4.31 and
    Appendix AG): it reads 9 to 10% slower, writes as fast, and is twice as close to UD-Q4_K_M.
 
+5. **Qwen4 UD-Q4_K_M, and more bits for its smallest matrices.** **Done on 30 December** (`docs/BENCH-2GB.md`, section 4.32
+   and Appendix AH). The question was what else brings speed, or more quality at no more than 10% less speed.
+   - **UD-Q4_K_M reads 14 to 17% slower than UD-IQ2_XS,** so it misses that limit, and writes as fast. It is the closest to
+     llama.cpp's UD-Q4_K_M: a KL of 0.0227.
+   - **`--dense-q6-mib 62` takes a fifth off that,** to 0.0180, for 2% of the writing speed. It gives Q6_K to the 180 smallest
+     of the 250 matrices that `--dense-type q5_k` quantizes again. It is off unless given: UD-Q3_K_XL gains 6%, and Qwen3.6
+     came out farther away, which chance can do on this text.
+   - **Rounding to Q5_K with Unsloth's importance data was not built:** by calculation it removes 14% of the squared error,
+     where the option removes 61%.
+
 **Open after these:**
 
 - **The CPU attending to a part of Qwen3.6's older rows:** past 64,000 tokens the bus and the card are busy most of the time and
@@ -403,6 +422,14 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
   over many texts is not known.
 - **Does Qwen3.6 doubt the same places without its quantization to four bits?** llama.cpp does with the same file (Appendix AB),
   so it is the model or the file. A file with more bits a weight would tell; the ML350 has none.
+- **`--dense-q6-mib` with a context of 131,072 tokens.** It was run with up to 40,960. The card's use does not grow with the
+  context, so it should fit.
+- **Test prompts in each model's own form.** The prompts c1–c3, s1 and a32000 to a120000 end with a line break that neither
+  model's chat format has. After c3 it made three answers of Qwen4's larger files odd (`docs/BENCH-2GB.md`, section 4.33).
+  Reading speeds do not depend on it. New prompts would break the comparison with the old numbers, so both would have to be
+  run once.
+- **Why UD-Q3_K_XL begins its answer to c3 with `#include`,** which llama.cpp gives 0.4%. llama.cpp in other batches on the
+  same prompt would show whether that is rounding (about ten minutes).
 - **A bar of its own for Qwen4's guesses** (the standing gate, below).
 - **Do the processor's power settings come back after a restart?** The service that sets them (above) has not been through one.
 - **Several answers at once with Qwen4** (`--batch`, the server's `"parallel"`): the engine refuses it ("Qwen4 runs one sequence
@@ -616,6 +643,7 @@ target use is very large prompts:
 ```bash
 python tools/vram_planner.py --preset qwen36-ud-q3_k_m --dense-type Q6_K --kv-type q8_0
 python tools/vram_planner.py --preset qwen4-ud-iq2_xs --context 32768 --json plan.json
+python tools/vram_planner.py --preset qwen4-ud-q4_k_m --dense-type Q5_K --dense-q6-mib 62 --kv-type q8_0
 python tools/vram_planner.py /models/Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf      # a local file
 python tools/vram_planner.py --sweep                                       # the table above
 python -m unittest tools.test_vram_planner

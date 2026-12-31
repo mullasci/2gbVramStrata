@@ -22,6 +22,7 @@ only as far as its header goes (a few MB), and the bytes are kept in --cache so 
 
     python tools/vram_planner.py --preset qwen36-ud-q3_k_m
     python tools/vram_planner.py --preset qwen4-ud-q3_k_xl --kv-type q8_0 --context 32768
+    python tools/vram_planner.py --preset qwen4-ud-q4_k_m --kv-type q8_0 --dense-type Q5_K --dense-q6-mib 62
     python tools/vram_planner.py /models/Qwen3.6-35B-A3B-UD-Q3_K_M.gguf --json plan.json
 
 The decode figure is a model, not a measurement: the card's reads at its bandwidth, the routed experts on the CPU
@@ -85,6 +86,7 @@ PRESETS: dict[str, tuple[str, str, list[tuple[str, int]]]] = {
     "qwen4-ud-iq2_xs": _qwen4("UD-IQ2_XS", 12954108000),
     "qwen4-ud-q2_k_xl": _qwen4("UD-Q2_K_XL", 16161538144),
     "qwen4-ud-q3_k_xl": _qwen4("UD-Q3_K_XL", 19360743520),
+    "qwen4-ud-q4_k_m": _qwen4("UD-Q4_K_M", 23664328800),
 }
 
 KV_ELEM_BYTES = {"f16": 2.0, "q8_0": 34 / 32}
@@ -400,26 +402,65 @@ def attention_reads(model: Model, kinds: dict[int, str], args) -> tuple[float, f
 BYTES_PER_ELEM = {"Q8_0": 34 / 32, "F16": 2.0, "BF16": 2.0, "Q6_K": 210 / 256, "Q5_K": 176 / 256,
                   "Q4_K": 144 / 256}
 
+# What the engine's --dense-type quantizes again where the file has it in 8 or 16 bits (kDenseMat: Qwen35::load_layer
+# and Engine::load_moe): the projections of attention and GDN, and the shared experts.  The rest stays as the file has
+# it: a K-quant, the routers, and Qwen4's hyper-connections, n-gram layer and indexer.
+DENSE_AGAIN = {"attn_qkv.weight", "attn_gate.weight", "attn_qkv_gate.weight", "ssm_out.weight",
+               "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
+               "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight"}
 
-def requantize_dense(model: Model, target: str) -> tuple[Model, int, int]:
-    """The model as if its dense matrices above `target` were requantized to it at load: Q8_0, F16 and BF16 2-D
-    tensors whose rows split into 256-value blocks.  F32 stays (norms, routers, conv, ssm_a).  Returns the model and
-    the dense bytes before and after."""
-    want = BYTES_PER_ELEM[target]
-    before = after = 0
-    tensors = []
-    for t in model.tensors:
-        # the engine's rule (Engine::upload_as, kDenseMat): an 8- or 16-bit matrix only; a K-quant stays as it is
-        if (t.kind in ("dense", "mtp_dense") and len(t.shape) == 2 and t.shape[0] % 256 == 0
-                and t.type_name in ("Q8_0", "F16", "BF16") and BYTES_PER_ELEM[t.type_name] > want):
-            n = t.shape[0] * t.shape[1] // 256 * round(want * 256)
-            tensors.append(dataclasses.replace(t, nbytes=n, type_name=f"{t.type_name}>{target}"))
-        else:
-            tensors.append(t)
-        if t.kind == "dense":
-            before += t.nbytes
-            after += tensors[-1].nbytes
-    return dataclasses.replace(model, tensors=tensors), before, after
+
+def dense_views(model: Model, t: Tensor) -> list[int]:
+    """The rows of each matrix the engine makes of a dense tensor.  Qwen4 keeps a GDN layer's queries, keys and values
+    in one tensor with the output's gate; the engine loads the two apart."""
+    if t.part != "attn_qkv_gate.weight":
+        return [t.shape[1]]
+    qkv = model.meta("ssm.inner_size", 0) + 2 * model.meta("ssm.group_count", 0) * model.meta("ssm.state_size", 0)
+    return [qkv, t.shape[1] - qkv]
+
+
+def requantized_bytes(width: int, rows: int, target: str) -> int:
+    return width * rows // 256 * round(BYTES_PER_ELEM[target] * 256)
+
+
+def pick_dense_q6(model: Model, tensors: list[Tensor], q6_mib: int) -> tuple[set[tuple[str, int]], str]:
+    """Which of the trunk's `tensors` --dense-q6-mib gives Q6_K instead of Q5_K, by name and rows, and the engine's line
+    about it.  The rule is Engine::pick_dense_q6's: the smallest matrices first, of two as large the one that writes to
+    the model's width, until the next one would take more than the budget."""
+    views = [(t.name, t.shape[0], rows) for t in tensors if t.kind == "dense" for rows in dense_views(model, t)]
+    hidden, taken, picked = model.meta("embedding_length", 0), 0, set()
+    for name, width, rows in sorted(views, key=lambda v: (v[1] * v[2], v[2] != hidden)):
+        # each matrix begins at a multiple of 256 bytes
+        q6, q5 = (-(-requantized_bytes(width, rows, k) // 256) * 256 for k in ("Q6_K", "Q5_K"))
+        if taken + q6 - q5 > q6_mib * MIB:
+            break
+        taken += q6 - q5
+        picked.add((name, rows))
+    return picked, (f"--dense-q6-mib {q6_mib}: {len(picked)} of {len(views)} dense matrices in Q6_K,"
+                    f" {taken / MIB:.1f} MiB more")
+
+
+def requantize_dense(model: Model, target: str, q6_mib: int = 0) -> tuple[Model, int, int]:
+    """The model as if --dense-type `target` requantized its dense matrices at load: DENSE_AGAIN's, where their rows
+    split into 256-value blocks and the target is smaller.  q6_mib: --dense-q6-mib, which goes with Q5_K.  Returns the
+    model and the dense bytes before and after."""
+    again = [t for t in model.tensors
+             if t.kind in ("dense", "mtp_dense") and t.part in DENSE_AGAIN and len(t.shape) == 2
+             and t.shape[0] % 256 == 0 and t.type_name in ("Q8_0", "F16", "BF16")
+             and BYTES_PER_ELEM[t.type_name] > BYTES_PER_ELEM[target]]
+    picked, notes = set(), []
+    if q6_mib > 0:
+        picked, note = pick_dense_q6(model, again, q6_mib)
+        notes.append(note)
+    new: dict[str, Tensor] = {}
+    for t in again:
+        types = {rows: "Q6_K" if (t.name, rows) in picked else target for rows in dense_views(model, t)}
+        new[t.name] = dataclasses.replace(
+            t, nbytes=sum(requantized_bytes(t.shape[0], rows, k) for rows, k in types.items()),
+            type_name=f"{t.type_name}>{'+'.join(sorted(set(types.values())))}")
+    out = dataclasses.replace(model, tensors=[new.get(t.name, t) for t in model.tensors],
+                              warnings=notes + model.warnings)
+    return out, model.bytes_of("dense"), out.bytes_of("dense")
 
 
 def recurrent_state_bytes(model: Model, kinds: dict[int, str]) -> int:
@@ -757,6 +798,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                       help="no expert cache: every routed expert on the CPU (the engine's small-card setting with MTP)")
     card.add_argument("--dense-type", choices=["keep", "Q6_K", "Q5_K", "Q4_K"], default="keep",
                       help="plan as if the dense Q8_0/F16/BF16 matrices were requantized to this at load")
+    card.add_argument("--dense-q6-mib", type=int, default=0,
+                      help="with --dense-type Q5_K, the engine's option of that name: the smallest of those matrices in"
+                           " Q6_K, as many as take this many MiB more")
     speed = ap.add_argument_group("speed model (ceilings)")
     speed.add_argument("--gpu-gbs", type=float, default=105.4,
                        help="card read bandwidth (GTX 1050: 105.4 GB/s measured, of 112 on paper)")
@@ -789,6 +833,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = ap.parse_args(argv)
     if not args.sweep and bool(args.sources) == bool(args.preset):
         ap.error("give either sources or --preset (or --sweep)")
+    if args.dense_q6_mib and args.dense_type != "Q5_K":
+        ap.error("--dense-q6-mib needs --dense-type Q5_K")
     return args
 
 
@@ -834,9 +880,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     model = load(args)
     if args.dense_type != "keep":
-        model, before, after = requantize_dense(model, args.dense_type)
+        model, before, after = requantize_dense(model, args.dense_type, args.dense_q6_mib)
         model.warnings.insert(0, f"dense matrices requantized to {args.dense_type} at load: {before / MIB:.1f} ->"
-                                 f" {after / MIB:.1f} MiB (a plan: the quality cost is not measured)")
+                                 f" {after / MIB:.1f} MiB (what that costs in quality: docs/BENCH-2GB.md)")
     plan = make_plan(model, args)
     traffic = decode_traffic(model, plan, args) if plan.feasible else None
     ram = host_ram(model, plan, args)

@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import pathlib
 import struct
@@ -251,6 +252,8 @@ class Placement(unittest.TestCase):
         self.assertEqual(qkv.type_name, "F16>Q6_K")
         router = next(t for t in model.tensors if t.name == "blk.0.ffn_gate_inp.weight")
         self.assertEqual(router.type_name, "F32")                         # routers and norms stay
+        eh_proj = next(t for t in model.tensors if t.name == "blk.4.nextn.eh_proj.weight")
+        self.assertEqual(eh_proj.type_name, "F16")                        # the engine leaves the draft's own as it is
         self.assertEqual(model.bytes_of("experts"), self.model.bytes_of("experts"))
         self.assertEqual(model.bytes_of("head"), self.model.bytes_of("head"))
         self.assertLess(after, before)
@@ -267,6 +270,56 @@ class Placement(unittest.TestCase):
         js = VP.to_json(self.model, plan, tr, ram)
         self.assertEqual(js["model"]["n_trunk"], 4)
         self.assertEqual(js["plan"]["gpu_layers"], [0, 1, 2, 3])
+
+
+class DenseQ6(unittest.TestCase):
+    """--dense-q6-mib on the shapes of the two models' files.  At 62 and 19 MiB the lines are the ones
+    strata-fourgbvram printed on the ML350 (docs/BENCH-2GB.md, Appendix AH)."""
+
+    def model(self, qwen4: bool) -> VP.Model:
+        shapes = {"ffn_gate_shexp.weight": [2048, 512], "ffn_up_shexp.weight": [2048, 512],
+                  "ffn_down_shexp.weight": [512, 2048], "hc_attn_up.weight": [512, 8192]}
+        gdn = {"attn_qkv_gate.weight": [2048, 12288]} if qwen4 else {"attn_qkv.weight": [2048, 8192],
+                                                                     "attn_gate.weight": [2048, 4096]}
+        gdn["ssm_out.weight"] = [4096, 2048]
+        full = {"attn_q.weight": [2048, 8192], "attn_k.weight": [2048, 512], "attn_v.weight": [2048, 512],
+                "attn_output.weight": [4096, 2048]}
+        tensors = []
+        for il in range(41):     # 30 GDN layers, 10 of attention, and the draft's block, which has attention
+            for part, shape in {**shapes, **(full if il % 4 == 3 or il == 40 else gdn)}.items():
+                tensors.append(VP.Tensor(f"blk.{il}.{part}", "Q8_0", shape, shape[0] * shape[1] // 32 * 34,
+                                         "mtp_dense" if il == 40 else "dense", il))
+        meta = {"m.embedding_length": 2048,
+                "m.ssm.inner_size": 4096, "m.ssm.group_count": 16, "m.ssm.state_size": 128}
+        return VP.Model("m", meta, tensors, 41, 40, 256, 8, [], [])
+
+    def test_the_smallest_matrices_get_q6_k_within_the_budget(self):
+        for qwen4, mib, line in ((True, 62, "180 of 250 dense matrices in Q6_K, 61.1 MiB more"),
+                                 (False, 19, "140 of 250 dense matrices in Q6_K, 18.6 MiB more"),
+                                 (True, 18, "135 of 250 dense matrices in Q6_K, 17.9 MiB more"),
+                                 (True, 200, "250 of 250 dense matrices in Q6_K, 178.0 MiB more")):
+            model = self.model(qwen4)
+            plain, _, q5 = VP.requantize_dense(model, "Q5_K")
+            mixed, _, q6 = VP.requantize_dense(model, "Q5_K", mib)
+            self.assertEqual(mixed.warnings, [f"--dense-q6-mib {mib}: {line}"])
+            self.assertEqual(plain.warnings, [])
+            self.assertAlmostEqual((q6 - q5) / MIB, float(line.split(", ")[1].split()[0]), delta=0.05)
+            self.assertEqual(mixed.bytes_of("mtp_dense"), plain.bytes_of("mtp_dense"))   # the draft's stay in Q5_K
+
+    def test_of_two_as_large_the_one_that_writes_to_the_width_comes_first(self):
+        types = {t.name: t.type_name for t in VP.requantize_dense(self.model(True), "Q5_K", 62)[0].tensors}
+        self.assertEqual(types["blk.0.ssm_out.weight"], "Q8_0>Q6_K")            # 4096 x 2048
+        self.assertEqual(types["blk.3.attn_output.weight"], "Q8_0>Q6_K")
+        self.assertEqual(types["blk.0.attn_qkv_gate.weight"], "Q8_0>Q5_K")      # its gate is as large, 2048 x 4096
+        self.assertEqual(types["blk.0.hc_attn_up.weight"], "Q8_0")              # Qwen4's hyper-connections stay
+        types = {t.name: t.type_name for t in VP.requantize_dense(self.model(True), "Q5_K", 64)[0].tensors}
+        self.assertEqual(types["blk.0.attn_qkv_gate.weight"], "Q8_0>Q5_K+Q6_K")
+
+    def test_it_needs_q5_k(self):
+        args = args_for(64, dense_type="Q5_K", dense_q6_mib=62)
+        self.assertEqual(args.dense_q6_mib, 62)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            args_for(64, dense_type="Q6_K", dense_q6_mib=62)
 
 
 class SparseAttention(unittest.TestCase):

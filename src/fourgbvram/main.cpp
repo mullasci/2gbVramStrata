@@ -2373,6 +2373,8 @@ void usage() {
                  "                         experts quantized again to TYPE (q5_k or q6_k) at load: fewer bytes on\n"
                  "                         the card, and the answers move a little (default: the file's types); off\n"
                  "                         or none says the default (the last --dense-type counts)\n"
+                 "  --dense-q6-mib N       with --dense-type q5_k: the smallest of those matrices in Q6_K, as many as\n"
+                 "                         take N MiB of VRAM more (default 0 = none): closer answers\n"
                  "  --head-rows N          the output matrix's first N rows on the card and the others' products on\n"
                  "                         the CPU's threads: less VRAM, and a token waits for the CPU's rows\n"
                  "                         (default: every row on the card; on a card under 3 GiB, Qwen4's\n"
@@ -2447,7 +2449,7 @@ int main(int argc, char** argv) {
                 "--any-node", "--attn-requant", "--batch", "--batch-mtp", "--cache-bias", "--check-batch",
                 "--conversation-cache-min-free-mib", "--conversation-cache-min-tokens", "--conversation-cache-mib",
                 "--conversation-cache-slots", "--cpu-share", "--dense-type", "--draft-model", "--draft-vocab",
-                "--dump-layers",
+                "--dense-q6-mib", "--dump-layers",
                 "--eos-ids", "--expert-gpu", "--expert-gpu-reserve-mib", "--expert-profile", "--expert-swaps",
                 "--follow", "--gap-warn-ms", "--gap-warnings", "--head-ring", "--head-rows", "--help", "--image-pad", "--images", "--kv",
                 "--kv-policy", "--kv-resident", "--kv-vram-min-experts-mib", "--kv-whole", "--layer-split",
@@ -2646,6 +2648,7 @@ int main(int argc, char** argv) {
             for (char& c : t) c = (char) std::tolower((unsigned char) c);
             o.dense_type = (t == "off" || t == "none") ? std::string() : t;
         }
+        else if (a == "--dense-q6-mib") o.dense_q6_mib = std::atoi(val());
         else if (a == "--head-ring")
             o.head_ring = std::atoi(val());
         else if (a == "--head-rows") {
