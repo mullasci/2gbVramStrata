@@ -63,13 +63,13 @@ Measured on a GTX 1050 2 GB with a Xeon E5-2640 v4 and 64 GB of DDR4-2133, under
 - **With Claude Code** (ten one-line edits and ten small functions, three times each): Qwen3.6 passed 29 and 27 of 30, Qwen4 30
   and 30. That is too few tasks to say which model codes better.
 
-**Two larger files of Qwen4 run here too** (measured on 30 December). They read more slowly and write about as fast:
+**Two larger files of Qwen4 run here too** (measured on 30 and 31 December). They read more slowly and write about as fast:
 
-| Qwen4 file | Flags it needs | Reading a prompt of 3,940 tokens | Writing without the draft | Distance from the reference | Size of its files |
-|---|---|---:|---:|---:|---:|
-| UD-IQ2_XS, the one above | none | 29 seconds (137 tok/s) | 19.1 tok/s | 0.090 nats | 24.5 GB |
-| UD-Q3_K_XL | `--dense-type q5_k` | 32 seconds (123 tok/s) | 19.2 tok/s | 0.041 nats | 30.9 GB |
-| **UD-Q4_K_M** | `--dense-type q5_k --dense-q6-mib 62` | 35 seconds (114 tok/s) | 19.9 tok/s | **0.018 nats** | 35.2 GB |
+| Qwen4 file | Flags it needs | Reading 3,940 tokens | Reading 120,000 tokens (once) | Writing without the draft | Distance from the reference | Size of its files |
+|---|---|---:|---:|---:|---:|---:|
+| UD-IQ2_XS, the one above | none | 29 seconds (137 tok/s) | 22 minutes (92 tok/s) | 19.1 tok/s | 0.090 nats | 24.5 GB |
+| UD-Q3_K_XL | `--dense-type q5_k` | 32 seconds (123 tok/s) | 24 minutes (84 tok/s) | 19.2 tok/s | 0.041 nats | 30.9 GB |
+| **UD-Q4_K_M** | `--dense-type q5_k --dense-q6-mib 62` | 35 seconds (114 tok/s) | 25 minutes (81 tok/s) | 19.9 tok/s | **0.018 nats** | 35.2 GB |
 
 - **The distance** is how far the probabilities of the next token are from the reference, llama.cpp with UD-Q4_K_M, on 16,384
   tokens of code (KL divergence, 0 is the same). For scale: llama.cpp is 0.013 nats from itself when it reads the text in
@@ -77,7 +77,7 @@ Measured on a GTX 1050 2 GB with a Xeon E5-2640 v4 and 64 GB of DDR4-2133, under
 - **It does not show better answers.** All three files predict that code about equally well, and all pass the quality gate, 22
   of 22. The two larger ones pass only 20 with other settings, and small changes of the rounding decide that.
 - **Which one to take:** UD-IQ2_XS where the wait matters most. UD-Q4_K_M, the file with the most bits a weight, where that is
-  worth 14–17% of the reading speed.
+  worth 12–17% of the reading speed. The longer the prompt, the smaller the difference.
 - **`--dense-q6-mib`** gives the smallest matrices a finer format, as far as the card has room. It is made for this file and
   off unless given. With Qwen3.6 it brought nothing.
 
@@ -213,8 +213,7 @@ python3 tools/strata_tokenizer.py --gguf /models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf 
 ```
 
 **For Qwen4,** name the first of its two files, here and in step 3, and keep both in one folder. UD-IQ2_XS needs no
-`--dense-type`. For UD-Q4_K_M write `"--dense-type", "q5_k", "--dense-q6-mib", "62"`; that second option has been run with
-contexts of up to 40,960 tokens so far.
+`--dense-type`. For UD-Q4_K_M write `"--dense-type", "q5_k", "--dense-q6-mib", "62"`.
 
 **5. Start the server.** It speaks the OpenAI and the Anthropic API and has a web page at `http://127.0.0.1:8080/`:
 

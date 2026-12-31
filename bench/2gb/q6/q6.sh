@@ -13,6 +13,8 @@
 #           FILES=q4km ROUNDS=5 with WITH=no and with WITH=only, stand in for them)
 #   gate    the quality gate with the option, the three files                                                                             30 min
 #   tools   the gate's tool_loop prompt at nine shares of the experts on the processor, Qwen4's files with the option (tools.sh)          12 min
+#   long    Qwen4 UD-Q4_K_M with the option reads a prompt of 119,960 tokens, with a context of 131,072, and writes 128 tokens (q3/long.py; suite q3-long): one
+#           run, the lock held for all of it                                                                                              30 min
 # Qwen4's files get 62 MiB more (180 of the 250 matrices), Qwen3.6 has room for 19 (140).  bench.lock is held for one pass at a time.  Log q6.txt.
 set -u
 W=~/2gbvram; D=$W/q6; B=$(realpath "$1") O=$(realpath "$2") R=$(realpath "$3"); BIG=/mnt/AI-models/2gbvram; NV=248320
@@ -53,5 +55,8 @@ speed) for m in ${FILES:-xl q4km q36}; do pre=$W/m5; [ $m = q36 ] && pre=$W/prom
            flock -u 8; sleep 3; done; say "$m: speed done"; done ;;
 gate) for g in ${GATES:-q4-q3xl-q6 q4-q4km-q6 q4km-q5k-q6}; do TREE=$R bash $W/bench/gate_build.sh q6 $g; tail -n 2 gate/log.txt | tee -a q6.txt; done ;;
 tools) for m in xl-q6 q4km-q6; do cfg $m; TREE=$R bash $D/tools.sh $B/strata-fourgbvram $m $MODEL $A | tee -a q6.txt; done ;;
+long) [ "$B" = "$(realpath $D)/build" ] || { say "long needs the engine in $D/build"; exit 1; }
+      cfg q4km-q6; flock 8; python3 $W/rows/drop.py $(ls $W/models/*.gguf | grep -vF "${MODEL%-0000?-of*}"); cat ${MODEL/-00001-of/-0000?-of} > /dev/null
+      python3 $W/rows/nolock.py $W/q3/long.py q6 q4km-q6 2>&1 | tee -a q6.txt; flock -u 8 ;;
 clean) rm -f $REF; say "the reference is removed" ;;
 esac; done; say done

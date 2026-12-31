@@ -402,8 +402,9 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
 
 5. **Qwen4 UD-Q4_K_M, and more bits for its smallest matrices.** **Done on 30 December** (`docs/BENCH-2GB.md`, section 4.32
    and Appendix AH). The question was what else brings speed, or more quality at no more than 10% less speed.
-   - **UD-Q4_K_M reads 14 to 17% slower than UD-IQ2_XS,** so it misses that limit, and writes as fast. It is the closest to
-     llama.cpp's UD-Q4_K_M: a KL of 0.0227.
+   - **UD-Q4_K_M reads 12 to 17% slower than UD-IQ2_XS,** so it misses that limit, and writes as fast. At 119,960 tokens it is
+     12%, 24.8 minutes instead of 21.8 (one run, 31 December, with a context of 131,072). It is the closest to llama.cpp's
+     UD-Q4_K_M: a KL of 0.0227.
    - **`--dense-q6-mib 62` takes a fifth off that,** to 0.0180, for 2% of the writing speed. It gives Q6_K to the 180 smallest
      of the 250 matrices that `--dense-type q5_k` quantizes again. It is off unless given: UD-Q3_K_XL gains 6%, and Qwen3.6
      came out farther away, which chance can do on this text.
@@ -422,8 +423,6 @@ With no flags, on a card under 3 GiB, the committed engine decodes Qwen3.6 UD-Q2
   over many texts is not known.
 - **Does Qwen3.6 doubt the same places without its quantization to four bits?** llama.cpp does with the same file (Appendix AB),
   so it is the model or the file. A file with more bits a weight would tell; the ML350 has none.
-- **`--dense-q6-mib` with a context of 131,072 tokens.** It was run with up to 40,960. The card's use does not grow with the
-  context, so it should fit.
 - **Test prompts in each model's own form.** The prompts c1–c3, s1 and a32000 to a120000 end with a line break that neither
   model's chat format has. After c3 it made three answers of Qwen4's larger files odd (`docs/BENCH-2GB.md`, section 4.33).
   Reading speeds do not depend on it. New prompts would break the comparison with the old numbers, so both would have to be
